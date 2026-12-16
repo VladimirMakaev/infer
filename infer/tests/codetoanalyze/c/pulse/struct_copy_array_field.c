@@ -95,8 +95,8 @@ int conditional_copy_array_field_bad(int c, struct S* s) {
 }
 
 // arrays longer than --clang-compound-literal-init-limit are copied as a whole,
-// which does not copy their elements
-int FN_copy_large_array_field_bad() {
+// which copies only the first element, at the address of the array
+int copy_large_array_field_bad() {
   struct WithLargeArray a = {{NULL}};
   struct WithLargeArray b = a;
   return b.ptrs[0]->x;
@@ -110,8 +110,8 @@ int FN_copy_large_2d_array_field_bad() {
 }
 
 // arrays longer than the limit are copied as a whole, so b keeps its old
-// elements
-int FP_assign_large_array_field_ok(struct S* s) {
+// elements but the first
+int assign_large_array_field_ok(struct S* s) {
   struct WithLargeArray a = {{s, s, s, s, s, s}};
   struct WithLargeArray b = {{NULL}};
   b = a;

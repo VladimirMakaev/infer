@@ -91,3 +91,94 @@ int FP_copy_named_items_ok(struct list_node* src, struct list_node* dest) {
   }
   return 0;
 }
+
+struct owned_item {
+  struct named_item* owner;
+  struct list_node node;
+  int* payload;
+  int counts[2];
+};
+
+#define owned_item_of_node(p)        \
+  ((struct owned_item*)((char*)(p) - \
+                        (unsigned long)(&((struct owned_item*)0)->node)))
+
+void free_owned_items_ok(struct list_node* head) {
+  while (head->next != head) {
+    struct list_node* pos = head->next;
+    head->next = pos->next;
+    free(owned_item_of_node(pos));
+  }
+}
+
+// the item stays reachable from [head] through the address of its [node]
+// field, whatever pointers it holds: it is freed by [free_owned_items_ok]
+void link_owned_item_ok(struct list_node* head,
+                        struct named_item* owner,
+                        int* payload) {
+  struct owned_item* item = malloc(sizeof(struct owned_item));
+  if (!item) {
+    return;
+  }
+  item->owner = owner;
+  add_tail(&item->node, head);
+  item->payload = payload;
+}
+
+void link_counted_item_ok(struct list_node* head) {
+  struct owned_item* item = malloc(sizeof(struct owned_item));
+  if (!item) {
+    return;
+  }
+  add_tail(&item->node, head);
+  item->counts[0] = 1;
+}
+
+// the item points to [head] but nothing points to the item
+void unlinked_owned_item_bad(struct list_node* head, int* payload) {
+  struct owned_item* item = malloc(sizeof(struct owned_item));
+  if (!item) {
+    return;
+  }
+  item->node.next = head;
+  item->payload = payload;
+  item->counts[0] = 1;
+}
+
+// a live index is a value, not an address inside the buffer: the buffer is
+// leaked, whichever element is written last
+void dead_array_live_index_bad(int index) {
+  if (index < 1 || index > 3) {
+    return;
+  }
+  int* p = malloc(4 * sizeof(int));
+  if (!p) {
+    return;
+  }
+  p[index] = 456;
+  *p = 123;
+}
+
+void dead_array_live_index_written_last_bad(int index) {
+  if (index < 1 || index > 3) {
+    return;
+  }
+  int* p = malloc(4 * sizeof(int));
+  if (!p) {
+    return;
+  }
+  *p = 123;
+  p[index] = 456;
+}
+
+static int* escaped_element;
+
+// the address of an element is an address inside the buffer
+void escaped_element_ok(void) {
+  int* p = malloc(4 * sizeof(int));
+  if (!p) {
+    return;
+  }
+  *p = 123;
+  escaped_element = &p[1];
+}

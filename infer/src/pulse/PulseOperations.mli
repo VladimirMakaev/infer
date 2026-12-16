@@ -125,11 +125,16 @@ val eval :
 val eval_to_value_origin :
      PathContext.t
   -> ?volatile_access:bool
+  -> ?element_typ:Typ.t
   -> access_mode
   -> Location.t
   -> Exp.t
   -> t
   -> (t * ValueOrigin.t) PulseOperationResult.t
+(** [element_typ]: the type of the object at the address [exp] evaluates to, when it is known and is
+    not an array, e.g. because the object is read or written. A subscript at the top of [exp] with
+    index 0 is then the address of the array, see [Memory.eval_edge], unless the element may be one
+    byte of a larger object ([Memory.is_byte_view]). *)
 
 val eval_var : PathContext.t -> Location.t -> Pvar.t -> t -> t * (AbstractValue.t * ValueHistory.t)
 (** Similar to eval but for pvar only. Always succeeds. *)
@@ -162,6 +167,7 @@ val eval_deref_to_value_origin :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason
   -> ?volatile_access:bool
+  -> ?element_typ:Typ.t
   -> Location.t
   -> Exp.t
   -> t
@@ -183,6 +189,7 @@ val eval_access_to_value_origin :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason
   -> ?volatile_access:bool
+  -> ?first_element:[`Always | `IfUsed]
   -> access_mode
   -> Location.t
   -> AbstractValue.t * ValueHistory.t

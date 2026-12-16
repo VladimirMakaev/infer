@@ -150,8 +150,9 @@ void FP_vector_partial_init_ok() {
   }
 }
 
-// a whole-vector copy, `v = w` or `v = {w}`, loses the values of the elements
-void FP_vector_copy_then_check_ok() {
+// a whole-vector copy, `v = w` or `v = {w}`, keeps the first element, which is
+// at the address of the vector, but loses the values of the others
+void vector_copy_then_check_ok() {
   int4 w = {1, 2, 3, 4};
   int4 v = w;
   if (v[0] != 1) {
@@ -160,7 +161,7 @@ void FP_vector_copy_then_check_ok() {
   }
 }
 
-void FP_vector_braced_copy_then_check_ok() {
+void vector_braced_copy_then_check_ok() {
   int4 w = {1, 2, 3, 4};
   int4 v = {w};
   if (v[0] != 1) {

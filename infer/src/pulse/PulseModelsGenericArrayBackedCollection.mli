@@ -30,15 +30,18 @@ val size_field : Fieldname.t
 val last_field : Fieldname.t
 
 val element :
-     PathContext.t
+     ?first_element:[`Always | `IfUsed]
+  -> PathContext.t
   -> Location.t
   -> AbstractValue.t * ValueHistory.t
   -> AbstractValue.t
   -> AbductiveDomain.t
   -> (AbductiveDomain.t * (AbstractValue.t * ValueHistory.t)) AccessResult.t
+(** the address of the element at [index] of the collection; see [eval_element] *)
 
 val eval_element :
-     PathContext.t
+     ?first_element:[`Always | `IfUsed]
+  -> PathContext.t
   -> Location.t
   -> AbstractValue.t * ValueHistory.t
   -> AbstractValue.t

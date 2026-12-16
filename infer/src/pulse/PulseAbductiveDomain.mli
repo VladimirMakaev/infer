@@ -156,9 +156,30 @@ module Memory : sig
     -> t
 
   val eval_edge :
-    AbstractValue.t * ValueHistory.t -> PulseAccess.t -> t -> t * (AbstractValue.t * ValueHistory.t)
+       ?first_element:[`Always | `IfUsed]
+    -> AbstractValue.t * ValueHistory.t
+    -> PulseAccess.t
+    -> t
+    -> t * (AbstractValue.t * ValueHistory.t)
   (** [eval_edge (addr,hist) access astate] follows the edge [addr --access--> .] in memory and
-      returns what it points to or creates a fresh value if that edge didn't exist. *)
+      returns what it points to or creates a fresh value if that edge didn't exist.
+
+      With [first_element], the element at index 0 of [addr] is [addr] itself when it has no edge of
+      its own (see [is_first_element]): [`Always], or [`IfUsed] when [addr] is already used as its
+      first element (see [is_used_as_first_element]), for the models of containers whose elements
+      are cells of their own *)
+
+  val is_first_element : AbstractValue.t -> PulseAccess.t -> t -> bool
+  (** whether [access] from [addr] is the element at index 0, in a C-like language, and has no edge
+      of its own *)
+
+  val is_used_as_first_element : AbstractValue.t -> t -> bool
+  (** whether [addr] is read or written as an object of its own, through a dereference or a field
+      that is not one of the models' *)
+
+  val is_byte_view : Typ.t -> bool
+  (** whether an element of type [typ] may be one byte of the representation of a larger object
+      (character types, C11 6.5p7), so element 0 is not known to be the object at that address *)
 
   val fold_edges :
        ?pre_or_post:[`Pre | `Post]

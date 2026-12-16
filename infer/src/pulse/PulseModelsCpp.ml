@@ -1523,10 +1523,37 @@ module InitializerList = struct
     store_field ~ref:this begin_field first @@> store_field ~ref:this size_field zero
 
 
+  (** The program writes the first element of the array at the address of the array (see
+      [Memory.eval_edge]), but the models of the containers made from the list keep a cell for each
+      element: give the first element a cell of its own too. *)
+  let first_element_cell (arr, hist) astate =
+    let astate, zero = PulseArithmetic.absval_of_int astate IntLit.zero in
+    let first = Access.ArrayAccess (StdTyp.void, zero) in
+    match Memory.find_edge_opt arr Dereference astate with
+    | Some value when Memory.is_first_element arr first astate ->
+        let cell = AbstractValue.mk_fresh () in
+        let edges =
+          Memory.fold_edges arr astate ~init:UnsafeMemory.Edges.empty
+            ~f:(fun edges (access, dest) ->
+              match (access : Access.t) with
+              | Dereference ->
+                  edges
+              | ArrayAccess _ | FieldAccess _ ->
+                  UnsafeMemory.Edges.add access dest edges )
+          |> UnsafeMemory.Edges.add first (cell, hist)
+        in
+        AbductiveDomain.set_post_edges arr edges astate
+        |> AbductiveDomain.set_post_edges cell
+             (UnsafeMemory.Edges.add Dereference value UnsafeMemory.Edges.empty)
+    | _ ->
+        astate
+
+
   let make ({FuncArg.arg_payload= arr; typ} : PulseModelsDSL.aval FuncArg.t) : model =
     let open PulseModelsDSL.Syntax in
     start_named_model "infer_init_list"
     @@ fun () ->
+    let* () = exec_command (first_element_cell arr) in
     let* hist = add_model_call (snd arr) in
     let list = (fst arr, hist) in
     let length =
@@ -1565,6 +1592,57 @@ module InitializerList = struct
     let* first = load_field this begin_field in
     let* size = load_field this size_field in
     binop PlusPI first size >>= assign_ret
+end
+
+(** The elements of a non-empty [std::array<T, N>] are its only field, a C array of [N] [T]s, in the
+    standard libraries whose layout is known here. The address of that field is the address of the
+    first element, so what is written through [std::data(a)], [a.data()] or [a.front()] is read back
+    through [a[0]] in any form. Any other argument keeps the unknown call. *)
+module StdArray = struct
+  let is_elements_field field =
+    List.mem ["__elems_"; "_M_elems"; "_Elems"] (Fieldname.get_field_name field) ~equal:String.equal
+
+
+  let elements tenv (typ : Typ.t) =
+    let object_typ = match typ.desc with Tptr (pointee, _) -> pointee | _ -> typ in
+    match object_typ.desc with
+    | Tstruct (CppClass {template_spec_info= Template {args= [_; TInt n]}} as name)
+      when Int64.(n > 0L) -> (
+      match Tenv.lookup tenv name with
+      | Some {Struct.fields= [{Struct.name= field; typ= {desc= Tarray {length= Some length}}}]}
+        when IntLit.eq length (IntLit.of_int64 n) && is_elements_field field ->
+          Some (field, n)
+      | _ ->
+          None )
+    | _ ->
+        None
+
+
+  (** the address of the first element, or of the last one *)
+  let element ~desc ~last ({FuncArg.arg_payload= array; typ} as arg : PulseModelsDSL.aval FuncArg.t)
+      : model =
+   fun ({analysis_data= {tenv}} as model_data) astate non_disj ->
+    match elements tenv typ with
+    | Some (field, length) ->
+        PulseModelsDSL.Syntax.(
+          start_named_model desc
+          @@ fun () ->
+          let* first = access NoAccess array (FieldAccess field) in
+          let* element =
+            if last && Int64.(length > 1L) then
+              let* index = int (Int64.to_int_exn length - 1) in
+              access NoAccess first (ArrayAccess (StdTyp.void, fst index))
+            else ret first
+          in
+          assign_ret element )
+          model_data astate non_disj
+    | None ->
+        lift_model (Basic.skipped_known_call [arg]) model_data astate non_disj
+
+
+  let data = element ~last:false
+
+  let back = element ~last:true
 end
 
 (** [std::error_code] carries a category and a message that the analysis has no use for, and an
@@ -2219,14 +2297,16 @@ module Vector = struct
       lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
 
 
-  let at ~desc vector index : model_no_non_disj =
+  let at_element ~first_element ~desc vector index : model_no_non_disj =
    fun {path; location; ret} astate ->
     let event = Hist.call_event path location desc in
     let<+> astate, (addr, hist) =
-      GenericArrayBackedCollection.element path location vector (fst index) astate
+      GenericArrayBackedCollection.element ~first_element path location vector (fst index) astate
     in
     PulseOperations.write_id (fst ret) (addr, Hist.add_event event hist) astate
 
+
+  let at ~desc vector index = at_element ~first_element:`IfUsed ~desc vector index
 
   let last_index path location vector astate =
     let=* astate, (size, _) =
@@ -2237,22 +2317,26 @@ module Vector = struct
 
 
   (* the return type is checked because [std::vector<bool>] can return its elements by value *)
-  let front ~desc vector : model_no_non_disj =
+  let front_element ~first_element ~desc vector : model_no_non_disj =
    fun ({ret= _, ret_typ} as model_data) astate ->
     if Typ.is_pointer ret_typ then
       let index_zero = AbstractValue.mk_fresh () in
       let<**> astate = PulseArithmetic.and_eq_int index_zero IntLit.zero astate in
-      at ~desc vector (index_zero, ValueHistory.epoch) model_data astate
+      at_element ~first_element ~desc vector (index_zero, ValueHistory.epoch) model_data astate
     else Basic.nondet ~desc model_data astate
 
 
-  let back ~desc vector : model_no_non_disj =
+  let front ~desc vector = front_element ~first_element:`IfUsed ~desc vector
+
+  let back_element ~first_element ~desc vector : model_no_non_disj =
    fun ({path; location; ret= _, ret_typ} as model_data) astate ->
     if Typ.is_pointer ret_typ then
       let<**> astate, last = last_index path location vector astate in
-      at ~desc vector (last, ValueHistory.epoch) model_data astate
+      at_element ~first_element ~desc vector (last, ValueHistory.epoch) model_data astate
     else Basic.nondet ~desc model_data astate
 
+
+  let back ~desc vector = back_element ~first_element:`IfUsed ~desc vector
 
   let data ~desc vector : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
@@ -2673,7 +2757,12 @@ module Vector = struct
     let<*> astate, element =
       GenericArrayBackedCollection.eval_element path location array last astate
     in
-    let astate = invalidate_element path location (StdVector PopBack) element astate in
+    let astate =
+      if AbstractValue.equal (fst element) (fst array) then
+        (* the first element is at the address of the array, which the vector keeps *)
+        astate
+      else invalidate_element path location (StdVector PopBack) element astate
+    in
     let astate =
       Memory.add_edge path array
         (ArrayAccess (StdTyp.void, last))
@@ -3736,9 +3825,44 @@ let preserves_string_proofs tenv callee =
 module Span = struct
   let size_access = Access.FieldAccess GenericArrayBackedCollection.size_field
 
+  (** A span over a [std::array] views the elements of the object, the field [StdArray.elements]. An
+      unknown call that may write the object gives that field a new address, so the span also keeps
+      the object, in this field, and looks the elements up again at each access. *)
+  let std_array_field = Fieldname.make PulseOperations.pulse_model_type "__infer_span_std_array"
+
+  let std_array_object (this, _) astate =
+    let open IOption.Let_syntax in
+    let* cell, _ = Memory.find_edge_opt this (FieldAccess std_array_field) astate in
+    Memory.find_edge_opt cell Dereference astate
+
+
+  (** point the view of [this] at the current elements of the [std::array] it was made from *)
+  let refresh_view this astate =
+    let open IOption.Let_syntax in
+    (let* object_, _ = std_array_object this astate in
+     let* elements =
+       Memory.fold_edges object_ astate ~init:None ~f:(fun found (access, dest) ->
+           match (access : Access.t) with
+           | FieldAccess field when StdArray.is_elements_field field ->
+               Some dest
+           | _ ->
+               found )
+     in
+     let+ cell =
+       Memory.find_edge_opt (fst this) (FieldAccess GenericArrayBackedCollection.field) astate
+     in
+     set_buffer_edge cell Dereference elements astate )
+    |> Option.value ~default:astate
+
+
+  let refreshing this (model : model_no_non_disj) : model_no_non_disj =
+   fun model_data astate -> model model_data (refresh_view this astate)
+
+
   let get_array collection : PulseModelsDSL.aval PulseModelsDSL.model_monad =
     let open PulseModelsDSL.Syntax in
-    load_access collection (FieldAccess GenericArrayBackedCollection.field)
+    exec_command (refresh_view collection)
+    @@> load_access collection (FieldAccess GenericArrayBackedCollection.field)
 
 
   let get_size collection : PulseModelsDSL.aval PulseModelsDSL.model_monad =
@@ -3815,7 +3939,12 @@ module Span = struct
     let open PulseModelsDSL.Syntax in
     let* array = get_array collection in
     let* size = get_size collection in
+    let* object_ =
+      exec_partial_operation (fun astate -> Sat (Ok (astate, std_array_object collection astate)))
+    in
     set_view this ~array ~size
+    @@> Option.value_map object_ ~default:(ret ()) ~f:(fun object_ ->
+        store_field ~ref:this std_array_field object_ )
 
 
   (** [std::span(C& c)] where [c] is another span or one of the array-backed collections: both view
@@ -3846,7 +3975,7 @@ module Span = struct
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
-    let* {callee_procname} = get_data in
+    let* {callee_procname; analysis_data= {tenv}} = get_data in
     let extent =
       match extent_of_typ arr.typ with
       | Some _ as extent ->
@@ -3855,7 +3984,13 @@ module Span = struct
           static_extent callee_procname
     in
     let* size = extent_size extent in
-    set_view this ~array:arr.arg_payload ~size
+    match StdArray.elements tenv arr.typ with
+    | Some (field, _) ->
+        let* elements = access NoAccess arr.arg_payload (FieldAccess field) in
+        set_view this ~array:elements ~size
+        @@> store_field ~ref:this std_array_field arr.arg_payload
+    | None ->
+        set_view this ~array:arr.arg_payload ~size
 
 
   let data ~desc this : model =
@@ -3968,9 +4103,39 @@ module Span = struct
     empty @ non_empty_branch
 
 
-  let begin_ ~desc this iter = split_on_extent ~desc ~non_empty:Vector.vector_begin this iter
+  let begin_ ~desc this iter =
+    refreshing this (split_on_extent ~desc ~non_empty:Vector.vector_begin this iter)
 
-  let end_ ~desc this iter = split_on_extent ~desc ~non_empty:Vector.vector_end this iter
+
+  let end_ ~desc this iter =
+    refreshing this (split_on_extent ~desc ~non_empty:Vector.vector_end this iter)
+
+
+  (** A span over a [std::array] views the elements the program also reaches directly, e.g. with
+      [*std::data(a)], where element 0 is at the address of the elements (see [Memory.eval_edge]):
+      the span uses that cell from its first access on, whichever of the two comes first. A span
+      over a container that owns its elements keeps their cells apart, as the container does. *)
+  let element_access this (model : first_element:[`Always | `IfUsed] -> model_no_non_disj) :
+      model_no_non_disj =
+   fun model_data astate ->
+    let astate = refresh_view this astate in
+    let first_element =
+      if Option.is_some (std_array_object this astate) then `Always else `IfUsed
+    in
+    model ~first_element model_data astate
+
+
+  let at ~desc this index =
+    element_access this (fun ~first_element -> Vector.at_element ~first_element ~desc this index)
+
+
+  let front ~desc this =
+    element_access this (fun ~first_element -> Vector.front_element ~first_element ~desc this)
+
+
+  let back ~desc this =
+    element_access this (fun ~first_element -> Vector.back_element ~first_element ~desc this)
+
 
   (** a view that starts or ends outside the sequence the span covers: its array is invalid, so
       reading or writing through the view is reported *)
@@ -5970,13 +6135,13 @@ let simple_matchers =
       $--> GenericArrayBackedCollection.empty ~desc:"std::span::empty()"
       |> with_non_disj
     ; -"std" &:: "span" &:: "operator[]" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.at ~desc:"std::span::operator[]()"
+      $--> Span.at ~desc:"std::span::operator[]()"
       |> with_non_disj
     ; -"std" &:: "span" &:: "front" <>$ capt_arg_payload
-      $--> Vector.front ~desc:"std::span::front()"
+      $--> Span.front ~desc:"std::span::front()"
       |> with_non_disj
     ; -"std" &:: "span" &:: "back" <>$ capt_arg_payload
-      $--> Vector.back ~desc:"std::span::back()"
+      $--> Span.back ~desc:"std::span::back()"
       |> with_non_disj
     ; -"std" &:: "span" &:: "begin" <>$ capt_arg_payload $+ capt_arg_payload
       $--> Span.begin_ ~desc:"std::span::begin()"
@@ -6060,6 +6225,12 @@ let simple_matchers =
     ; -"std" &:: "end"
       $ capt_arg_payload_of_typ (-"std" &:: "initializer_list")
       $--> InitializerList.end_ ~desc:"std::end(std::initializer_list)"
+    ; -"std" &:: "data"
+      $ capt_arg_of_typ (-"std" &:: "array")
+      $--> StdArray.data ~desc:"std::data()"
+    ; -"std" &:: "array" &:: "data" <>$ capt_arg $--> StdArray.data ~desc:"std::array::data()"
+    ; -"std" &:: "array" &:: "front" <>$ capt_arg $--> StdArray.data ~desc:"std::array::front()"
+    ; -"std" &:: "array" &:: "back" <>$ capt_arg $--> StdArray.back ~desc:"std::array::back()"
     ; -"std" &:: "distance" $ capt_arg $+ capt_arg
       $--> ForwardIterator.distance ~desc:"std::distance"
       |> with_non_disj

@@ -761,6 +761,12 @@ let report_unnecessary_parameter_copies ({InterproceduralAnalysis.proc_desc; ten
 
 let heap_size () = (Gc.quick_stat ()).heap_words
 
+(** a value of [typ] is the address of an object of the returned struct type, which is not an array,
+    see [PulseOperations.eval_to_value_origin] *)
+let pointee_object_typ (typ : Typ.t) =
+  match typ.desc with Tptr (({desc= Tstruct _} as pointee), _) -> Some pointee | _ -> None
+
+
 (* for printing the session name only, promise! *)
 let current_specialization = AnalysisGlobalState.make_dls ~init:(fun () -> None)
 
@@ -1912,7 +1918,10 @@ module PulseTransferFunctions = struct
       PulseOperationResult.list_fold actuals ~init:(astate, [])
         ~f:(fun (astate, rev_func_args) (actual_exp, actual_typ) ->
           let++ astate, actual_evaled =
-            PulseOperations.eval_to_value_origin path Read call_loc actual_exp astate
+            (* an object passed by reference is not an array, see
+               [PulseOperations.eval_to_value_origin] *)
+            let element_typ = pointee_object_typ actual_typ in
+            PulseOperations.eval_to_value_origin path ?element_typ Read call_loc actual_exp astate
           in
           ( astate
           , FuncArg.{exp= actual_exp; arg_payload= actual_evaled; typ= actual_typ} :: rev_func_args
@@ -2380,6 +2389,11 @@ module PulseTransferFunctions = struct
         false
 
 
+  (** the lvalue accessed by a [Load] or a [Store] of [typ] is an object of type [typ], unless it is
+      an array, and so is the element named by a subscript at its top, see
+      [PulseOperations.eval_to_value_origin] *)
+  let accessed_object_typ (typ : Typ.t) = match typ.desc with Tarray _ -> None | _ -> Some typ
+
   let and_type_info tenv path loc typ rhs_exp rhs_vo astate =
     let rhs_addr = ValueOrigin.value rhs_vo in
     and_is_int_if_integer_type typ rhs_addr astate
@@ -2419,7 +2433,7 @@ module PulseTransferFunctions = struct
                    (* no model found: evaluate the expression as normal *)
                    PulseOperations.eval_deref_to_value_origin path
                      ~volatile_access:(accessed_lvalue_is_volatile tenv typ rhs_exp)
-                     loc rhs_exp astate
+                     ?element_typ:(accessed_object_typ typ) loc rhs_exp astate
                | Some model ->
                    (* we are loading from something modelled; apply the model *)
                    let++ astate, addr_hist = model {path; location= loc} astate in
@@ -2508,11 +2522,13 @@ module PulseTransferFunctions = struct
           let volatile_access = accessed_lvalue_is_volatile tenv typ lhs_exp in
           let exec_store astate =
             let** astate, rhs_value_origin =
-              PulseOperations.eval_to_value_origin path NoAccess loc rhs_exp astate
+              PulseOperations.eval_to_value_origin path ?element_typ:(pointee_object_typ typ)
+                NoAccess loc rhs_exp astate
             in
             let rhs_addr, rhs_history = ValueOrigin.addr_hist rhs_value_origin in
             let** astate, lhs_value_origin =
-              PulseOperations.eval_to_value_origin path ~volatile_access Write loc lhs_exp astate
+              PulseOperations.eval_to_value_origin path ~volatile_access
+                ?element_typ:(accessed_object_typ typ) Write loc lhs_exp astate
             in
             let lhs_addr = ValueOrigin.value lhs_value_origin in
             let lhs_addr_hist = ValueOrigin.addr_hist lhs_value_origin in

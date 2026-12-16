@@ -32,9 +32,9 @@ int pipe_vector_data_ok() {
   return 0;
 }
 
-// `std::array::data()` is unknown to Pulse, which does not track descriptors
-// stored through the pointer it returns
-int FN_pipe_array_data_not_closed_bad() {
+// `std::array::data()` gives the elements of the array, so the descriptors
+// stored through the pointer it returns are tracked
+int pipe_array_data_not_closed_bad() {
   std::array<int, 2> fds;
   return pipe(fds.data());
 }

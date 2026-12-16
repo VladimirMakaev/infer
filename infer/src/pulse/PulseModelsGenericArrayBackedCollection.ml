@@ -48,15 +48,22 @@ let eval path mode location collection astate =
   PulseOperations.eval_deref_access path mode location collection access astate
 
 
-let eval_element path location internal_array index astate =
-  PulseOperations.eval_access path Read location internal_array
-    (ArrayAccess (StdTyp.void, index))
-    astate
+(* The elements are cells of their own, which the models invalidate one by one. Element 0 is at the
+   address of the array only when the program already accesses it there, e.g. through [*v.data()]
+   (see [Memory.eval_edge]), unless [first_element] is [`Always]: for a view of an array that the
+   program also accesses directly, e.g. a span over a [std::array]. *)
+let eval_element ?(first_element = `IfUsed) path location internal_array index astate =
+  let+ astate, value_origin =
+    PulseOperations.eval_access_to_value_origin path ~first_element Read location internal_array
+      (ArrayAccess (StdTyp.void, index))
+      astate
+  in
+  (astate, ValueOrigin.addr_hist value_origin)
 
 
-let element path location collection index astate =
+let element ?first_element path location collection index astate =
   let* astate, internal_array = eval path Read location collection astate in
-  eval_element path location internal_array index astate
+  eval_element ?first_element path location internal_array index astate
 
 
 let eval_pointer_to_last_element path location collection astate =

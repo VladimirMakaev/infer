@@ -81,7 +81,8 @@ end = struct
 end
 
 type callee_index_to_visit =
-  { addr_pre_dest: AbstractValue.t
+  { addr_pre_src: AbstractValue.t
+  ; addr_pre_dest: AbstractValue.t
   ; pre_hist: ValueHistory.t
   ; access_callee: Access.t
   ; addr_hist_caller: AbstractValue.t * ValueHistory.t }
@@ -506,11 +507,24 @@ let add_alias call_state ~current_head ~new_elem =
   {call_state with aliases}
 
 
-let visit call_state ~addr_callee cell_id ~addr_hist_caller path =
+let visit ?element_of call_state ~addr_callee cell_id ~addr_hist_caller path =
   let addr_caller = fst addr_hist_caller in
+  (* [addr_callee] is the first element of the callee address [element_of], and the caller address
+     already bound to [element_of] is that of its first element too (see [Memory.eval_edge]): the
+     two callee values name one object, the caller does not alias them *)
+  let bound_callee_addr = to_callee_addr call_state addr_caller in
+  let is_first_element_of_bound_base =
+    match (element_of, bound_callee_addr) with
+    | Some base, Some (addr_callee', _) ->
+        AbstractValue.equal base addr_callee'
+    | _ ->
+        false
+  in
   let check_if_alias =
-    match to_callee_addr call_state addr_caller with
-    | Some (addr_callee', path') when not (AbstractValue.equal addr_callee addr_callee') ->
+    match bound_callee_addr with
+    | Some (addr_callee', path')
+      when (not (AbstractValue.equal addr_callee addr_callee'))
+           && not is_first_element_of_bound_base ->
         let in_pre v = UnsafeMemory.mem v call_state.callee_pre.BaseDomain.heap in
         let in_post v = UnsafeMemory.mem v call_state.callee_post.BaseDomain.heap in
         (* A value the callee invalidated is not in its heap -- [free] checks its argument with
@@ -627,7 +641,10 @@ let visit call_state ~addr_callee cell_id ~addr_hist_caller path =
         , { call_state with
             visited= AddressSet.add addr_callee call_state.visited
           ; subst= add_to_caller_subst addr_callee addr_hist_caller call_state.subst
-          ; rev_subst= AddressMap.add addr_caller (addr_callee, path) call_state.rev_subst
+          ; rev_subst=
+              (* keep the base: it has the heap path of the object *)
+              ( if is_first_element_of_bound_base then call_state.rev_subst
+                else AddressMap.add addr_caller (addr_callee, path) call_state.rev_subst )
           ; hist_map } )
   | `AliasFound call_state ->
       Ok (`AlreadyVisited, call_state)
@@ -709,9 +726,10 @@ let check_dict_keys {astate; callee_pre_dict_keys; callee_proc_name; call_locati
 (** Materialize the (abstract memory) subgraph of [pre] reachable from [addr_pre] in
     [call_state.astate] starting from address [addr_caller]. Report an error if some invalid
     addresses are traversed in the process. *)
-let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path call_state =
+let rec materialize_pre_from_address ?element_of ~addr_pre cell_id ~addr_hist_caller path call_state
+    =
   let* visited_status, call_state =
-    visit call_state ~addr_callee:addr_pre cell_id ~addr_hist_caller path
+    visit ?element_of call_state ~addr_callee:addr_pre cell_id ~addr_hist_caller path
   in
   match visited_status with
   | `AlreadyVisited ->
@@ -757,7 +775,11 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
                     Ok
                       { call_state with
                         array_indices_to_visit=
-                          {addr_pre_dest; pre_hist; access_callee; addr_hist_caller}
+                          { addr_pre_src= addr_pre
+                          ; addr_pre_dest
+                          ; pre_hist
+                          ; access_callee
+                          ; addr_hist_caller }
                           :: call_state.array_indices_to_visit }
                 | FieldAccess _ | Dereference ->
                     (* only array accessess depend on abstract values and need translation *)
@@ -772,18 +794,60 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
                       ~addr_hist_caller:addr_hist_dest_caller path call_state ) ) )
 
 
-let materialize_pre_from_array_index {addr_pre_dest; pre_hist; access_callee; addr_hist_caller} path
-    call_state =
+(** Whether the callee cell [addr_callee_dest], at [access_callee] from the callee address bound to
+    [addr_caller], is the first element of [addr_caller], which is [addr_caller] itself (see
+    [Memory.eval_edge]). That is so when the index is 0 in the caller, the caller has no cell of its
+    own for the element but already uses [addr_caller] as its first element
+    ([Memory.is_used_as_first_element]), and the callee used the cell as an element: through a
+    dereference or a field, and not as an array of its own whose subscripts would meet those of
+    [addr_caller]. The models of containers keep a cell for each element of their arrays, which then
+    stay apart, and so does an element the callee accessed as a byte, which may be one byte of the
+    caller's object ([Memory.is_byte_view], see [PulseOperations.eval_to_value_origin]). *)
+let is_first_element_in_caller call_state ~addr_caller (access_callee : Access.t) access_caller
+    addr_callee_dest =
+  let is_element_cell () =
+    let edges heap =
+      UnsafeMemory.find_opt addr_callee_dest heap
+      |> Option.value_map ~default:[] ~f:(fun edges ->
+          UnsafeMemory.Edges.fold edges ~init:[] ~f:(fun accesses (access, _) ->
+              access :: accesses ) )
+    in
+    let accesses =
+      edges call_state.callee_pre.BaseDomain.heap @ edges call_state.callee_post.BaseDomain.heap
+    in
+    let is_array_access (access : Access.t) =
+      match access with ArrayAccess _ -> true | FieldAccess _ | Dereference -> false
+    in
+    (not (List.is_empty accesses)) && not (List.exists accesses ~f:is_array_access)
+  in
+  match access_callee with
+  | ArrayAccess (typ, _) when not (Memory.is_byte_view typ) ->
+      Memory.is_first_element addr_caller access_caller call_state.astate
+      && Memory.is_used_as_first_element addr_caller call_state.astate
+      && is_element_cell ()
+  | ArrayAccess _ | FieldAccess _ | Dereference ->
+      false
+
+
+let materialize_pre_from_array_index
+    {addr_pre_src; addr_pre_dest; pre_hist; access_callee; addr_hist_caller} path call_state =
   let subst, access_caller =
     translate_access_to_caller call_state.astate call_state.subst access_callee
   in
-  let astate, addr_hist_dest_caller =
-    Memory.eval_edge addr_hist_caller access_caller call_state.astate
+  let call_state = {call_state with subst} in
+  let is_first_element =
+    is_first_element_in_caller call_state ~addr_caller:(fst addr_hist_caller) access_callee
+      access_caller addr_pre_dest
   in
-  let call_state = {call_state with astate; subst} in
+  let astate, addr_hist_dest_caller =
+    if is_first_element then (call_state.astate, addr_hist_caller)
+    else Memory.eval_edge addr_hist_caller access_caller call_state.astate
+  in
+  let call_state = {call_state with astate} in
   (* HACK: we should probably visit the value in the (array) access too, but since it's a value
      normally it shouldn't appear in the heap anyway so there should be nothing to visit. *)
-  materialize_pre_from_address ~addr_pre:addr_pre_dest
+  let element_of = Option.some_if is_first_element addr_pre_src in
+  materialize_pre_from_address ?element_of ~addr_pre:addr_pre_dest
     (ValueHistory.get_cell_id_exn pre_hist)
     ~addr_hist_caller:addr_hist_dest_caller path call_state
 
@@ -1067,34 +1131,60 @@ let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
         (subst, post_edges) )
 
 
+(** The callee address bound to [addr_caller] has an edge [access_callee] to [addr_callee_dest].
+    When the edge is to the first element of [addr_caller] in the caller, which is [addr_caller]
+    itself (see [Memory.eval_edge]), bind [addr_callee_dest] to [addr_caller] unless it is bound
+    already: its cell is then recorded at [addr_caller]. *)
+let bind_first_element call_state subst (addr_caller, hist_caller) access_callee addr_callee_dest =
+  let astate = call_state.astate in
+  let subst, access = translate_access_to_caller astate subst access_callee in
+  let is_first_element =
+    is_first_element_in_caller call_state ~addr_caller access_callee access addr_callee_dest
+  in
+  let subst =
+    if is_first_element && Option.is_none (to_caller_value_ astate subst addr_callee_dest) then
+      add_to_caller_subst addr_callee_dest (addr_caller, hist_caller) subst
+    else subst
+  in
+  (subst, access, is_first_element)
+
+
 let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
     (addr_caller, hist_caller) call_state =
   let subst, translated_post_edges =
     UnsafeMemory.Edges.fold ~init:(call_state.subst, BaseMemory.Edges.empty) edges_callee_post
       ~f:(fun (subst, translated_edges) (access_callee, (addr_callee, hist_post)) ->
+        let subst, access, is_first_element =
+          bind_first_element call_state subst (addr_caller, hist_caller) access_callee addr_callee
+        in
         let subst, (addr_curr, hist_curr) =
           subst_find_or_new call_state.astate subst addr_callee ~default_hist_caller:hist_caller
         in
-        let hist_caller =
-          let open Option.Monad_infix in
-          ValueHistory.get_cell_ids hist_post
-          >>= ValueHistory.of_cell_ids_in_map call_state.hist_map
-          |> Option.value ~default:hist_curr
-        in
-        let subst, access = translate_access_to_caller call_state.astate subst access_callee in
-        let translated_edges =
-          UnsafeMemory.Edges.add access
-            ( addr_curr
-            , ValueHistory.sequence
-                (Call
-                   { f= Call call_state.callee_proc_name
-                   ; location= call_state.call_location
-                   ; in_call= hist_post
-                   ; timestamp } )
-                hist_caller )
-            translated_edges
-        in
-        (subst, translated_edges) )
+        let repr = Formula.get_var_repr call_state.astate.AbductiveDomain.path_condition in
+        if is_first_element && AbstractValue.equal (repr addr_curr) (repr addr_caller) then
+          (* no edge from an address to itself: the cell of the first element is that of
+             [addr_caller] *)
+          (subst, translated_edges)
+        else
+          let hist_caller =
+            let open Option.Monad_infix in
+            ValueHistory.get_cell_ids hist_post
+            >>= ValueHistory.of_cell_ids_in_map call_state.hist_map
+            |> Option.value ~default:hist_curr
+          in
+          let translated_edges =
+            UnsafeMemory.Edges.add access
+              ( addr_curr
+              , ValueHistory.sequence
+                  (Call
+                     { f= Call call_state.callee_proc_name
+                     ; location= call_state.call_location
+                     ; in_call= hist_post
+                     ; timestamp } )
+                  hist_caller )
+              translated_edges
+          in
+          (subst, translated_edges) )
   in
   let call_state = {call_state with subst} in
   let subst, post_edges_minus_pre =

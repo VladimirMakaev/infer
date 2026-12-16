@@ -897,11 +897,57 @@ module Internal = struct
       |> CanonValue.canon_opt_fst astate
 
 
-    let eval_edge (addr_src, hist_src) access astate =
+    (** In C-like languages [p[0]] and [*p] are the same lvalue: the first element of an array is at
+        the address of the array. See [eval_edge]. *)
+    let is_index_zero (access : Access.t) astate =
+      match access with
+      | ArrayAccess (_, index) ->
+          Language.curr_language_is Clang
+          && Option.exists
+               (Formula.as_constant_q astate.path_condition (downcast index))
+               ~f:(Q.equal Q.zero)
+      | FieldAccess _ | Dereference ->
+          false
+
+
+    let is_first_element addr_src access astate =
+      is_index_zero access astate && Option.is_none (find_edge_opt `Post addr_src access astate)
+
+
+    (** whether [addr] is read or written as an object of its own, through a dereference or a field
+        that is not one of the models' *)
+    let is_used_as_first_element addr astate =
+      SafeBaseMemory.fold_edges astate addr (select `Post astate) ~init:false
+        ~f:(fun used (access, _) ->
+          used
+          ||
+          match (access : Access.t) with
+          | Dereference ->
+              true
+          | FieldAccess field ->
+              not (Typ.Name.equal (Fieldname.get_class_name field) pulse_model_type)
+          | ArrayAccess _ ->
+              false )
+
+
+    (** With [first_element], an access to the element at index 0 that has no cell of its own yet is
+        the address it starts from: always, or only if that address is already used as its first
+        element (see [is_used_as_first_element]). Resolving it at access time rather than with an
+        equality keeps the two addresses from contradicting each other once both are allocated. *)
+    let eval_edge ?first_element (addr_src, hist_src) access astate =
       let astate, addr_hist_dst =
         match find_edge_opt `Post addr_src access astate with
         | Some addr_hist_dst ->
             (astate, addr_hist_dst)
+        | None
+          when match first_element with
+               | None ->
+                   false
+               | Some `Always ->
+                   is_index_zero access astate
+               | Some `IfUsed ->
+                   is_index_zero access astate && is_used_as_first_element addr_src astate ->
+            (astate, (addr_src, hist_src))
         | None ->
             let addr_dst = CanonValue.mk_fresh () in
             let pre_heap, post_hist =
@@ -1047,10 +1093,14 @@ module Internal = struct
             , addr_hist_dst )
       in
       let astate =
-        map_decompiler astate ~f:(fun decompiler ->
-            Decompiler.add_access_source
-              (fst addr_hist_dst |> downcast)
-              (downcast_access access) ~src:(downcast addr_src) decompiler )
+        if CanonValue.equal (fst addr_hist_dst) addr_src then
+          (* the first element: the source keeps its own name *)
+          astate
+        else
+          map_decompiler astate ~f:(fun decompiler ->
+              Decompiler.add_access_source
+                (fst addr_hist_dst |> downcast)
+                (downcast_access access) ~src:(downcast addr_src) decompiler )
       in
       (astate, addr_hist_dst)
 
@@ -2443,30 +2493,34 @@ let is_retained_standard_fd (allocator : Attribute.allocator) addr astate =
 
 let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
   let reaches_into addr addrs astate =
-    CanonValue.Set.mem addr addrs
-    || GraphVisit.fold_from_addresses (Seq.return addr) astate `Post ~init:()
-         ~already_visited:CanonValue.Set.empty
-         ~finish:(fun () -> (* didn't find any reachable address in [addrs] *) false)
-         ~f:(fun () addr' rev_accesses ->
-           (* We want to know if [addr] is still reachable from the value [addr'] by pointer
-                arithmetic, hence detect if [addr'] is an offset away from [addr]. In particular,
-                if we go through a [Dereference] then we have lost the connexion to the original
-                address value.
+    (* We want to know if [addr] is still reachable from a value in [addrs] by pointer arithmetic,
+       hence detect if such a value is an offset away from [addr], i.e. the destination of field and
+       array accesses from [addr]. The index of an array access is a value, not an address inside
+       [addr], so it is not followed. If we go through a [Dereference] then we have lost the
+       connexion to the original address value, so that branch is not followed, but the other
+       branches still are: the answer must not depend on the order in which the edges are visited.
+       In particular, element 0 of an array is the [Dereference] edge of the array's address.
 
-              TODO: this should be part of [live_addresses] since all these addresses are actually
-                live. *)
-           let can_recover_root_from_accesses =
-             List.for_all rev_accesses ~f:(fun (access : Access.t) ->
-                 match access with FieldAccess _ | ArrayAccess _ -> true | _ -> false )
-           in
-           if can_recover_root_from_accesses then
-             if CanonValue.Set.mem addr' addrs then (
-               L.d_printfln ~color:Orange "Live address %a is reachable from %a" CanonValue.pp addr'
-                 CanonValue.pp addr ;
-               Stop true )
-             else Continue ()
-           else Stop false )
-       |> snd
+       TODO: this should be part of [live_addresses] since all these addresses are actually live. *)
+    let rec reaches visited addr' =
+      if CanonValue.Set.mem addr' addrs then (
+        L.d_printfln ~color:Orange "Live address %a is reachable from %a" CanonValue.pp addr'
+          CanonValue.pp addr ;
+        (visited, true) )
+      else if CanonValue.Set.mem addr' visited then (visited, false)
+      else
+        SafeMemory.fold_edges `Post addr' astate
+          ~init:(CanonValue.Set.add addr' visited, false)
+          ~f:(fun ((visited, found) as acc) (access, (dest, _)) ->
+            if found then acc
+            else
+              match (access : SafeMemory.Access.t) with
+              | FieldAccess _ | ArrayAccess _ ->
+                  reaches visited dest
+              | Dereference ->
+                  acc )
+    in
+    reaches CanonValue.Set.empty addr |> snd
   in
   let check_memory_leak addr attributes =
     L.d_printfln ~color:Orange "check_memory_leak on %a" CanonValue.pp addr ;
@@ -2756,7 +2810,7 @@ let is_copied_somewhere_unseen addr astate =
 (** the type of what lies at [access] inside [typ], or [None] when [typ] does not account for that
     access at all. A copy writes exactly one [typ]; the destination it is written over may be a
     bigger object, so the heap below the destination reaches cells the copy never touched. *)
-let typ_under tenv typ (access : BaseMemory.Access.t) =
+let rec typ_under tenv typ (access : BaseMemory.Access.t) =
   match (access, typ.Typ.desc) with
   | FieldAccess field, Tstruct name ->
       Tenv.lookup tenv name
@@ -2765,6 +2819,9 @@ let typ_under tenv typ (access : BaseMemory.Access.t) =
               if Fieldname.equal f field then Some field_typ else None ) )
   | ArrayAccess _, Tarray {elt} ->
       Some elt
+  | FieldAccess _, Tarray {elt} ->
+      (* a field of the first element, which is at the address of the array *)
+      typ_under tenv elt access
   | _, _ ->
       (* a field the copied type does not have, or an element of something it does not say is
          an array: the destination is wider than the copy, so this is outside the write *)
@@ -2791,7 +2848,9 @@ let overwrite_contents ?(havoc_filter = fun _ -> true) ?keep_allocations_within 
               if havoc_filter (downcast addr) then
                 let covered =
                   match typ_opt with
-                  | Some {Typ.desc= Tint _ | Tfloat _ | Tptr _} ->
+                  | Some {Typ.desc= Tint _ | Tfloat _ | Tptr _}
+                  (* the first element, at the address of the array *)
+                  | Some {Typ.desc= Tarray {elt= {desc= Tint _ | Tfloat _ | Tptr _}}} ->
                       true
                   | Some _ | None ->
                       false
@@ -3304,8 +3363,8 @@ module Memory = struct
       dest_addr_hist location astate
 
 
-  let eval_edge addr_hist access astate =
-    SafeMemory.eval_edge
+  let eval_edge ?first_element addr_hist access astate =
+    SafeMemory.eval_edge ?first_element
       (CanonValue.canon_fst' astate addr_hist)
       (CanonValue.canon_access astate access)
       astate
@@ -3327,6 +3386,21 @@ module Memory = struct
       (CanonValue.canon_access astate access)
       astate
     |> Option.map ~f:downcast_fst
+
+
+  let is_first_element address access astate =
+    SafeMemory.is_first_element
+      (CanonValue.canon' astate address)
+      (CanonValue.canon_access astate access)
+      astate
+
+
+  let is_used_as_first_element address astate =
+    SafeMemory.is_used_as_first_element (CanonValue.canon' astate address) astate
+
+
+  let is_byte_view (typ : Typ.t) =
+    match typ.desc with Tint ikind -> Typ.ikind_is_char ikind | _ -> false
 
 
   let exists_edge ?(pre_or_post = `Post) addr astate ~f =

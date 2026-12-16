@@ -333,12 +333,12 @@ let forget_file_descriptors_passed_by_value args astate =
           astate )
 
 
-let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access mode location addr_hist
-    access astate =
+let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access ?first_element mode
+    location addr_hist access astate =
   let+ astate =
     check_addr_access path ?must_be_valid_reason ?volatile_access mode location addr_hist astate
   in
-  let astate, dest = Memory.eval_edge addr_hist access astate in
+  let astate, dest = Memory.eval_edge ?first_element addr_hist access astate in
   (astate, ValueOrigin.InMemory {src= addr_hist; access; dest})
 
 
@@ -608,8 +608,8 @@ and record_closure astate (path : PathContext.t) loc procname
 (* [volatile_access] marks the lvalue being addressed as volatile-qualified; it follows the
    addressing chain (field bases, subscript bases, casts) down to every access check that reaching
    that lvalue performs, since all of them are part of reaching a device register. *)
-and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location exp astate :
-    (t * ValueOrigin.t) PulseOperationResult.t =
+and eval_to_value_origin (path : PathContext.t) ?volatile_access ?element_typ mode location exp
+    astate : (t * ValueOrigin.t) PulseOperationResult.t =
   match (exp : Exp.t) with
   | Var id ->
       let var = Var.of_id id in
@@ -619,7 +619,7 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       Sat (Ok (astate, origin))
   | Lvar pvar ->
       Sat (Ok (eval_var_to_value_origin path location pvar astate))
-  | Lfield ({exp= exp'}, field, _) -> (
+  | Lfield ({exp= exp'}, field, struct_typ) -> (
     match constant_of_field_base exp' with
     | Some i ->
         (* taking the address of a field through a constant pointer, e.g. a null one in
@@ -627,7 +627,12 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
         Sat (Ok (constant_address path location i (astate, AbstractValue.mk_fresh ())))
     | None ->
         let+* astate, ((addr, _) as addr_hist) =
-          eval path ?volatile_access Read location exp' astate
+          (* the base of a field is an object of the surrounding struct type, not an array *)
+          let++ astate, value_origin =
+            eval_to_value_origin path ?volatile_access ~element_typ:struct_typ Read location exp'
+              astate
+          in
+          (astate, ValueOrigin.addr_hist value_origin)
         in
         (* Field-address evaluation must not read the backing object. Preserve the existing write
            effects for construction and Python's captured-field value convention. *)
@@ -643,9 +648,28 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
   | Lindex (exp', exp_index) ->
       let** astate, addr_hist_index = eval path Read location exp_index astate in
       let+* astate, addr_hist = eval path ?volatile_access Read location exp' astate in
+      (* The first element of an array is at the address of the array ([Memory.eval_edge]). This
+         is only used for an element whose type [element_typ] is known and is not an array: one
+         that is read or written, or whose field is, or that is an object passed by reference.
+         Otherwise, for instance in [int* row = t[0]] for [int t[2][3]], the subscripts of [row]
+         would meet those of [t] at the same address. Nor for a subscript of a cast pointer, nor
+         for an element of a character type, either of which may name a smaller part of the object
+         at that address, e.g. one byte of an integer: the type of the pointer may come from a cast
+         elsewhere, through a copy of the pointer, a [void*] or a parameter. Such a byte keeps a
+         cell of its own, whose access records its type so that applying a summary does not take
+         it for the caller's object either ([PulseInterproc]). *)
+      let byte_view = Option.exists element_typ ~f:Memory.is_byte_view in
+      let first_element =
+        match exp' with
+        | Cast _ ->
+            None
+        | _ ->
+            Option.some_if (Option.is_some element_typ && not byte_view) `Always
+      in
+      let access_typ = match element_typ with Some typ when byte_view -> typ | _ -> StdTyp.void in
       (* An array subscript computes an address, not a read or write of the contents. *)
-      eval_access_to_value_origin path ?volatile_access NoAccess location addr_hist
-        (ArrayAccess (StdTyp.void, fst addr_hist_index))
+      eval_access_to_value_origin path ?volatile_access ?first_element NoAccess location addr_hist
+        (ArrayAccess (access_typ, fst addr_hist_index))
         astate
   | Closure {name; captured_vars} ->
       if Procname.is_cpp_lambda name || Procname.is_objc_block name || Procname.is_swift name then
@@ -926,8 +950,14 @@ let degrade_mode_exp path ?volatile_access location exp astate mode =
       Sat (Ok mode)
 
 
-let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access location exp astate =
-  let** astate, addr_hist = eval path ?volatile_access Read location exp astate in
+let eval_deref_to_value_origin path ?must_be_valid_reason ?volatile_access ?element_typ location exp
+    astate =
+  let** astate, addr_hist =
+    let++ astate, value_origin =
+      eval_to_value_origin path ?volatile_access ?element_typ Read location exp astate
+    in
+    (astate, ValueOrigin.addr_hist value_origin)
+  in
   let+* mode = degrade_mode_exp path ?volatile_access location exp astate Read in
   (* An opaque call may affect this element without affecting its parent allocation. *)
   let mode = degrade_mode (fst addr_hist) astate mode in

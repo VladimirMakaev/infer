@@ -23,7 +23,7 @@ int set_ptr_local_array() {
   return buf[0];
 }
 
-void FP_set_ptr_local_array_return_true_ok() {
+void set_ptr_local_array_return_true_ok() {
   int* p = NULL;
   if (!set_ptr_local_array())
     // not reachable if the analysis of set_ptr_local_array is correct
@@ -35,7 +35,7 @@ int set_ptr_param_array(int buf[]) {
   return buf[0];
 }
 
-void FP_set_ptr_param_array_return_true_ok() {
+void set_ptr_param_array_return_true_ok() {
   int buf[2];
   int* p = NULL;
   if (!set_ptr_param_array(buf))
@@ -43,7 +43,7 @@ void FP_set_ptr_param_array_return_true_ok() {
     *p = 42;
 }
 
-void FP_set_ptr_param_array_get_ptr_ok() {
+void set_ptr_param_array_get_ptr_ok() {
   int x = 0;
   int* p = NULL;
   if (!set_ptr_param_array(&x))

@@ -190,8 +190,8 @@ int FP_copied_mutable_lambda_capture_by_value_ok(S* s) {
   return g();
 }
 
-// arrays longer than --clang-compound-literal-init-limit are not copied
-int FN_lambda_capture_large_array_by_value_bad() {
+// a capture copies a long array as a whole, which copies its first element
+int lambda_capture_large_array_by_value_bad() {
   S* arr[6] = {nullptr};
   auto f = [arr]() { return arr[0]->x; };
   return f();
