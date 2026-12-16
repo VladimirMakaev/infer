@@ -4073,6 +4073,13 @@ module GenericMapCollection = struct
     Fieldname.make PulseOperations.pulse_model_type "__infer_map_lookup_present"
 
 
+  (* Whether the map has entries: [0] after the default constructor and [clear()], [1] after an
+     insertion, an unknown value after any other change these models make. It is only read in the
+     epoch it was written in, see [epoch_field], and never abduced. *)
+  let emptiness_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_nonempty"
+
+  let emptiness_access = Access.FieldAccess emptiness_field
+
   let pair_type key_t value_t =
     Typ.CppClass
       { name= QualifiedCppName.of_qual_string "std::pair"
@@ -4313,14 +4320,128 @@ module GenericMapCollection = struct
     @@> forget_lookup_witness_dsl map
 
 
+  type emptiness = Empty | NonEmpty
+
+  (* A fact holds only in the epoch it was made in: the value of a variable local to the procedure,
+     so no fact crosses a call boundary. Any call that may run code of the program ends the epoch,
+     as that code may change any map: see [F14Emptiness.after_call]. *)
+  let epoch_field = Fieldname.make PulseOperations.pulse_model_type "__infer_map_epoch"
+
+  let epoch_access = Access.FieldAccess epoch_field
+
+  let epoch_var proc_name =
+    Var.of_pvar (Pvar.mk (Mangled.from_string "__infer_map_facts_epoch") proc_name)
+
+
+  let current_epoch proc_name astate =
+    AbductiveDomain.Stack.find_opt (epoch_var proc_name) astate |> Option.map ~f:ValueOrigin.value
+
+
+  let new_epoch proc_name astate =
+    let var = epoch_var proc_name in
+    let epoch = AbstractValue.mk_fresh () in
+    let astate =
+      AbductiveDomain.Stack.add var
+        (ValueOrigin.OnStack {var; addr_hist= (epoch, ValueHistory.epoch)})
+        astate
+    in
+    (epoch, astate)
+
+
+  let end_epoch proc_name astate = AbductiveDomain.Stack.remove_vars [epoch_var proc_name] astate
+
+  (* the emptiness of a live map, if known in this epoch: see [emptiness_field] *)
+  let known_emptiness proc_name astate {FuncArg.arg_payload= map, _} =
+    let live =
+      AddressAttributes.find_opt `Post map astate
+      |> Option.bind ~f:Attributes.get_invalid
+      |> Option.is_none
+    in
+    let fact_epoch = Memory.find_edge_opt map epoch_access astate |> Option.map ~f:fst in
+    match current_epoch proc_name astate with
+    | Some epoch when live && Option.exists fact_epoch ~f:(AbstractValue.equal epoch) ->
+        Memory.find_edge_opt map emptiness_access astate
+        |> Option.bind ~f:(fun (value, _) -> PulseArithmetic.as_constant_q astate value)
+        |> Option.bind ~f:(fun known ->
+            if Q.equal known Q.zero then Some Empty
+            else if Q.equal known Q.one then Some NonEmpty
+            else None )
+    | _ ->
+        None
+
+
+  let proc_name_dsl =
+    let open PulseModelsDSL.Syntax in
+    let* {analysis_data= {proc_desc}} = get_data in
+    ret (Procdesc.get_proc_name proc_desc)
+
+
+  let known_emptiness_dsl map =
+    let open PulseModelsDSL.Syntax in
+    let* proc_name = proc_name_dsl in
+    exec_pure_operation (fun astate -> known_emptiness proc_name astate map)
+
+
+  let set_emptiness_dsl ({FuncArg.arg_payload} as map) value =
+    let open PulseModelsDSL.Syntax in
+    let* proc_name = proc_name_dsl in
+    let* epoch =
+      exec_operation (fun astate ->
+          match current_epoch proc_name astate with
+          | Some epoch ->
+              (epoch, astate)
+          | None ->
+              new_epoch proc_name astate )
+    in
+    write_field ~ref:arg_payload epoch_field (epoch, snd map.FuncArg.arg_payload)
+    @@> write_field ~ref:arg_payload emptiness_field value
+
+
+  let set_empty_dsl map =
+    let open PulseModelsDSL.Syntax in
+    int 0 >>= set_emptiness_dsl map
+
+
+  let set_nonempty_dsl map =
+    let open PulseModelsDSL.Syntax in
+    int 1 >>= set_emptiness_dsl map
+
+
+  let forget_emptiness_dsl {FuncArg.arg_payload} =
+    let open PulseModelsDSL.Syntax in
+    fresh () >>= write_field ~ref:arg_payload emptiness_field
+
+
+  (* the methods of [std::initializer_list], which hold a range and never touch its elements *)
+  let is_initializer_list_method callee =
+    Option.exists (Procname.get_class_type_name callee) ~f:(fun class_name ->
+        match QualifiedCppName.to_list (Typ.Name.unqualified_name class_name) with
+        | ["std"; "initializer_list"] | ["std"; _; "initializer_list"] ->
+            true
+        | _ ->
+            false )
+
+
+  (* the insertion of any number of entries, maybe none *)
+  let insert_entries_dsl map =
+    let open PulseModelsDSL.Syntax in
+    let* emptiness = known_emptiness_dsl map in
+    match emptiness with Some NonEmpty -> ret () | Some Empty | None -> forget_emptiness_dsl map
+
+
   let update_last ~desc ({FuncArg.arg_payload} as map) key_payload =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
     let* key_value = key_value_dsl map key_payload in
     (* Queries do not prove membership; retain their existing same-source handling. *)
-    set_last_value_dsl ~known_present:false arg_payload key_value
-    @@> update_last_dsl arg_payload key_payload
+    let* () =
+      set_last_value_dsl ~known_present:false arg_payload key_value
+      @@> update_last_dsl arg_payload key_payload
+    in
+    (* a map known to be empty holds no key *)
+    let* emptiness = known_emptiness_dsl map in
+    match emptiness with Some Empty -> int 0 >>= assign_ret | Some NonEmpty | None -> ret ()
 
 
   let check_last_dsl arg_payload key_payload key_value : bool PulseModelsDSL.model_monad =
@@ -4383,6 +4504,20 @@ module GenericMapCollection = struct
         false
 
 
+  (* whether [source] is a map of the same type that the call may move from *)
+  let moves_from map callee_procname (source : _ FuncArg.t) =
+    let same_map_type =
+      Option.exists
+        (Option.both (struct_name_of_type map.FuncArg.typ) (struct_name_of_type source.FuncArg.typ))
+        ~f:(fun (left, right) -> Typ.Name.equal left right)
+    in
+    let may_move =
+      List.nth (IRAttributes.load_formal_types callee_procname) 1
+      |> Option.value_map ~default:true ~f:Typ.is_rvalue_reference
+    in
+    same_map_type && may_move
+
+
   (* The map is represented by [pair_field], so no model writes its own members -- folly's
      [table_.chunks_], [table_.values_] and the rest. Every F14 constructor initialises them, so
      record that, as fbvector and folly::Function do: see [initialize_declared_fields]. Only the
@@ -4404,23 +4539,16 @@ module GenericMapCollection = struct
     let* () =
       match args with
       | source :: _ ->
-          let same_map_type =
-            Option.exists
-              (Option.both
-                 (struct_name_of_type map.FuncArg.typ)
-                 (struct_name_of_type source.FuncArg.typ) )
-              ~f:(fun (left, right) -> Typ.Name.equal left right)
-          in
-          let may_move =
-            List.nth (IRAttributes.load_formal_types callee_procname) 1
-            |> Option.value_map ~default:true ~f:Typ.is_rvalue_reference
-          in
           (* A copy leaves its source's witness intact. Missing signature information must not
              justify keeping a witness for a possibly moved source. *)
-          if same_map_type && may_move then forget_key_membership_dsl source else ret ()
+          if moves_from map callee_procname source then
+            forget_key_membership_dsl source @@> forget_emptiness_dsl source
+          else ret ()
       | _ ->
           ret ()
     in
+    (* only the default constructor is known to make an empty map *)
+    let* () = if List.is_empty args then set_empty_dsl map else forget_emptiness_dsl map in
     reset_backing_fields_dsl map @@> forget_key_membership_dsl map
 
 
@@ -4445,12 +4573,33 @@ module GenericMapCollection = struct
     @@ fun () ->
     let* () =
       match (map_f : Invalidation.map_function) with
-      | Clear | OperatorEqual ->
-          forget_key_membership_dsl map
+      | Clear ->
+          forget_key_membership_dsl map @@> set_empty_dsl map
+      | OperatorEqual ->
+          forget_key_membership_dsl map @@> forget_emptiness_dsl map
+      | Insert ->
+          insert_entries_dsl map
       | _ ->
           ret ()
     in
     invalidate_references_dsl map_t map_f map
+
+
+  (* [operator=] from another map or from a list; a map it moves from has unknown contents too *)
+  let assign map_t map source =
+    let open PulseModelsDSL.Syntax in
+    let desc =
+      Format.asprintf "%a::%a" Invalidation.pp_map_type map_t Invalidation.pp_map_function
+        Invalidation.OperatorEqual
+    in
+    start_named_model desc
+    @@ fun () ->
+    let* {callee_procname} = get_data in
+    let* () =
+      if moves_from map callee_procname source then forget_emptiness_dsl source else ret ()
+    in
+    forget_key_membership_dsl map @@> forget_emptiness_dsl map
+    @@> invalidate_references_dsl map_t OperatorEqual map
 
 
   let operator_bracket desc map_t ({FuncArg.arg_payload} as map) key_payload =
@@ -4487,7 +4636,7 @@ module GenericMapCollection = struct
     in
     update_last_dsl arg_payload key_payload
     @@> set_last_value_dsl ~known_present:true arg_payload key_value
-    @@> return_value_reference_dsl map
+    @@> set_nonempty_dsl map @@> return_value_reference_dsl map
 
 
   let emplace_hint desc map_t map_f ({FuncArg.arg_payload} as map) args =
@@ -4497,7 +4646,8 @@ module GenericMapCollection = struct
     (* We expect the last argument to be the returned iterator. *)
     (* This will only throw if SIL intermediate representation changes. *)
     let it = (List.last_exn args).FuncArg.arg_payload in
-    invalidate_references_dsl map_t map_f map @@> return_it_dsl arg_payload it
+    invalidate_references_dsl map_t map_f map
+    @@> set_nonempty_dsl map @@> return_it_dsl arg_payload it
 
 
   let emplace desc map_t map_f ({FuncArg.arg_payload} as map) args =
@@ -4505,7 +4655,9 @@ module GenericMapCollection = struct
     start_named_model desc
     @@ fun () ->
     let last_arg = List.last_exn args in
-    invalidate_references_dsl map_t map_f map @@> return_it_pair_first_dsl arg_payload last_arg
+    invalidate_references_dsl map_t map_f map
+    @@> set_nonempty_dsl map
+    @@> return_it_pair_first_dsl arg_payload last_arg
 
 
   let try_emplace ~hinted map_t map_f map args =
@@ -4552,6 +4704,7 @@ module GenericMapCollection = struct
     @@> write_field ~ref:other_payload pair_field arg_pair
     @@> forget_key_membership_dsl map
     @@> forget_key_membership_dsl other_map
+    @@> forget_emptiness_dsl map @@> forget_emptiness_dsl other_map
     @@> Option.value_map witnesses ~default:(ret ())
           ~f:(fun (key, present, other_key, other_present) ->
             store_field ~ref:arg_payload lookup_key_field other_key
@@ -5206,7 +5359,8 @@ let matchers : matcher list =
   ; +BuiltinDecl.(match_builtin __delete_array) <>$ capt_arg $--> delete_array ]
 
 
-let map_matchers =
+(* [folly_map_matchers]: the models of the folly F14 maps, a part of [map_matchers] *)
+let folly_map_matchers, map_matchers =
   let open ProcnameDispatcher.Call in
   let value_it_matcher = -"folly" <>:: "f14" <>:: "detail" <>:: "ValueContainerIterator" in
   let vector_it_matcher = -"folly" <>:: "f14" <>:: "detail" <>:: "VectorContainerIterator" in
@@ -5303,7 +5457,7 @@ let map_matchers =
           $--> GenericMapCollection.destructor map_t map_s
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "operator="
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
-          $+...$--> GenericMapCollection.invalidate_references map_t OperatorEqual
+          $+ capt_arg $+...$--> GenericMapCollection.assign map_t
         ; -"folly" <>:: "f14" <>:: "detail" <>:: "F14BasicMap" &:: "clear"
           <>$ capt_arg_of_typ (-"folly" <>:: map_s)
           $--> GenericMapCollection.invalidate_references map_t Clear
@@ -5449,8 +5603,9 @@ let map_matchers =
       $+ any_arg_of_typ (-"folly" &:: "coro" &:: "co_error")
       $+ any_arg $--> folly_co_yield_co_error ]
   in
-  basic_string_matchers @ folly_matchers @ folly_iterator_matchers
-  @ folly_concurrent_hash_map_matchers @ folly_coro
+  ( folly_matchers
+  , basic_string_matchers @ folly_matchers @ folly_iterator_matchers
+    @ folly_concurrent_hash_map_matchers @ folly_coro )
 
 
 let thrift_matchers =
@@ -6151,3 +6306,113 @@ let matchers =
   matchers
   @ List.map simple_matchers
       ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)
+
+
+module F14Emptiness = struct
+  type query = Size of GenericMapCollection.emptiness | IsEmpty of GenericMapCollection.emptiness
+
+  let is_f14_method method_name callee =
+    String.equal (Procname.get_method callee) method_name
+    && Option.exists (Procname.get_class_type_name callee) ~f:(fun class_name ->
+        match QualifiedCppName.to_list (Typ.Name.unqualified_name class_name) with
+        | ["folly"; "f14"; "detail"; "F14BasicMap"] ->
+            true
+        | _ ->
+            false )
+
+
+  let known_emptiness proc_name astate (map : ValueOrigin.t FuncArg.t) =
+    GenericMapCollection.known_emptiness proc_name astate
+      (FuncArg.map_payload map ~f:ValueOrigin.addr_hist)
+
+
+  let query_before_call proc_name callee_opt (args : ValueOrigin.t FuncArg.t list) astate =
+    match (callee_opt, args) with
+    | Some callee, [map] ->
+        let query make = known_emptiness proc_name astate map |> Option.map ~f:make in
+        if is_f14_method "size" callee then query (fun emptiness -> Size emptiness)
+        else if is_f14_method "empty" callee then query (fun emptiness -> IsEmpty emptiness)
+        else None
+    | _ ->
+        None
+
+
+  let narrow_result query result astate =
+    match query with
+    | Size GenericMapCollection.Empty | IsEmpty GenericMapCollection.NonEmpty ->
+        PulseArithmetic.prune_eq_zero result astate
+    | Size GenericMapCollection.NonEmpty ->
+        PulseArithmetic.prune_positive result astate
+    | IsEmpty GenericMapCollection.Empty ->
+        PulseArithmetic.prune_ne_zero result astate
+
+
+  (* the builtins that run no code of the program; those behind [new] and [delete] call the
+     allocation functions, which the program may replace *)
+  let inert_builtins =
+    BuiltinDecl.
+      [ __cast
+      ; __infer_assume
+      ; __placement_new
+      ; free
+      ; malloc
+      ; malloc_no_fail
+      ; unknown_initialization
+      ; zero_initialization ]
+
+
+  (* [std::move(x)], the cast; not the algorithms [std::move(first, last, out)] or
+     [std::move_backward], whose move assignments may run code of the program *)
+  let is_std_move_cast callee (args : _ FuncArg.t list) =
+    match (args, QualifiedCppName.to_rev_list (Procname.get_qualifiers callee)) with
+    | [_], [name; "std"] ->
+        String.equal (String.lsplit2 name ~on:'<' |> Option.value_map ~default:name ~f:fst) "move"
+    | _ ->
+        false
+
+
+  (* [size()] and [empty()] of an F14 map read its size and call nothing else *)
+  let runs_no_program_code callee args =
+    List.mem inert_builtins callee ~equal:Procname.equal
+    || is_std_move_cast callee args
+    || GenericMapCollection.is_initializer_list_method callee
+    || is_f14_method "size" callee || is_f14_method "empty" callee
+
+
+  let map_model_dispatcher =
+    lazy
+      (ProcnameDispatcher.Call.make_dispatcher
+         (List.map folly_map_matchers
+            ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist) ) )
+
+
+  let after_call tenv path location proc_name callee_opt ~modelled
+      (args : ValueOrigin.t FuncArg.t list) astate =
+    match GenericMapCollection.current_epoch proc_name astate with
+    | None ->
+        astate
+    | Some _ when Option.exists callee_opt ~f:(fun callee -> runs_no_program_code callee args) ->
+        astate
+    | Some _ -> (
+        (* The map a model of these maps works on keeps the fact the model left: code that the call
+           runs, such as a hasher or an allocation function, changing that very map would change
+           it in the middle of its own operation. *)
+        let receiver_fact =
+          match (callee_opt, args) with
+          | Some callee, receiver :: _
+            when modelled
+                 && Option.is_some ((Lazy.force map_model_dispatcher) (tenv, callee) callee args) ->
+              known_emptiness proc_name astate receiver |> Option.map ~f:(fun _ -> receiver)
+          | _ ->
+              None
+        in
+        let astate = GenericMapCollection.end_epoch proc_name astate in
+        match receiver_fact with
+        | None ->
+            astate
+        | Some {FuncArg.arg_payload} ->
+            let epoch, astate = GenericMapCollection.new_epoch proc_name astate in
+            AbductiveDomain.Memory.add_edge path
+              (ValueOrigin.addr_hist arg_payload)
+              GenericMapCollection.epoch_access (epoch, ValueHistory.epoch) location astate )
+end

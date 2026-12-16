@@ -109,6 +109,7 @@ DIRECT_TESTS += \
   cpp_pulse-20 \
   cpp_pulse-failure-outcomes \
   cpp_pulse-force-continue \
+  cpp_pulse-intraprocedural \
   cpp_pulse-no-nullability-annotations \
   cpp_pulse-shared-ptr-fallback \
   cpp_pulse-unsafe-malloc \

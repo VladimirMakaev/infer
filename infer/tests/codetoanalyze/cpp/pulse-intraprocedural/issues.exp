@@ -1,0 +1,2 @@
+codetoanalyze/cpp/pulse-intraprocedural/f14_queries.cpp, f14_queries::empty_map_is_empty_bad, 4, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/pulse-intraprocedural/f14_queries.cpp, f14_queries::given_map_empty_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

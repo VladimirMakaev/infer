@@ -1695,6 +1695,13 @@ module PulseTransferFunctions = struct
         | _ ->
             false )
     in
+    let f14_query =
+      if Language.curr_language_is Clang then
+        PulseModelsCpp.F14Emptiness.query_before_call
+          (Procdesc.get_proc_name analysis_data.proc_desc)
+          callee_pname func_args astate
+      else None
+    in
     (* do interprocedural call then destroy objects going out of scope *)
     let exec_states_res, non_disj, call_was_unknown =
       match model_search_result with
@@ -1818,6 +1825,20 @@ module PulseTransferFunctions = struct
                 | _ ->
                     astate
               in
+              let astate_after_call =
+                if Language.curr_language_is Clang then
+                  let modelled =
+                    match model_search_result with
+                    | OCamlModel _ ->
+                        true
+                    | InvalidSpecializedCall _ | NoModel ->
+                        false
+                  in
+                  PulseModelsCpp.F14Emptiness.after_call tenv path call_loc
+                    (Procdesc.get_proc_name analysis_data.proc_desc)
+                    callee_pname ~modelled func_args astate_after_call
+                else astate_after_call
+              in
               let* astate =
                 PulseRetainCycleChecker.check_retain_cycles_call tenv call_loc func_args ret_opt
                   astate_after_call
@@ -1841,6 +1862,26 @@ module PulseTransferFunctions = struct
             Ok exec_state
       in
       List.map exec_states_res ~f:one_state
+    in
+    let exec_states_res =
+      match f14_query with
+      | None ->
+          exec_states_res
+      | Some query ->
+          let narrow (exec_state : ExecutionDomain.t) =
+            match exec_state with
+            | ContinueProgram astate -> (
+              match PulseOperations.read_id (fst ret) astate with
+              | Some (result, _) ->
+                  let++ astate = PulseModelsCpp.F14Emptiness.narrow_result query result astate in
+                  ExecutionDomain.ContinueProgram astate
+              | None ->
+                  Sat (Ok exec_state) )
+            | _ ->
+                Sat (Ok exec_state)
+          in
+          List.filter_map exec_states_res ~f:(fun exec_state ->
+              exec_state >>>= narrow |> SatUnsat.sat )
     in
     let exec_states_res =
       if Topl.is_active () then
