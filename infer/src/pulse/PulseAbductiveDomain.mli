@@ -424,6 +424,10 @@ val mark_copied_unseen : AbstractValue.t -> t -> t
     destination got unknown contents, so nothing says where they went; a later [overwrite_contents]
     with [keep_allocations_within] drops their allocations rather than keeping them *)
 
+val may_hold_callers_value : AbstractValue.t -> t -> bool
+(** the cell at this address is in the pre-condition and was not written here, so what it holds may
+    be a value of the callers, which may own memory there *)
+
 val is_local : Var.t -> t -> bool
 
 val is_known_equal : t -> AbstractValue.t -> AbstractValue.t -> bool

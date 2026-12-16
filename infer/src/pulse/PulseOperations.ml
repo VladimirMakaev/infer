@@ -1042,6 +1042,122 @@ let havoc_deref_field path location addr_trace field trace_obj astate =
     astate
 
 
+exception Union_contents_unknown
+
+let has_unknown_effect addr astate =
+  AddressAttributes.find_opt `Post addr astate
+  |> Option.exists ~f:(fun attrs -> Option.is_some (Attributes.get_unknown_effect attrs))
+
+
+let written_at addr astate =
+  AddressAttributes.get_written_to addr astate
+  |> Option.map ~f:(fun ((timestamp : Timestamp.t), _) -> (timestamp :> int))
+
+
+type union_cell =
+  { accesses: Access.t list  (** from the union object *)
+  ; cell: AbstractValue.t
+  ; written_at: int option
+  ; bit_field: bool }
+
+(** the scalar cells of the object at [addr], of type [typ], that are in the state *)
+let rec union_cells tenv astate ~rev_accesses ~bit_field addr (typ : Typ.t) cells =
+  if has_unknown_effect addr astate then raise_notrace Union_contents_unknown ;
+  match typ.desc with
+  | Tint _ | Tfloat _ | Tptr _ ->
+      {accesses= List.rev rev_accesses; cell= addr; written_at= written_at addr astate; bit_field}
+      :: cells
+  | Tstruct name -> (
+    match Tenv.lookup tenv name with
+    | Some struct_ when Typ.Name.is_union name ->
+        (* a nested union: the cells its own members still hold *)
+        live_cells tenv astate ~rev_accesses (PulseUnionLayout.members struct_) addr @ cells
+    | Some struct_ ->
+        List.fold (PulseUnionLayout.members struct_) ~init:cells
+          ~f:(fun cells ({name= field; typ} as member : Struct.field) ->
+            match Memory.find_edge_opt addr (FieldAccess field) astate with
+            | None ->
+                cells
+            | Some (sub, _) ->
+                union_cells tenv astate
+                  ~rev_accesses:(Access.FieldAccess field :: rev_accesses)
+                  ~bit_field:(Struct.is_bit_field member) sub typ cells )
+    | None ->
+        raise_notrace Union_contents_unknown )
+  | Tarray _ | Tvoid | Tfun _ | TVar _ ->
+      raise_notrace Union_contents_unknown
+
+
+(** The cells of the union at [addr] that hold values its members still hold: the ones written after
+    every write to the other members. Infer models each member as a field of its own, so a cell
+    written before a store into another member may hold bytes that store replaced; the order of the
+    writes tells them apart, as a callee's writes are dated by the call. A write that left no date,
+    eg by an unknown callee, makes every cell unknown, and so does a tie, eg cells of several
+    members written by one call. Raises [Union_contents_unknown]. *)
+and live_cells tenv astate ~rev_accesses union_members addr =
+  if has_unknown_effect addr astate then raise_notrace Union_contents_unknown ;
+  let cells_of_members =
+    List.map union_members ~f:(fun ({name; typ} as member : Struct.field) ->
+        match Memory.find_edge_opt addr (FieldAccess name) astate with
+        | None ->
+            []
+        | Some (sub, _) ->
+            union_cells tenv astate
+              ~rev_accesses:(Access.FieldAccess name :: rev_accesses)
+              ~bit_field:(Struct.is_bit_field member) sub typ [] )
+  in
+  let last_write cells =
+    List.filter_map cells ~f:(fun {written_at} -> written_at) |> List.max_elt ~compare:Int.compare
+  in
+  List.concat_mapi cells_of_members ~f:(fun i cells ->
+      let last_write_of_others =
+        List.filteri cells_of_members ~f:(fun j _ -> not (Int.equal i j))
+        |> List.filter_map ~f:last_write |> List.max_elt ~compare:Int.compare
+      in
+      List.filter cells ~f:(fun {written_at} ->
+          match (written_at, last_write_of_others) with
+          | Some written_at, Some others ->
+              written_at > others
+          | Some _, None ->
+              true
+          | None, _ ->
+              false ) )
+
+
+let live_union_cells tenv astate union_members src =
+  try live_cells tenv astate ~rev_accesses:[] union_members src with Union_contents_unknown -> []
+
+
+(** the value of [cell] that a copy can take: not one that may own memory, ie an allocation or a
+    value of the callers, which the source keeps as before; not the value of a bit-field either, as
+    stores do not truncate it to its width *)
+let copyable_value astate {cell; bit_field} =
+  if bit_field || AbductiveDomain.may_hold_callers_value cell astate then None
+  else
+    Memory.find_edge_opt cell Dereference astate
+    |> Option.filter ~f:(fun (value, _) ->
+        Option.is_none (AddressAttributes.get_allocation_attr value astate) )
+
+
+let union_copies tenv astate union_name ~src =
+  match Tenv.lookup tenv union_name with
+  | None ->
+      []
+  | Some union_ ->
+      live_union_cells tenv astate (PulseUnionLayout.members union_) src
+      |> List.filter_map ~f:(fun cell ->
+          copyable_value astate cell |> Option.map ~f:(fun value -> (cell.accesses, value)) )
+
+
+let write_union_copies path location ~dst copies astate =
+  List.fold copies ~init:astate ~f:(fun astate (accesses, value) ->
+      let astate, cell =
+        List.fold accesses ~init:(astate, dst) ~f:(fun (astate, addr) access ->
+            Memory.eval_edge addr access astate )
+      in
+      Memory.add_edge path cell Dereference value location astate )
+
+
 let hack_propagates_type_on_load tenv path loc rhs_exp addr astate =
   ( if Language.curr_language_is Hack then
       (* The Hack frontend do not propagate types from declarations to usage,

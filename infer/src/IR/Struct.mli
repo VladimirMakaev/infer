@@ -69,6 +69,18 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val bit_field : Annot.t
+(** Clang annotation of a field that is a bit-field: its value is truncated to its width when
+    stored, which the stores in SIL do not do. *)
+
+val is_bit_field : field -> bool
+
+val bit_fields_marked : Annot.t
+(** Clang annotation of a record whose bit-fields carry [bit_field]: without it, as in captures made
+    before the marker existed, a field without [bit_field] may still be a bit-field. *)
+
+val has_bit_fields_marked : t -> bool
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method

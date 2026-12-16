@@ -2869,6 +2869,18 @@ let mark_copied_unseen x astate =
   snd (visit (CanonValue.Set.empty, astate) (CanonValue.canon' astate x))
 
 
+let may_hold_callers_value cell astate =
+  let cell = CanonValue.canon' astate cell in
+  BaseMemory.mem cell (astate.pre :> base_domain).heap
+  &&
+  match SafeMemory.find_edge_opt `Post cell Dereference astate with
+  | None ->
+      true
+  | Some (value, _) ->
+      Option.exists (SafeMemory.find_edge_opt `Pre cell Dereference astate)
+        ~f:(fun (pre_value, _) -> CanonValue.equal pre_value value )
+
+
 let add_need_dynamic_type_specialization receiver_addr astate =
   let need_dynamic_type_specialization =
     AbstractValue.Set.add receiver_addr astate.need_dynamic_type_specialization

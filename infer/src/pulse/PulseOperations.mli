@@ -221,6 +221,28 @@ val havoc_deref_field :
   -> t AccessResult.t
 (** Havoc dereferenced field address. *)
 
+val union_copies :
+     Tenv.t
+  -> t
+  -> Typ.Name.t
+  -> src:AbstractValue.t
+  -> (Access.t list * (AbstractValue.t * ValueHistory.t)) list
+(** what a copy of the union object at [src] copies, as the copy and move constructors and
+    assignments that the compiler defines for a union do: the cells, with their accesses from the
+    union object, and their values. Infer models each member as a field of its own, so these are
+    only the cells written after every write to the other members, whose values the members still
+    hold; none if a write left no date (an unknown effect) or dates tie. Values that may own memory
+    (allocations, values of the callers) and bit-fields are not copied. *)
+
+val write_union_copies :
+     PathContext.t
+  -> Location.t
+  -> dst:AbstractValue.t * ValueHistory.t
+  -> (Access.t list * (AbstractValue.t * ValueHistory.t)) list
+  -> t
+  -> t
+(** write the result of [union_copies] into the cells of the union object at [dst] *)
+
 val realloc_pvar :
   Tenv.t -> PathContext.t -> set_uninitialized:bool -> Pvar.t -> Typ.t -> Location.t -> t -> t
 

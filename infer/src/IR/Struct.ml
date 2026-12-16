@@ -64,6 +64,16 @@ let has_dense_scalar_layout (struct_ : t) =
   List.exists struct_.annots ~f:(Annot.equal dense_scalar_layout)
 
 
+let bit_field = {Annot.class_name= "__infer_bit_field"; parameters= []}
+
+let is_bit_field ({annot} : field) = List.exists annot ~f:(Annot.equal bit_field)
+
+let bit_fields_marked = {Annot.class_name= "__infer_bit_fields_marked"; parameters= []}
+
+let has_bit_fields_marked (struct_ : t) =
+  List.exists struct_.annots ~f:(Annot.equal bit_fields_marked)
+
+
 let name_of_tenv_method m = m.name
 
 let mk_tenv_method ?llvm_offset name = {name; llvm_offset}

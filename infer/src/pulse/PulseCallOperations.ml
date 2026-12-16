@@ -763,6 +763,45 @@ let copy_uninitialized_fields tenv ~is_assignment class_name ~src ~dst astate =
   visit class_name ~src ~dst astate
 
 
+let max_class_depth = 8
+
+(** After an implicit copy of class [class_name], copy the unions it contains as
+    [PulseOperations.union_copies] says: inside that copy the cells of the source were the callers',
+    which the copy of a union does not take, but here they are ours. The unions are the members of
+    the class, and of its struct members copied implicitly too; not the unions in arrays, nor those
+    copied by code written by the user, nor anything of a self-copy. *)
+let copy_unions_of_implicit_copy tenv path location ~is_assignment class_name ~src ~dst astate =
+  let rec visit class_name ~src ~dst depth astate =
+    match Tenv.lookup tenv class_name with
+    | Some struct_ when depth > 0 ->
+        List.fold (PulseUnionLayout.members struct_) ~init:astate
+          ~f:(fun astate ({name; typ} : Struct.field) ->
+            match typ.desc with
+            | Tstruct field_class when is_copied_implicitly tenv ~is_assignment field_class -> (
+                let access = Access.FieldAccess name in
+                match AbductiveDomain.Memory.find_edge_opt (fst src) access astate with
+                | None ->
+                    astate
+                | Some src_field ->
+                    let astate, dst_field = AbductiveDomain.Memory.eval_edge dst access astate in
+                    if Typ.Name.is_union field_class then
+                      if PulseUnionLayout.is_copy_modelled tenv field_class then
+                        PulseOperations.union_copies tenv astate field_class ~src:(fst src_field)
+                        |> fun copies ->
+                        PulseOperations.write_union_copies path location ~dst:dst_field copies
+                          astate
+                      else astate
+                    else visit field_class ~src:src_field ~dst:dst_field (depth - 1) astate )
+            | _ ->
+                astate )
+    | _ ->
+        astate
+  in
+  if Typ.Name.is_union class_name || AbductiveDomain.is_known_equal astate (fst src) (fst dst) then
+    astate
+  else visit class_name ~src ~dst max_class_depth astate
+
+
 let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     ({PathContext.timestamp} as path) callee_proc_name call_loc call_flags callee_exec_state
     ~(ret : Ident.t * Typ.t) ~captured_formals ~captured_actuals ~formals ~actuals
@@ -856,10 +895,11 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       let post = unbind_variadic_actuals variadic_globals post in
       let post =
         match (implicit_copy, actuals) with
-        | Some {class_name}, ((dst, _), _) :: ((src, _), _) :: _ ->
-            copy_uninitialized_fields tenv
-              ~is_assignment:(is_copy_or_move_assignment callee_proc_name)
-              class_name ~src ~dst post
+        | Some {class_name}, (dst, _) :: (src, _) :: _ ->
+            let is_assignment = is_copy_or_move_assignment callee_proc_name in
+            copy_uninitialized_fields tenv ~is_assignment class_name ~src:(fst src) ~dst:(fst dst)
+              post
+            |> copy_unions_of_implicit_copy tenv path call_loc ~is_assignment class_name ~src ~dst
         | _ ->
             post
       in
