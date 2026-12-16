@@ -42,6 +42,15 @@ module Vector : sig
   val push_back : AbstractValue.t * ValueHistory.t -> desc:string -> model_no_non_disj
 end
 
+module TypeTaggedRef : sig
+  val matchers : class_name:string -> accessor:string -> predicate:string -> matcher list
+  (** Models for [class_name] (e.g. ["ns::Ref"]), a class holding a reference to an object of one of
+      several types, whose const method template [accessor<T>()] returns the object when it has type
+      [T] and null otherwise, and [predicate<T>() const] tells whether it does. Calls run as usual;
+      the model relates the results of the two through a flag kept for each [T], which a call whose
+      summary writes to a holder forgets. Not bound to any class yet. *)
+end
+
 module GenericMapCollection : sig
   val pair_second_access : Typ.t -> Typ.t -> Access.t
 end

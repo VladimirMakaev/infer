@@ -4802,6 +4802,368 @@ module ReturnConstant = struct
               &--> lift_model (Basic.return_int ~desc (Int64.of_int value)) ) )
 end
 
+module TypeTaggedRef = struct
+  (** A class holding a reference to an object of one of several types, whose accessor [data<T>()]
+      returns the object when it has type [T] and null otherwise, and whose predicate [isType<T>()]
+      tells which. Analysed independently, a guarded [data<T>()] can still return null. Here every
+      call to a method of the class runs as usual; the model only relates the two through a flag
+      kept for each [T], in a table that a single synthetic field of the holder points to: the
+      result of the predicate is non-zero iff the flag is, and the accessor does not return null
+      while the flag is known to be set. These are assumptions rather than tests made by the
+      program, so that they do not make the issues of callers latent. A call whose summary writes to
+      a holder replaces its field before and after the call, which forgets every [T] at once. A
+      relation that would leave no state of a call contradicts what the call does, so the holder is
+      forgotten instead. Calls made by the methods of the class are not related: these may write to
+      members between a test and a read. *)
+
+  let resolved_types_access =
+    Access.FieldAccess (Fieldname.make PulseOperations.pulse_model_type "__infer_resolved_types")
+
+
+  (** whether [typ] may contain an enum, which SIL translates to its integer type, or an integer
+      template argument, which may be the value of one *)
+  let rec may_hide_enum (typ : Typ.t) =
+    match typ.desc with
+    | Tint _ ->
+        true
+    | Tfloat _ | Tvoid ->
+        false
+    | Tptr (typ, _) | Tarray {elt= typ} ->
+        may_hide_enum typ
+    | Tstruct (CppClass {template_spec_info= Template {args}}) ->
+        List.exists args ~f:(fun (arg : Typ.template_arg) ->
+            match arg with
+            | TType typ ->
+                may_hide_enum typ
+            | TNull | TNullPtr ->
+                false
+            | TInt _ | TOpaque | TStructuralValue _ ->
+                true )
+    | Tstruct _ ->
+        false
+    | Tfun _ | TVar _ ->
+        true
+
+
+  let builtin_integers =
+    [ "bool"
+    ; "char"
+    ; "signed char"
+    ; "unsigned char"
+    ; "wchar_t"
+    ; "char8_t"
+    ; "char16_t"
+    ; "char32_t"
+    ; "short"
+    ; "unsigned short"
+    ; "int"
+    ; "unsigned int"
+    ; "long"
+    ; "unsigned long"
+    ; "long long"
+    ; "unsigned long long"
+    ; "__int128"
+    ; "unsigned __int128" ]
+
+
+  let rec strip_cv spelling =
+    match
+      List.find_map ["const "; "volatile "] ~f:(fun prefix -> String.chop_prefix spelling ~prefix)
+    with
+    | Some spelling ->
+        strip_cv spelling
+    | None ->
+        spelling
+
+
+  (** The identity of [T] in [callee], [data<T>()] or [isType<T>()], from the two names that the
+      frontend gives it. The template arguments appended to the method name, e.g. [<int>] in
+      [data<int>], are clang's canonical spelling: it keeps inline namespaces but omits anonymous
+      ones. The SIL type keeps anonymous namespaces in the names of classes but omits inline ones,
+      and translates an enum to its integer type. Together they tell two classes apart, but not two
+      enums: a type that may contain an enum is accepted only when it is a built-in integer type,
+      which its spelling names. Nor is a spelling with a parenthesis (a lambda, an unnamed or local
+      type, a function type) trusted. [None] unless [callee] is a specialization on one type with a
+      trusted identity. *)
+  let key_of ~base (callee : Procname.t) =
+    match callee with
+    | ObjC_Cpp {method_name; template_args= Template {args= [TType typ]}} ->
+        let open IOption.Let_syntax in
+        let* spelling = String.chop_prefix method_name ~prefix:base in
+        let* inner =
+          String.chop_prefix spelling ~prefix:"<" |> Option.bind ~f:(String.chop_suffix ~suffix:">")
+        in
+        let is_builtin_integer =
+          (match typ.desc with Tint _ -> true | _ -> false)
+          && List.mem builtin_integers (strip_cv inner) ~equal:String.equal
+        in
+        if
+          String.is_empty inner || String.mem inner '('
+          || (may_hide_enum typ && not is_builtin_integer)
+        then None
+        else Some (spelling ^ "@" ^ Format.asprintf "%a" (Typ.pp_full Pp.text) typ)
+    | _ ->
+        None
+
+
+  let entry_access key =
+    Access.FieldAccess
+      (Fieldname.make PulseOperations.pulse_model_type ("__infer_resolved_as" ^ key))
+
+
+  (** the flag for [key] of [this], materialized *)
+  let flag path location this ~key astate =
+    let* astate, table =
+      PulseOperations.eval_deref_access path Read location this resolved_types_access astate
+    in
+    PulseOperations.eval_deref_access path Read location table (entry_access key) astate
+
+
+  (** the flag for [key] of [this] if the state already has one *)
+  let find_flag (this, _) ~key astate =
+    let deref address access =
+      Memory.find_edge_opt address access astate
+      |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+      |> Option.map ~f:fst
+    in
+    deref this resolved_types_access |> Option.bind ~f:(fun table -> deref table (entry_access key))
+
+
+  (** Point the field of [holder] to a fresh table. The field is read first, so that a callee doing
+      this has it in its precondition and its summary replaces the field of the caller. As in
+      [PulseModelsOptional.set_engaged_in_post], [WrittenTo] is bypassed: this is not a write made
+      by the program. *)
+  let forget path location ~desc holder astate =
+    let astate, (field, _) = Memory.eval_edge holder resolved_types_access astate in
+    let table = (AbstractValue.mk_fresh (), Hist.single_call path location desc) in
+    AbductiveDomain.set_post_edges field
+      (UnsafeMemory.Edges.add Dereference table UnsafeMemory.Edges.empty)
+      astate
+    |> AddressAttributes.initialize field
+
+
+  (** Whether [summary] may write to memory reachable from the formal [pvar] (a [mutable] member
+      through a const [this] included). As in the impurity checker, a disjunct writes to an address
+      of its precondition when its postcondition marks it written or gives it other edges. A summary
+      capped by the number of disjuncts may have dropped one that writes. *)
+  let summary_writes_through (summary : PulseSummary.t) pvar =
+    let writes (astate : AbductiveDomain.Summary.t) =
+      let pre_heap = (AbductiveDomain.Summary.get_pre astate).BaseDomain.heap in
+      let post = AbductiveDomain.Summary.get_post astate in
+      let successors addr =
+        Option.value_map (UnsafeMemory.find_opt addr pre_heap) ~default:[] ~f:(fun edges ->
+            UnsafeMemory.Edges.fold edges ~init:[] ~f:(fun acc (_, (dest, _)) -> dest :: acc) )
+      in
+      let modified addr =
+        let edges_pre = UnsafeMemory.find_opt addr pre_heap in
+        Option.exists (UnsafeMemory.find_opt addr post.BaseDomain.heap) ~f:(fun edges_post ->
+            UnsafeMemory.Edges.exists edges_post ~f:(fun (access, (dest, _)) ->
+                match
+                  Option.bind edges_pre ~f:(fun edges -> UnsafeMemory.Edges.find_opt access edges)
+                with
+                | Some (dest_pre, _) ->
+                    not (AbstractValue.equal dest dest_pre)
+                | None ->
+                    true ) )
+        || Option.exists (UnsafeAttributes.find_opt addr post.BaseDomain.attrs) ~f:(fun attrs ->
+            Option.is_some (Attributes.get_written_to attrs) )
+      in
+      let rec explore visited = function
+        | [] ->
+            false
+        | addr :: to_explore ->
+            if AbstractValue.Set.mem addr visited then explore visited to_explore
+            else
+              modified addr
+              || explore (AbstractValue.Set.add addr visited) (successors addr @ to_explore)
+      in
+      (* from what the formal points to: assigning the formal itself writes to no holder *)
+      Stack.find_opt (Var.of_pvar pvar) (astate :> AbductiveDomain.t)
+      |> Option.exists ~f:(fun slot ->
+          explore AbstractValue.Set.empty (successors (ValueOrigin.value slot)) )
+    in
+    let disjuncts = summary.PulseSummary.main.PulseSummary.pre_post_list in
+    List.length disjuncts >= Config.pulse_max_disjuncts
+    || List.exists disjuncts ~f:(function
+      | ExecutionDomain.ContinueProgram astate | ExceptionRaised astate ->
+          writes astate
+      | Stopped _ ->
+          false )
+
+
+  (** the parameters of [callee] that are holders: their position, variable and whether they point
+      to const *)
+  let holder_formals callee =
+    match (IRAttributes.load callee, Procname.get_class_type_name callee) with
+    | Some ({formals} : ProcAttributes.t), Some class_name ->
+        List.filter_mapi formals ~f:(fun index (name, (typ : Typ.t), _) ->
+            match typ.desc with
+            | Tptr ({desc= Tstruct name'; quals}, _) when Typ.Name.equal name' class_name ->
+                Some (index, Pvar.mk name callee, Typ.is_const quals)
+            | _ ->
+                None )
+    | _ ->
+        []
+
+
+  type role = Accessor | Predicate
+
+  (** [callee] by its declaration: a const instance method without parameters, a specialization on
+      one type with a trusted identity, returning a pointer ([accessor]) or a [bool] ([predicate]).
+      Any other overload, e.g. with a second (defaulted) template argument, is only run. *)
+  let reader ~accessor ~predicate callee =
+    let open IOption.Let_syntax in
+    let* ({ret_type; is_cpp_const_member_fun; clang_method_kind; formals} : ProcAttributes.t) =
+      IRAttributes.load callee
+    in
+    let base =
+      let name = Procname.get_method callee in
+      String.lsplit2 name ~on:'<' |> Option.value_map ~default:name ~f:fst
+    in
+    let* role =
+      if
+        (not is_cpp_const_member_fun)
+        || (match (clang_method_kind : ClangMethodKind.t) with CPP_INSTANCE -> false | _ -> true)
+        || not (Int.equal (List.length formals) 1)
+      then None
+      else
+        match ret_type.Typ.desc with
+        | Tptr (_, Pk_pointer) when String.equal base accessor ->
+            Some Accessor
+        | Tint IBool when String.equal base predicate ->
+            Some Predicate
+        | _ ->
+            None
+    in
+    let+ key = key_of ~base callee in
+    (role, key)
+
+
+  let continues results =
+    List.exists results ~f:(function
+      | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
+          true
+      | _ ->
+          false )
+
+
+  (** replace each state [astate] that continues by those in [f astate], unless it is [None] *)
+  let map_continue results ~f =
+    List.concat_map results ~f:(function
+      | Ok (ContinueProgram astate) as result ->
+          Option.value_map (f astate) ~default:[result]
+            ~f:(List.map ~f:(fun astate -> Ok (ContinueProgram astate)))
+      | Recoverable (ContinueProgram astate, errors) as result ->
+          Option.value_map (f astate) ~default:[result]
+            ~f:(List.map ~f:(fun astate -> Recoverable (ContinueProgram astate, errors)))
+      | result ->
+          [result] )
+
+
+  let assume_zero v astate =
+    match PulseArithmetic.and_eq_int v IntLit.zero astate with
+    | Sat (Ok astate) ->
+        Some astate
+    | _ ->
+        None
+
+
+  let assume_positive v astate =
+    match PulseArithmetic.and_positive v astate with Sat (Ok astate) -> Some astate | _ -> None
+
+
+  (** the result of the predicate is non-zero iff the flag is *)
+  let predicate_relation path location ~this ~key ret_id astate =
+    match (PulseOperations.read_id ret_id astate, flag path location this ~key astate) with
+    | Some (result, _), Ok (astate, (flag, _)) ->
+        let unset = assume_zero result astate |> Option.bind ~f:(assume_zero flag) in
+        let set = assume_positive result astate |> Option.bind ~f:(assume_positive flag) in
+        Some (List.filter_opt [unset; set])
+    | _ ->
+        None
+
+
+  (** the accessor does not return null while the flag is known to be set *)
+  let accessor_relation ~this ~key ret_id astate =
+    match (find_flag this ~key astate, PulseOperations.read_id ret_id astate) with
+    | Some flag, Some (result, _) when Option.is_none (assume_zero flag astate) ->
+        Some (Option.to_list (assume_positive result astate))
+    | _ ->
+        None
+
+
+  let model ~accessor ~predicate args : model =
+   fun {analysis_data; path; location; ret; callee_procname; call_flags} astate non_disj ->
+    let desc = Procname.to_simplified_string ~withclass:true callee_procname in
+    let actuals =
+      List.map args ~f:(fun {FuncArg.arg_payload; typ} -> (ValueOrigin.addr_hist arg_payload, typ))
+    in
+    let written =
+      let summary = Result.ok (analysis_data.analyze_dependency callee_procname) in
+      List.filter_map (holder_formals callee_procname) ~f:(fun (index, pvar, points_to_const) ->
+          let writes =
+            Option.value_map summary ~default:(not points_to_const) ~f:(fun summary ->
+                summary_writes_through summary pvar )
+          in
+          Option.bind (Option.some_if writes index) ~f:(List.nth actuals) |> Option.map ~f:fst )
+    in
+    let forget_written astate =
+      List.fold written ~init:astate ~f:(fun astate holder ->
+          forget path location ~desc holder astate )
+    in
+    (* before the call, so that what is known of the holders cannot select the states of the
+       callee, and after, so that what the callee knew of them before writing is not kept *)
+    let astate = forget_written astate in
+    let formals_opt =
+      Option.map (IRAttributes.load callee_procname) ~f:ProcAttributes.get_pvar_formals
+    in
+    let results, non_disj, _contradiction, _call_status =
+      PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+        ~formals_opt ResolvedCall call_flags astate non_disj
+    in
+    (* a method of the class may write to members between a test and a read: relate nothing in
+       there, the accessor relation is enough for its callers *)
+    let in_a_method_of_the_class =
+      Option.equal Typ.Name.equal
+        (Procname.get_class_type_name (Procdesc.get_proc_name analysis_data.proc_desc))
+        (Procname.get_class_type_name callee_procname)
+    in
+    let results =
+      match (reader ~accessor ~predicate callee_procname, actuals) with
+      | _ when not (List.is_empty written) ->
+          map_continue results ~f:(fun astate -> Some [forget_written astate])
+      | Some (role, key), (this, _) :: _ when not in_a_method_of_the_class ->
+          let relation =
+            match role with
+            | Predicate ->
+                predicate_relation path location ~this ~key (fst ret)
+            | Accessor ->
+                accessor_relation ~this ~key (fst ret)
+          in
+          let related = map_continue results ~f:relation in
+          if continues results && not (continues related) then
+            map_continue results ~f:(fun astate -> Some [forget path location ~desc this astate])
+          else related
+      | _ ->
+          results
+    in
+    (results, non_disj)
+
+
+  let matchers ~class_name ~accessor ~predicate : matcher list =
+    let open ProcnameDispatcher.Call in
+    match AbortIfFieldEquals.split_qualified class_name with
+    | [] ->
+        []
+    | first :: rest ->
+        (* every method that is passed a holder, but a destructor, which ends its lifetime *)
+        let is_passed_a_holder (_, callee) _ =
+          (not (Procname.is_destructor callee)) && not (List.is_empty (holder_formals callee))
+        in
+        [ List.fold rest ~f:( &:: ) ~init:(-first)
+          &::+ is_passed_a_holder &++> model ~accessor ~predicate ]
+end
+
 let abort_matchers : matcher list =
   (* --pulse-model-abort names functions that abort but are not [[noreturn]], so the only
      thing that makes them fatal is being on that list *)
