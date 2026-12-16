@@ -16,7 +16,10 @@ module type S = sig
     -> proc_names:Sqlite3.Data.t
     -> textual:Sqlite3.Data.t
     -> target:Sqlite3.Data.t
+    -> is_dependency:bool
+    -> java_classes:Sqlite3.Data.t
     -> unit
+  (** a file stored once with [is_dependency] false keeps it false *)
 
   val canonicalize : unit -> unit
   (** put the **capture** database on disk in deterministic form *)

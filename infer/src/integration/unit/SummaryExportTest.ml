@@ -1220,7 +1220,7 @@ let%expect_test "an infer-out of a build before target_v2 is refused, not read" 
   F.printf "the previous schema has [target BLOB]: %b@\n"
     (String.is_substring results_dir_format_before_target_v2 ~substring:", target BLOB )") ;
   F.printf "this build's schema has [target_v2 BLOB]: %b@\n"
-    (String.is_substring Database.schema_hum ~substring:", target_v2 BLOB )") ;
+    (String.is_substring Database.schema_hum ~substring:", target_v2 BLOB") ;
   let this_format =
     Printf.sprintf "db_filename: %s\ndb_schema: %s\ncfg_format: %d"
       (ResultsDirEntryName.get_path ~results_dir:"infer-out" AnalysisDB)

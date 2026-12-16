@@ -10,6 +10,8 @@ open! IStd
 val add :
      ?textual:string
   -> ?target:TargetInfo.probe
+  -> ?dependency:bool
+  -> ?java_classes:string list
   -> SourceFile.t
   -> Cfg.t
   -> Tenv.per_file
@@ -17,7 +19,15 @@ val add :
   -> unit
 (** Add or replace the row corresponding to the source file into the database. When [textual] is
     provided, also stores the textual SIL representation. When [target] is provided (the clang
-    frontend), also stores the unit's target facts, or why they are unknown. *)
+    frontend), also stores the unit's target facts, or why they are unknown. [dependency] (default
+    [false]) marks a file captured only as a dependency of the program; a file stored once as part
+    of the program stays so. [java_classes] are the binary names of the Java classes the file was
+    translated from. *)
+
+val get_dependencies : unit -> SourceFile.Set.t
+(** the source files captured only as dependencies of the program that hold none of the Java classes
+    a file of the program holds: their procedures are analysed when the program needs them, and
+    issues located in them are not reported *)
 
 val get_textual : SourceFile.t -> string option
 (** Get stored textual SIL for the given source file, if any. *)

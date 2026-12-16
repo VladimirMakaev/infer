@@ -186,12 +186,15 @@ let should_capture package_opt source_basename classname node =
    source file. *)
 let compute_source_icfg program tenv source_basename package_opt source_file =
   let icfg = {JContext.cfg= Cfg.create (); tenv} in
+  let classes = ref [] in
   let select test procedure cn =
     match JProgramDesc.lookup_node cn program with
     | None ->
         ()
-    | Some node -> (
-        if test cn node then try procedure cn node with Bir.Subroutine -> () )
+    | Some node ->
+        if test cn node then (
+          classes := JBasics.cn_name cn :: !classes ;
+          try procedure cn node with Bir.Subroutine -> () )
   in
   (* we must set the java location for all classes in the source file before translation *)
   if Config.java_source_parser_experimental then
@@ -201,7 +204,7 @@ let compute_source_icfg program tenv source_basename package_opt source_file =
     select (should_capture package_opt source_basename) (create_icfg source_file program tenv icfg)
   in
   List.iter ~f:create (JProgramDesc.get_matching_class_names program source_basename) ;
-  icfg.JContext.cfg
+  (icfg.JContext.cfg, List.rev !classes)
 
 
 let compute_class_icfg source_file program tenv node =

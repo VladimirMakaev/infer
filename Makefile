@@ -333,6 +333,11 @@ DIRECT_TESTS += \
   java_bufferoverrun \
   java_config-gating \
   java_dependencies \
+  java_dependencies-ondemand \
+  java_dependencies-ondemand-merge \
+  java_dependencies-ondemand-mixed \
+  java_dependencies-ondemand-rebuilt \
+  java_dependencies-ondemand-timeout \
   java_fragment-retains-view \
   java_hoisting \
   java_hoistingExpensive \

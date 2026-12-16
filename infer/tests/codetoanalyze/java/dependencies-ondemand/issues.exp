@@ -1,0 +1,1 @@
+Caller.java, my.Caller.callerBad():int, 1, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `Object Helper.get()`,is assigned to the null pointer,returned,return from call to `Object Helper.get()`,assigned,invalid access occurs here]

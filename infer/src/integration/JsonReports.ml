@@ -235,6 +235,15 @@ let source_file_of_issue ~proc_location_opt ~(err_key : Errlog.err_key) ~(err_da
   source_file
 
 
+(** Whether a file was captured only as a dependency of the program (Java --dependencies). Its
+    procedures are analysed as callees of the program's, and what is wrong inside them is not the
+    program's to fix: issues located there are not reported, while their effect on the program is,
+    at the program's own procedures. *)
+let is_dependency =
+  let dependencies = lazy (SourceFiles.get_dependencies ()) in
+  fun source_file -> SourceFile.Set.mem source_file (Lazy.force dependencies)
+
+
 (** Whether an issue passes the per-issue report filters. Apply this before de-duplicating issues:
     de-duplication merges issues that differ only by procedure name and keeps an arbitrary one of
     them, so filtering afterwards lets a filter that names one procedure delete a finding that
@@ -243,6 +252,7 @@ let is_reportable ~error_filter ~proc_name ~proc_location_opt ~(err_key : Errlog
     =
   let source_file = source_file_of_issue ~proc_location_opt ~err_key ~err_data in
   error_filter source_file err_key.issue_type
+  && (not (is_dependency source_file))
   && (not (is_in_clang_header source_file))
   && not
        (issue_in_report_block_list_specs ~file:source_file ~issue:err_key.issue_type ~proc:proc_name)
@@ -626,6 +636,7 @@ let write_costs =
     if
       (not (Cost.is_report_suppressed proc_name))
       && is_in_files_to_analyze loc
+      && (not (is_dependency loc.Location.file))
       && (not (Procname.is_hack_builtins proc_name))
       && not (SourceFile.is_matching [Lazy.force sil_regexp] loc.Location.file)
     then JsonCostsPrinter.pp outfile.fmt {loc; proc_name; cost_opt}
@@ -638,6 +649,7 @@ let write_config_impact proc_name loc config_impact_opt (outfile : Utils.outfile
        || ConfigImpactAnalysis.is_in_strict_mode_paths loc.Location.file
        || ExternalConfigImpactData.is_in_config_data_file proc_name )
     && is_in_files_to_analyze loc
+    && not (is_dependency loc.Location.file)
   then
     if
       (* Ignore reporting methods of gated classes or anonymous classes *)

@@ -1,0 +1,3 @@
+/lib/Library.class, lib.Library.ownBad():int, 1, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+Caller.java, app.Caller.callerBad():int, 1, NULLPTR_DEREFERENCE, no_bucket, ERROR, [in call to `Object Library.nullValue()`,is assigned to the null pointer,returned,return from call to `Object Library.nullValue()`,assigned,invalid access occurs here]
+build/original/Library.java, lib.Library.originalBad():int, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

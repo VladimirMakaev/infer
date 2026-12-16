@@ -47,9 +47,14 @@ type t =
   ; classmap: classmap
   ; sourcemap: sourcemap
   ; mutable java_location_map: java_location_map
-  ; callees: callee_status Procname.Hash.t }
+  ; callees: callee_status Procname.Hash.t
+  ; mutable program_classes: JBasics.ClassSet.t
+        (** the classes compiled from the program, and those [create_sourcemap] derives from them *)
+  }
 
 let get_classmap program = program.classmap
+
+let is_program_class program cn = JBasics.ClassSet.mem cn program.program_classes
 
 let get_matching_class_names program source_file =
   try Sourcemap.find program.sourcemap source_file with Stdlib.Not_found -> []
@@ -117,7 +122,12 @@ let create_sourcemap classes program =
           JBasics.ClassMap.iter add_source new_classes ;
           (* the rewrite will generate new classes and we add them to the program *)
           add_class cn rewritten_jclass ;
-          JBasics.ClassMap.iter add_class new_classes )
+          JBasics.ClassMap.iter add_class new_classes ;
+          (* the program's own, though no compiler wrote them *)
+          program.program_classes <-
+            JBasics.ClassMap.fold
+              (fun new_cn _ program_classes -> JBasics.ClassSet.add new_cn program_classes)
+              new_classes program.program_classes )
   in
   JBasics.ClassSet.iter load classes
 
@@ -129,7 +139,8 @@ let load JClasspath.{classpath_channel; classes} =
     ; classmap= Classmap.create 128
     ; sourcemap= Sourcemap.create 32
     ; java_location_map= JBasics.ClassMap.empty
-    ; callees= Procname.Hash.create 128 }
+    ; callees= Procname.Hash.create 128
+    ; program_classes= classes }
   in
   create_sourcemap classes program ;
   L.(debug Capture Medium) "done@." ;

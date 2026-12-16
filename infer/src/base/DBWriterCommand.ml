@@ -12,15 +12,42 @@ module F = Format
 let store_sql_time = ref ExecutionDuration.zero
 
 module Implementation : DBWriterS.S = struct
+  (* Storing a file that is already there replaces its row, except for [is_dependency], which only
+     ever goes from dependency to program: a file captured once as part of the program, by this
+     capture or by another one merged with it, stays a target of the analysis. *)
+  let on_conflict_keep_program_files =
+    {|
+      ON CONFLICT(source_file) DO UPDATE SET
+        type_environment = excluded.type_environment,
+        integer_type_widths = excluded.integer_type_widths,
+        procedure_names = excluded.procedure_names,
+        freshly_captured = excluded.freshly_captured,
+        textual = excluded.textual,
+        target_v2 = excluded.target_v2,
+        is_dependency = MIN(is_dependency, excluded.is_dependency),
+        java_classes = excluded.java_classes
+    |}
+
+
   let add_source_file =
     let source_file_store_statement =
       Database.register_statement CaptureDatabase
         {|
-          INSERT OR REPLACE INTO source_files
-          VALUES (:source, :tenv, :integer_type_widths, :proc_names, :freshly_captured, :textual, :target)
+          INSERT INTO source_files
+          VALUES (:source, :tenv, :integer_type_widths, :proc_names, :freshly_captured, :textual, :target, :is_dependency, :java_classes)
+          %s
         |}
+        on_conflict_keep_program_files
     in
-    fun ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target ->
+    fun ~source_file
+      ~tenv
+      ~integer_type_widths
+      ~proc_names
+      ~textual
+      ~target
+      ~is_dependency
+      ~java_classes
+    ->
       Database.with_registered_statement source_file_store_statement ~f:(fun db store_stmt ->
           Sqlite3.bind store_stmt 1 source_file
           (* :source *)
@@ -43,6 +70,13 @@ module Implementation : DBWriterS.S = struct
           Sqlite3.bind store_stmt 7 target
           (* :target *)
           |> SqliteUtils.check_result_code db ~log:"store bind target" ;
+          Sqlite3.bind store_stmt 8
+            (Sqlite3.Data.INT (if is_dependency then Int64.one else Int64.zero))
+          (* :is_dependency *)
+          |> SqliteUtils.check_result_code db ~log:"store bind is_dependency" ;
+          Sqlite3.bind store_stmt 9 java_classes
+          (* :java_classes *)
+          |> SqliteUtils.check_result_code db ~log:"store bind java_classes" ;
           SqliteUtils.result_unit ~finalize:false ~log:"Cfg.store" db store_stmt )
 
 
@@ -136,11 +170,15 @@ module Implementation : DBWriterS.S = struct
       |> SqliteUtils.exec
            ~log:(Printf.sprintf "copying source_files of database '%s'" db_file)
            ~stmt:
-             {|
-              INSERT OR REPLACE INTO memdb.source_files
-              SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target_v2
-              FROM attached.source_files
+             (Printf.sprintf
+                (* [WHERE true] keeps SQLite from reading [ON CONFLICT] as a join constraint *)
+                {|
+              INSERT INTO memdb.source_files
+              SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target_v2, is_dependency, java_classes
+              FROM attached.source_files WHERE true
+              %s
             |}
+                on_conflict_keep_program_files )
     in
     (* A capture whose process died partway can hold procedures while never having recorded the
        file they belong to. Taking its procedures would give the analysis one whose type
@@ -179,7 +217,13 @@ module Implementation : DBWriterS.S = struct
       SqliteUtils.exec db ~log:"Copying procedures into main db"
         ~stmt:"INSERT OR REPLACE INTO procedures SELECT * FROM memdb.procedures" ;
       SqliteUtils.exec db ~log:"Copying source_files into main db"
-        ~stmt:"INSERT OR REPLACE INTO source_files SELECT * FROM memdb.source_files"
+        ~stmt:
+          (Printf.sprintf
+             {|
+            INSERT INTO source_files SELECT * FROM memdb.source_files WHERE true
+            %s
+          |}
+             on_conflict_keep_program_files )
     in
     let main_db = Database.get_database CaptureDatabase in
     SqliteUtils.with_attached_db main_db ~db_file:":memory:" ~db_name:"memdb" ~f:(fun () ->
@@ -498,7 +542,9 @@ type t =
       ; integer_type_widths: Sqlite3.Data.t
       ; proc_names: Sqlite3.Data.t
       ; textual: Sqlite3.Data.t
-      ; target: Sqlite3.Data.t }
+      ; target: Sqlite3.Data.t
+      ; is_dependency: bool
+      ; java_classes: Sqlite3.Data.t }
   | Checkpoint
   | DeleteAllSpecs
   | DeleteAttributes of {proc_uid: string}
@@ -569,9 +615,17 @@ let to_string = function
 let pp fmt cmd = F.pp_print_string fmt (to_string cmd)
 
 let perform = function
-  | AddSourceFile {source_file; tenv; integer_type_widths; proc_names; textual; target} ->
+  | AddSourceFile
+      { source_file
+      ; tenv
+      ; integer_type_widths
+      ; proc_names
+      ; textual
+      ; target
+      ; is_dependency
+      ; java_classes } ->
       Implementation.add_source_file ~source_file ~tenv ~integer_type_widths ~proc_names ~textual
-        ~target
+        ~target ~is_dependency ~java_classes
   | Checkpoint ->
       Implementation.canonicalize ()
   | DeleteAllSpecs ->

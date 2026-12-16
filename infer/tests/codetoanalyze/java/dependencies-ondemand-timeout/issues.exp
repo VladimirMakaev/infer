@@ -1,0 +1,2 @@
+Budget.java, app.Budget.callerBad():int, 1, NULLPTR_DEREFERENCE, no_bucket, ERROR
+Budget.java, app.Budget.controlBad():int, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR

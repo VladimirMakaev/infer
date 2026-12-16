@@ -8,10 +8,25 @@ open! IStd
 module F = Format
 module L = Logging
 
+(* [java_classes]: binary class names, one per line; NULL when there are none *)
+let java_classes_of_data = function
+  | Sqlite3.Data.TEXT classes ->
+      String.split classes ~on:'\n'
+  | _ ->
+      []
+
+
+let java_classes_to_data = function
+  | [] ->
+      Sqlite3.Data.NULL
+  | classes ->
+      Sqlite3.Data.TEXT (String.concat ~sep:"\n" classes)
+
+
 let select_existing_statement =
   Database.register_statement CaptureDatabase
-    "SELECT type_environment, procedure_names FROM source_files WHERE source_file = :source AND \
-     freshly_captured = 1"
+    "SELECT type_environment, procedure_names, java_classes FROM source_files WHERE source_file = \
+     :source AND freshly_captured = 1"
 
 
 let get_existing_data source_file =
@@ -23,8 +38,9 @@ let get_existing_data source_file =
       SqliteUtils.result_option ~finalize:false db ~log:"looking for pre-existing source file data"
         stmt ~read_row:(fun stmt ->
           let tenv = Sqlite3.column stmt 0 |> Tenv.SQLite.deserialize
-          and proc_names = Sqlite3.column stmt 1 |> Procname.SQLiteList.deserialize in
-          (tenv, proc_names) ) )
+          and proc_names = Sqlite3.column stmt 1 |> Procname.SQLiteList.deserialize
+          and java_classes = Sqlite3.column stmt 2 |> java_classes_of_data in
+          (tenv, proc_names, java_classes) ) )
 
 
 let proc_names_of_source =
@@ -50,15 +66,16 @@ let proc_names_of_source =
         procs
 
 
-let add ?textual ?target source_file cfg tenv integer_type_widths =
-  let tenv, proc_names =
+let add ?textual ?target ?(dependency = false) ?(java_classes = []) source_file cfg tenv
+    integer_type_widths =
+  let tenv, proc_names, java_classes =
     (* The same source file may get captured several times in a single capture event, for instance
        because it is compiled with different options, or from different symbolic links. This may
        generate different procedures in each phase, so make an attempt to merge them into the same
        tenv. *)
     let new_proc_names = Cfg.get_all_defined_proc_names cfg in
     match get_existing_data source_file with
-    | Some (old_tenv, old_proc_names) ->
+    | Some (old_tenv, old_proc_names, old_java_classes) ->
         L.debug Capture Quiet "Merging capture data for already-captured '%a'@\n" SourceFile.pp
           source_file ;
         (* merge the proc names defined in the source file using a hashtbl so that order is
@@ -71,9 +88,11 @@ let add ?textual ?target source_file cfg tenv integer_type_widths =
               if not (Stdlib.Hashtbl.mem existing_proc_names proc_name) then proc_name :: proc_names
               else proc_names )
         in
-        (Tenv.merge_per_file ~dst:old_tenv ~src:tenv, proc_names)
+        ( Tenv.merge_per_file ~dst:old_tenv ~src:tenv
+        , proc_names
+        , List.dedup_and_sort ~compare:String.compare (old_java_classes @ java_classes) )
     | None ->
-        (tenv, new_proc_names)
+        (tenv, new_proc_names, List.dedup_and_sort ~compare:String.compare java_classes)
   in
   if Config.mark_unchanged_procs then
     (* Mark any newly-captured procedure as unchanged if it is structurally identical to the
@@ -131,7 +150,9 @@ let add ?textual ?target source_file cfg tenv integer_type_widths =
     ~target:
       (* the clang frontend's target facts of the unit, or why they are unknown (TargetInfo); NULL
          for other frontends *)
-      (serialize_or_empty "target" TargetInfo.SQLite.serialize target ~empty:(fun () -> None) ) ;
+      (serialize_or_empty "target" TargetInfo.SQLite.serialize target ~empty:(fun () -> None) )
+    ~is_dependency:dependency
+    ~java_classes:(java_classes_to_data java_classes) ;
   (* The procedures go in only once the file they belong to is recorded. Each of them is
      attributed to this file, so storing them first leaves every one of them without a type
      environment if the capture of a large file dies in between, and the analysis of a procedure
@@ -199,6 +220,39 @@ let is_freshly_captured source =
 
 
 let mark_all_stale () = DBWriter.mark_all_source_files_stale ()
+
+(* A class the program defines is captured again, from its class file, when the program's
+   dependencies are, possibly from another build of it. That file holds a class of the program,
+   whatever its methods, so it is left alone: which of the two definitions a procedure keeps, and
+   where its issues are reported, is then as without the dependency capture. Both queries read only
+   an index (Database). *)
+let get_dependencies () =
+  let db = Database.get_database CaptureDatabase in
+  let fold_rows query ~log ~init ~f =
+    SqliteUtils.result_fold_rows db ~log (Sqlite3.prepare db query) ~init ~f
+  in
+  let dependencies =
+    fold_rows "SELECT source_file, java_classes FROM source_files WHERE is_dependency = 1"
+      ~log:"getting dependency source files" ~init:[] ~f:(fun acc stmt ->
+        ( SourceFile.SQLite.deserialize (Sqlite3.column stmt 0)
+        , java_classes_of_data (Sqlite3.column stmt 1) )
+        :: acc )
+  in
+  if List.is_empty dependencies then SourceFile.Set.empty
+  else
+    let program_classes =
+      fold_rows
+        "SELECT java_classes FROM source_files WHERE is_dependency = 0 AND java_classes IS NOT NULL"
+        ~log:"getting the classes of the program" ~init:IString.Set.empty ~f:(fun acc stmt ->
+          java_classes_of_data (Sqlite3.column stmt 0)
+          |> List.fold ~init:acc ~f:(fun acc java_class -> IString.Set.add java_class acc) )
+    in
+    List.fold dependencies ~init:SourceFile.Set.empty ~f:(fun acc (source_file, java_classes) ->
+        if
+          List.exists java_classes ~f:(fun java_class -> IString.Set.mem java_class program_classes)
+        then acc
+        else SourceFile.Set.add source_file acc )
+
 
 let select_all_source_files_statement =
   Database.register_statement CaptureDatabase

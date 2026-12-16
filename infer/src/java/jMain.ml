@@ -17,8 +17,8 @@ let init_global_state source_file =
   JContext.reset_exn_node_table ()
 
 
-let store_icfg ?textual source_file cfg =
-  SourceFiles.add ?textual source_file cfg Tenv.Global None ;
+let store_icfg ?textual ?dependency ~java_classes source_file cfg =
+  SourceFiles.add ?textual ?dependency ~java_classes source_file cfg Tenv.Global None ;
   if Config.debug_mode || Config.frontend_tests then DotCfg.emit_frontend_cfg source_file cfg ;
   ()
 
@@ -28,7 +28,9 @@ let store_icfg ?textual source_file cfg =
 let do_source_file program tenv source_basename package_opt source_file =
   L.(debug Capture Medium) "@\nfilename: %a (%s)@." SourceFile.pp source_file source_basename ;
   init_global_state source_file ;
-  let cfg = JFrontend.compute_source_icfg program tenv source_basename package_opt source_file in
+  let cfg, java_classes =
+    JFrontend.compute_source_icfg program tenv source_basename package_opt source_file
+  in
   let textual =
     if Config.dump_textual || Config.store_textual then (
       let filename = Filename.chop_extension (SourceFile.to_abs_path source_file) ^ ".sil" in
@@ -36,19 +38,22 @@ let do_source_file program tenv source_basename package_opt source_file =
       Some (TextualOfSil.to_string ~lang:Java ~filename tenv cfg) )
     else None
   in
-  store_icfg ?textual source_file cfg
+  store_icfg ?textual ~java_classes source_file cfg
 
 
-let do_class tenv program cn node =
+let do_class ?dependency tenv program cn node =
   let class_source_file = SourceFile.from_abs_path (JFrontend.classname_path cn) in
   L.(debug Capture Medium)
     "@\nfilename (class): %a (%s)@." SourceFile.pp class_source_file (JBasics.cn_name cn) ;
   init_global_state class_source_file ;
   let cfg = JFrontend.compute_class_icfg class_source_file program tenv node in
-  store_icfg class_source_file cfg ;
+  store_icfg ?dependency ~java_classes:[JBasics.cn_name cn] class_source_file cfg ;
   JFrontend.cache_classname cn
 
 
+(* Translate the classes the program loaded that are not translated yet. Those that are not the
+   program's own are dependencies: their procedures are analysed only as callees of the program's,
+   and issues located in them are not reported. *)
 let capture_libs program tenv =
   let filter_and_capture_class_only tenv cn node =
     match node with
@@ -57,7 +62,7 @@ let capture_libs program tenv =
     | Javalib.JClass _ when JFrontend.is_classname_cached cn ->
         ()
     | Javalib.JClass _ ->
-        do_class tenv program cn node
+        do_class ~dependency:(not (JProgramDesc.is_program_class program cn)) tenv program cn node
   in
   JProgramDesc.Classmap.iter
     (filter_and_capture_class_only tenv)

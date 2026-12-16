@@ -29,7 +29,12 @@ let source_files_schema prefix =
      [target_v2] holds a [Marshal]ed [TargetInfo.probe option]. It was [target], holding a
      [TargetInfo.t option]; renaming the column changes [schema_hum], so a results directory of
      an older build fails the format check (ResultsDir) instead of being read with the new type. A
-     column whose [Marshal]ed type changes gets a new name. *)
+     column whose [Marshal]ed type changes gets a new name. [is_dependency] is 1 for a file captured
+     only as a dependency of the program (Java --dependencies): unless it holds a class the program
+     defines (SourceFiles.get_dependencies), its procedures are analysed when the program needs
+     them, not as targets, and issues located in it are not reported. [java_classes] holds the
+     binary names of the Java classes the file was translated from, one per line, NULL for other
+     languages. *)
   Printf.sprintf
     {|
       CREATE TABLE IF NOT EXISTS %ssource_files
@@ -39,7 +44,29 @@ let source_files_schema prefix =
         , procedure_names BLOB NOT NULL
         , freshly_captured INT NOT NULL
         , textual TEXT
-        , target_v2 BLOB )
+        , target_v2 BLOB
+        , is_dependency INT NOT NULL DEFAULT 0
+        , java_classes TEXT )
+    |}
+    prefix
+
+
+(* The two queries of SourceFiles.get_dependencies read only these indexes, not the rows, which are
+   large. Both are empty unless Java was captured, the first one unless with --dependencies. *)
+let source_files_dependency_index_schema prefix =
+  Printf.sprintf
+    {|
+      CREATE INDEX IF NOT EXISTS %ssource_files_dependencies
+        ON source_files (source_file, java_classes) WHERE is_dependency = 1
+    |}
+    prefix
+
+
+let source_files_program_classes_index_schema prefix =
+  Printf.sprintf
+    {|
+      CREATE INDEX IF NOT EXISTS %ssource_files_program_classes
+        ON source_files (java_classes) WHERE is_dependency = 0 AND java_classes IS NOT NULL
     |}
     prefix
 
@@ -84,7 +111,12 @@ let cfg_format_version = 1
 
 let schema_hum =
   String.concat ~sep:";\n"
-    [procedures_schema ""; source_files_schema ""; specs_schema ""; issues_schema ""]
+    [ procedures_schema ""
+    ; source_files_schema ""
+    ; source_files_dependency_index_schema ""
+    ; source_files_program_classes_index_schema ""
+    ; specs_schema ""
+    ; issues_schema "" ]
 
 
 let create_procedures_table ~prefix db =
@@ -92,7 +124,11 @@ let create_procedures_table ~prefix db =
 
 
 let create_source_files_table ~prefix db =
-  SqliteUtils.exec db ~log:"creating source_files table" ~stmt:(source_files_schema prefix)
+  SqliteUtils.exec db ~log:"creating source_files table" ~stmt:(source_files_schema prefix) ;
+  SqliteUtils.exec db ~log:"creating source_files dependency index"
+    ~stmt:(source_files_dependency_index_schema prefix) ;
+  SqliteUtils.exec db ~log:"creating source_files program classes index"
+    ~stmt:(source_files_program_classes_index_schema prefix)
 
 
 let create_specs_tables ~prefix db =

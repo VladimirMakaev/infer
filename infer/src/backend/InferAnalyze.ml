@@ -100,9 +100,18 @@ let register_active_checkers () =
 let get_source_files_to_analyze ~no_file_means_all ~changed_files =
   let n_all_source_files = ref 0 in
   let n_source_files_to_analyze = ref 0 in
+  (* A file captured only as a dependency of the program is not a target: its procedures are
+     analysed when a procedure of the program needs their summaries, and only then. Not under
+     --timeout-total, which budgets each target with its callees: a callee analysed on demand would
+     spend the budget of a procedure of the program, while as a target of its own it has one. *)
+  let dependencies =
+    if Option.is_some Config.timeout_total then SourceFile.Set.empty
+    else SourceFiles.get_dependencies ()
+  in
   let filter sourcefile =
     let result =
       (Lazy.force Filtering.source_files_filter) sourcefile
+      && (not (SourceFile.Set.mem sourcefile dependencies))
       && source_file_should_be_analyzed ~no_file_means_all ~changed_files sourcefile
     in
     incr n_all_source_files ;
@@ -113,8 +122,10 @@ let get_source_files_to_analyze ~no_file_means_all ~changed_files =
   StatsLogging.log_count ~label:"source_files_to_analyze" ~value:!n_source_files_to_analyze ;
   let pp_n_source_files ~n_total fmt n_to_analyze =
     let pp_total_if_not_all fmt n_total =
-      if Config.reactive_mode || Option.is_some changed_files then
-        F.fprintf fmt " (out of %d)" n_total
+      if
+        Config.reactive_mode || Option.is_some changed_files
+        || not (SourceFile.Set.is_empty dependencies)
+      then F.fprintf fmt " (out of %d)" n_total
     in
     Format.fprintf fmt "Found %d%a source file%s to analyze in %s" n_to_analyze pp_total_if_not_all
       n_total
