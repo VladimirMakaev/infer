@@ -1429,7 +1429,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     | [s1; s2], _, `Comma ->
         let ({control= {instrs}} as res_trans) =
           CTrans_utils.PriorityNode.force_sequential sil_loc node_name trans_state stmt_info
-            ~mk_first_opt:(fun trans_state _ -> Some (instruction trans_state s1))
+            ~mk_first_opt:(fun trans_state _ ->
+              (* the value of [s1] is discarded: the destination of the comma expression, if any,
+                 belongs to [s2] *)
+              Some (instruction {trans_state with var_exp_typ= None} s1) )
             ~mk_second:(fun trans_state _ -> instruction trans_state s2)
             ~mk_return:(fun ~fst:_ ~snd -> snd.return)
         in
