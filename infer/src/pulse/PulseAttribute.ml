@@ -354,6 +354,11 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | RealObjectAddress
+      (* The address of a block of memory allocated by this program, so neither it nor the
+         address of any of its sub-objects is null. Says nothing about liveness or ownership,
+         which stay with [Allocated], so an unknown call does not remove it. Post-only,
+         payload-free; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -471,6 +476,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | RealObjectAddress ->
+        F.pp_print_string f "RealObjectAddress"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -611,6 +618,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | RealObjectAddress
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +680,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | RealObjectAddress
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -728,6 +737,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | RealObjectAddress
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -871,6 +881,7 @@ module Attribute = struct
         UsedAsBranchCond (pname, location, add_call_to_trace trace)
     | ( AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | RealObjectAddress
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -996,6 +1007,7 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | RealObjectAddress
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1364,6 +1376,10 @@ module Attributes = struct
 
   let is_copied_somewhere_unseen attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.copiedsomewhereunseen.rank)
+
+
+  let is_real_object_address attrs =
+    Option.is_some (Set.find_rank attrs Attribute.Variants.realobjectaddress.rank)
 
 
   let get_allocation =

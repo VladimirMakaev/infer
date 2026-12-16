@@ -180,9 +180,24 @@ let is_absent_from_container address memory =
 let always_reachable address memory = add_one address Attribute.AlwaysReachable memory
 
 let allocate allocator address location memory =
-  add_one address
-    (Attribute.Allocated (allocator, Immediate {location; history= ValueHistory.epoch}))
-    memory
+  let memory =
+    add_one address
+      (Attribute.Allocated (allocator, Immediate {location; history= ValueHistory.epoch}))
+      memory
+  in
+  match (allocator : Attribute.allocator) with
+  | CMalloc
+  | CustomMalloc _
+  | CRealloc
+  | CustomRealloc _
+  | CppNew
+  | CppNewArray
+  | ObjCAlloc
+  | SwiftAlloc ->
+      add_one address Attribute.RealObjectAddress memory
+  | JavaResource _ | CSharpResource _ | HackBuilderResource _ | Awaitable | FileDescriptor _ ->
+      (* not a block of memory: a descriptor is an integer and may be 0 *)
+      memory
 
 
 let java_resource_release address memory = add_one address Attribute.JavaResourceReleased memory
