@@ -1,0 +1,2 @@
+THREAD_SAFETY_VIOLATION, a/protected_methods.cpp, set_locked_bad, 1, suppressed
+THREAD_SAFETY_VIOLATION, b/protected_methods.cpp, set_locked_bad, 1, reported

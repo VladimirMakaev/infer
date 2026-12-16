@@ -1,0 +1,2 @@
+NULLPTR_DEREFERENCE, c/nullptr.cpp, deref, 1, reported
+THREAD_SAFETY_VIOLATION, d/protected_methods.cpp, set_locked_bad, 1, reported

@@ -9,21 +9,10 @@ open! IStd
 open! AbstractDomain.Types
 module L = Logging
 
-(** set of lists of locations for remembering what trace ends have been reported *)
-module LocListSet = struct
-  include Stdlib.Set.Make (struct
-    type t = Location.t list [@@deriving compare]
-  end)
-
-  let mem s xs = (not (List.is_empty xs)) && mem (List.sort ~compare:Location.compare xs) s
-
-  let add s xs = if List.is_empty xs then s else add (List.sort ~compare:Location.compare xs) s
-end
-
-let is_duplicate_report end_locs reported_ends =
-  (* FIXME(T54950303) replace use of filtering with deduplicate *)
-  Config.filtering && LocListSet.mem reported_ends end_locs
-
+(** map from sorted lists of trace end locations to the reports with those trace ends *)
+module LocListMap = Stdlib.Map.Make (struct
+  type t = Location.t list [@@deriving compare]
+end)
 
 let sort_by_decreasing_preference_to_report issues =
   let compare (x : Jsonbug_t.jsonbug) (y : Jsonbug_t.jsonbug) =
@@ -43,17 +32,79 @@ let sort_by_location issues =
   List.sort ~compare issues
 
 
+let is_visible (issue : Jsonbug_t.jsonbug) =
+  Option.is_none issue.censored_reason && not issue.suppressed
+
+
+(** prefer [x] or [y] as [Stdlib.compare] would if they had no encoded end locations: the same
+    locations can have more than one encoding *)
+let prefer (x : Jsonbug_t.jsonbug) (y : Jsonbug_t.jsonbug) =
+  let n =
+    if Option.equal String.equal x.access y.access then Stdlib.compare x y
+    else Stdlib.compare {x with access= None} {y with access= None}
+  in
+  if n <= 0 then x else y
+
+
+(** The duplicates of the first report seen with some trace end locations that tie with it on trace
+    length and hash; the others are less preferred and dropped. *)
+type duplicates =
+  { mutable best: Jsonbug_t.jsonbug
+  ; mutable best_visible: (string * Jsonbug_t.jsonbug) list  (** by file *) }
+
+let add_duplicate duplicates (issue : Jsonbug_t.jsonbug) =
+  let {best; best_visible} = duplicates in
+  if
+    Int.equal (List.length issue.bug_trace) (List.length best.bug_trace)
+    && String.equal issue.hash best.hash
+  then (
+    duplicates.best <- prefer best issue ;
+    if is_visible issue then
+      let best_on_file =
+        List.Assoc.find best_visible ~equal:String.equal issue.file
+        |> Option.value_map ~default:issue ~f:(fun best -> prefer best issue)
+      in
+      duplicates.best_visible <-
+        List.Assoc.add best_visible ~equal:String.equal issue.file best_on_file )
+
+
+(** the most preferred duplicate, or the most preferred visible one on its file if it is hidden *)
+let representative {best; best_visible} =
+  if is_visible best then best
+  else List.Assoc.find best_visible ~equal:String.equal best.file |> Option.value ~default:best
+
+
+type dedup_slot = Kept of Jsonbug_t.jsonbug | Duplicates of duplicates
+
+(** Keep one report of each list of trace end locations, in the place of the first one, so that
+    reports that are not duplicates keep their order. *)
 let dedup (issues : Jsonbug_t.jsonbug list) =
-  List.fold (sort_by_decreasing_preference_to_report issues) ~init:(LocListSet.empty, [])
-    ~f:(fun (reported_ends, nondup_issues) (issue : Jsonbug_t.jsonbug) ->
-      match issue.access with
-      | Some encoded ->
-          let end_locs = IssueAuxData.decode encoded in
-          if is_duplicate_report end_locs reported_ends then (reported_ends, nondup_issues)
-          else (LocListSet.add reported_ends end_locs, {issue with access= None} :: nondup_issues)
-      | None ->
-          (reported_ends, {issue with access= None} :: nondup_issues) )
-  |> snd |> sort_by_location
+  List.fold (sort_by_decreasing_preference_to_report issues) ~init:(LocListMap.empty, [])
+    ~f:(fun (seen, slots) (issue : Jsonbug_t.jsonbug) ->
+      let end_locs =
+        match issue.access with
+        | Some encoded when Config.filtering ->
+            List.sort ~compare:Location.compare (IssueAuxData.decode encoded)
+        | _ ->
+            []
+      in
+      if List.is_empty end_locs then (seen, Kept issue :: slots)
+      else
+        match LocListMap.find_opt end_locs seen with
+        | Some duplicates ->
+            add_duplicate duplicates issue ;
+            (seen, slots)
+        | None ->
+            let duplicates = {best= issue; best_visible= []} in
+            add_duplicate duplicates issue ;
+            (LocListMap.add end_locs duplicates seen, Duplicates duplicates :: slots) )
+  |> snd
+  |> List.map ~f:(fun slot ->
+      let issue =
+        match slot with Kept issue -> issue | Duplicates duplicates -> representative duplicates
+      in
+      {issue with access= None} )
+  |> sort_by_location
 
 
 let create_json_bug ~qualifier ~suggestion ~line ~file ~source_file ~trace
