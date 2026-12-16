@@ -39,6 +39,7 @@ let () =
         ; GradleTests.tests
         ; HilExpTests.tests
         ; IListTests.tests
+        ; IssueAuxDataTests.tests
         ; JavaClassNameTests.tests
         ; LivenessTests.tests
         ; ProcCfgTests.tests

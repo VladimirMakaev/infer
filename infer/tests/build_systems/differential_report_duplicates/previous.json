@@ -1,0 +1,20 @@
+[
+  {
+    "bug_type": "NULLPTR_DEREFERENCE",
+    "qualifier": "Pulse found a potential null pointer dereference.",
+    "severity": "WARNING",
+    "category": "",
+    "line": 10,
+    "column": -1,
+    "procedure": "deref",
+    "procedure_start_line": 9,
+    "file": "c/nullptr.cpp",
+    "bug_trace": [],
+    "bug_trace_length": 0,
+    "bug_trace_max_depth": 0,
+    "key": "",
+    "hash": "npe-previously",
+    "bug_type_hum": "NULLPTR_DEREFERENCE",
+    "node_key": "deref-node"
+  }
+]

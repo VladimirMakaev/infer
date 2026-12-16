@@ -9,31 +9,60 @@ open! IStd
 open! AbstractDomain.Types
 module L = Logging
 
-(** set of lists of locations for remembering what trace ends have been reported *)
-module LocListSet = struct
-  include Stdlib.Set.Make (struct
-    type t = Location.t list [@@deriving compare]
-  end)
+(** map from sorted lists of trace end locations to the report that stands for them *)
+module LocListMap = Stdlib.Map.Make (struct
+  type t = Location.t list [@@deriving compare]
+end)
 
-  let mem s xs = (not (List.is_empty xs)) && mem (List.sort ~compare:Location.compare xs) s
+(** a report with what [dedup] needs, computed once *)
+type dedup_item =
+  { issue: Jsonbug_t.jsonbug
+  ; end_locs: Location.t list  (** sorted; empty if the report has none *)
+  ; sort_key: Jsonbug_t.jsonbug
+        (** [issue] with its encoded end locations blanked: the same locations can have more than
+            one encoding *) }
 
-  let add s xs = if List.is_empty xs then s else add (List.sort ~compare:Location.compare xs) s
-end
+let dedup_item_of_issue (issue : Jsonbug_t.jsonbug) =
+  match issue.access with
+  | None ->
+      {issue; end_locs= []; sort_key= issue}
+  | Some encoded ->
+      { issue
+      ; end_locs= List.sort ~compare:Location.compare (IssueAuxData.decode encoded)
+      ; sort_key= {issue with access= Some ""} }
 
-let is_duplicate_report end_locs reported_ends =
-  (* FIXME(T54950303) replace use of filtering with deduplicate *)
-  Config.filtering && LocListSet.mem reported_ends end_locs
 
-
-let sort_by_decreasing_preference_to_report issues =
-  let compare (x : Jsonbug_t.jsonbug) (y : Jsonbug_t.jsonbug) =
+let sort_by_decreasing_preference_to_report items =
+  let compare {issue= x; sort_key= x_key; _} {issue= y; sort_key= y_key; _} =
     let n = Int.compare (List.length x.bug_trace) (List.length y.bug_trace) in
     if n <> 0 then n
     else
       let n = String.compare x.hash y.hash in
-      if n <> 0 then n else Stdlib.compare x y
+      if n <> 0 then n else Stdlib.compare x_key y_key
   in
-  List.sort ~compare issues
+  List.sort ~compare items
+
+
+let is_visible (issue : Jsonbug_t.jsonbug) =
+  Option.is_none issue.censored_reason && not issue.suppressed
+
+
+(** For each list of trace end locations, the most preferred report with that list, except that a
+    visible report replaces a hidden one that it ties with on the same file. *)
+let choose_representatives items =
+  let replaces (issue : Jsonbug_t.jsonbug) ~(rep : Jsonbug_t.jsonbug) =
+    is_visible issue
+    && (not (is_visible rep))
+    && String.equal issue.file rep.file && String.equal issue.hash rep.hash
+    && Int.equal (List.length issue.bug_trace) (List.length rep.bug_trace)
+  in
+  List.fold items ~init:LocListMap.empty ~f:(fun reps item ->
+      if List.is_empty item.end_locs then reps
+      else
+        LocListMap.update item.end_locs
+          (function
+            | Some rep when not (replaces item.issue ~rep:rep.issue) -> Some rep | _ -> Some item )
+          reps )
 
 
 let sort_by_location issues =
@@ -44,16 +73,20 @@ let sort_by_location issues =
 
 
 let dedup (issues : Jsonbug_t.jsonbug list) =
-  List.fold (sort_by_decreasing_preference_to_report issues) ~init:(LocListSet.empty, [])
-    ~f:(fun (reported_ends, nondup_issues) (issue : Jsonbug_t.jsonbug) ->
-      match issue.access with
-      | Some encoded ->
-          let end_locs = IssueAuxData.decode encoded in
-          if is_duplicate_report end_locs reported_ends then (reported_ends, nondup_issues)
-          else (LocListSet.add reported_ends end_locs, {issue with access= None} :: nondup_issues)
-      | None ->
-          (reported_ends, {issue with access= None} :: nondup_issues) )
-  |> snd |> sort_by_location
+  let items = List.map issues ~f:dedup_item_of_issue |> sort_by_decreasing_preference_to_report in
+  let representatives =
+    if Config.filtering then choose_representatives items else LocListMap.empty
+  in
+  List.fold items ~init:[] ~f:(fun nondup_issues item ->
+      let is_duplicate =
+        match LocListMap.find_opt item.end_locs representatives with
+        | Some rep ->
+            not (phys_equal rep item)
+        | None ->
+            false
+      in
+      if is_duplicate then nondup_issues else {item.issue with access= None} :: nondup_issues )
+  |> sort_by_location
 
 
 let create_json_bug ~qualifier ~suggestion ~line ~file ~source_file ~trace
