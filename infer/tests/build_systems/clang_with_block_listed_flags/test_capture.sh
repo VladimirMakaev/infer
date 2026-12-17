@@ -19,7 +19,9 @@ source_file="$source_dir/capture_regression.c"
 blocked=(--clang-block-listed-flags-with-arg=-bogus-one
          --clang-block-listed-flags-with-arg=-bogus-two
          --clang-block-listed-flags-with-arg=-bogus-three
-         --clang-block-listed-flags=-bogus-prefix=)
+         --clang-block-listed-flags=-bogus-prefix=
+         --clang-block-listed-flags=-bogus-four
+         --clang-block-listed-flags=-bogus-four=)
 
 assert_absent() {
   if grep -Eq "$1" "$2"; then
@@ -51,6 +53,50 @@ capture_filtered separate_argument -Xclang -mllvm -Xclang -unsupported-llvm-opti
 capture_filtered response_separate_argument "@$source_dir/pending_arg.rsp" \
   -Xclang -unsupported-llvm-option
 capture_filtered response_trailing_wrapper "@$source_dir/wrapper.rsp" -bogus-one=alpha=message
+# The argument after a blocked flag goes with it, even when it looks like an option.
+capture_filtered dash_operand -bogus-one -DLOST_OPERAND
+capture_filtered forwarded_dash_operand -Xclang -bogus-one -Xclang -DLOST_OPERAND
+capture_filtered joined_wrapper_operand -Xclang -bogus-one -Xclang=-DLOST_OPERAND
+capture_filtered joined_wrapper_flag -Xclang=-bogus-one -Xclang -DLOST_OPERAND
+capture_filtered response_quoted_operand -Xclang -bogus-one "@$source_dir/quoted_operand.rsp"
+# A flag accepting both F and F=value but no separate argument is block listed as F and F=.
+capture_filtered bare_and_joined -DNEXT_FLAG_REQUIRED -Xclang -bogus-four -Xclang -DNEXT_FLAG \
+  -bogus-four=value
+# The guards fail capture when the argument is kept or the next option is lost.
+for guard in kept_operand:-DLOST_OPERAND lost_next_flag:-DNEXT_FLAG_REQUIRED; do
+  if capture_filtered "${guard%%:*}" "${guard#*:}" > /dev/null 2>&1; then
+    printf 'FAIL: %s captured\n' "${guard%%:*}"
+    exit 1
+  fi
+  printf 'PASS: %s\n' "${guard%%:*}"
+done
+
+# The same at report level: only the bug of the code really built is reported. Clang compiles
+# `-I -DWRONG_MODE` with -DWRONG_MODE as the include directory, so it must not become a macro.
+include_root="$test_dir/include_root"
+mkdir -p "$include_root/-DWRONG_MODE"
+check_report() {
+  local name=$1 expected=$2
+  shift 2
+  last_log="$test_dir/$name.log"
+  (cd "$include_root" &&
+    "$infer_bin" run --pulse-only --no-progress-bar --jobs 1 \
+      --clang-block-listed-flags-with-arg=-I --project-root "$source_dir" \
+      --results-dir "$test_dir/$name" -- clang "$@" -c "$source_dir/operand_report.c" \
+      -o "$test_dir/$name.o") > "$last_log" 2>&1
+  "$infer_bin" report -q --results-dir "$test_dir/$name" \
+    --issues-tests "$test_dir/$name.txt" >> "$last_log" 2>&1
+  grep -o '^operand_report.c, [a-z_]*, [0-9]*, NULLPTR_DEREFERENCE' "$test_dir/$name.txt" |
+    cut -d, -f2 > "$test_dir/$name.procs" || true
+  if [[ $(tr -d ' \n' < "$test_dir/$name.procs") != "$expected" ]]; then
+    sed -n '1,40p' "$test_dir/$name.txt"
+    return 1
+  fi
+  printf 'PASS: %s\n' "$name"
+}
+
+check_report operand_report real_bug_bad -I -DWRONG_MODE
+check_report operand_report_control only_in_wrong_mode_ok -DWRONG_MODE
 
 last_log="$test_dir/compilation_database.log"
 sed "s@%source_dir%@$source_dir@g" "$source_dir/compile_commands.json.in" \

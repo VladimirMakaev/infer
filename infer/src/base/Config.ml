@@ -1096,7 +1096,11 @@ and clang_block_listed_flags_with_arg =
   CLOpt.mk_string_list ~long:"clang-block-listed-flags-with-arg"
     ~default:["-index-store-path"; "-mllvm"]
     ~in_help:InferCommand.[(Capture, manual_clang)]
-    "Clang flags (taking args) to filter out"
+    "Clang flags taking an argument, to filter out with it: $(i,flag=value), or $(i,flag) and the \
+     next argument, even one starting with $(b,-). For a flag accepting both $(i,flag) and \
+     $(i,flag=value) but no separate argument, list $(i,flag) and $(i,flag=) in \
+     $(b,--clang-block-listed-flags) instead; list other joined spellings, like $(b,-O2) for \
+     $(b,-O), exactly."
 
 
 and clang_compilation_dbs = ref []

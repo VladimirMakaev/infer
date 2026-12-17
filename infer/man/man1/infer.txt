@@ -359,7 +359,11 @@ OPTIONS
            See also infer-capture(1).
 
        --clang-block-listed-flags-with-arg +string
-           Clang flags (taking args) to filter out
+           Clang flags taking an argument, to filter out with it: flag=value,
+           or flag and the next argument, even one starting with -. For a
+           flag accepting both flag and flag=value but no separate argument,
+           list flag and flag= in --clang-block-listed-flags instead; list
+           other joined spellings, like -O2 for -O, exactly.
            See also infer-capture(1).
 
        --clang-compound-literal-init-limit int
