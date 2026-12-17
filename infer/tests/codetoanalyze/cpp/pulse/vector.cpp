@@ -393,8 +393,7 @@ void FP_shrinking_resize_ok(std::vector<int>& vec) {
   std::cout << *elt << "\n";
 }
 
-// the size given to the constructor is not tracked
-void FP_shrinking_resize_after_size_constructor_ok() {
+void shrinking_resize_after_size_constructor_ok() {
   std::vector<int> vec(10);
   int* elts = vec.data();
   vec.resize(5);
@@ -895,4 +894,13 @@ struct PtrWrapper {
 void emplace_back_new_ptr_into_object_ok(std::vector<PtrWrapper>& vec) {
   int* p = new int(0);
   vec.emplace_back(p);
+}
+
+// the counterpart of shrinking_resize_ok: the element is past the new size
+void shrinking_resize_removed_bad() {
+  std::vector<int> vec;
+  vec.resize(10);
+  int* elt = &vec[7];
+  vec.resize(5);
+  std::cout << *elt << "\n";
 }

@@ -1841,7 +1841,15 @@ module Vector = struct
       finished @ List.take continuing Config.pulse_max_disjuncts
 
 
-  let dispose_elements vector : model =
+  (* whether [index] is proved not to be below [size] *)
+  let proved_at_or_past astate index size =
+    PulseArithmetic.prune_binop ~negated:false Lt (AbstractValueOperand index)
+      (AbstractValueOperand size) astate
+    |> SatUnsat.sat |> Option.is_none
+
+
+  (* [from] restricts the disposal to the elements from that index on, the ones a shrink removes *)
+  let dispose_elements ?from vector : model =
    fun ({path; location; callee_procname} as model_data) astate non_disj ->
     match element_type callee_procname with
     | Some ({desc= Tstruct _} as typ) ->
@@ -1854,10 +1862,13 @@ module Vector = struct
           let<*> astate, array =
             GenericArrayBackedCollection.eval path Read location vector astate
           in
+          let removed index =
+            Option.for_all from ~f:(fun from -> proved_at_or_past astate index from)
+          in
           let elements =
             Memory.fold_edges (fst array) astate ~init:[] ~f:(fun elements (access, element) ->
                 match (access : Access.t) with
-                | ArrayAccess (_, index) -> (
+                | ArrayAccess (_, index) when removed index -> (
                   match PulseArithmetic.as_constant_q astate index with
                   | Some index
                     when Q.compare index Q.zero >= 0
@@ -3153,33 +3164,438 @@ module Vector = struct
       ~fallback
 
 
-  let resize vector (requested : _ FuncArg.t) : model_no_non_disj =
+  let may_grow ~old_size ~new_size astate =
+    PulseArithmetic.prune_binop ~negated:true Le (AbstractValueOperand new_size)
+      (AbstractValueOperand old_size) astate
+    |> SatUnsat.sat |> Option.is_some
+
+
+  (* whether [index] is proved to be below [size] *)
+  let proved_below astate index size =
+    PulseArithmetic.prune_binop ~negated:false Ge (AbstractValueOperand index)
+      (AbstractValueOperand size) astate
+    |> SatUnsat.sat |> Option.is_none
+
+
+  type resize_kind =
+    | Grows  (** possibly *)
+    | Unchanged
+    | Shrinks  (** with the elements, positions and old end it removes all known *)
+    | Undecided  (** a shrink that may or may not remove something the state holds *)
+
+  (* What a shrink must place against the new size: the elements of the storage, the iterator
+     positions with a known index and the old past-the-end position. An element's address can stand
+     for the position of [end()] on a path where the vector was empty when iterated; such a position
+     is an element and is placed as one. *)
+  let resize_targets vector astate =
+    let stored access value =
+      Memory.find_edge_opt value access astate
+      |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+    in
+    let array = stored GenericArrayBackedCollection.access (fst vector) in
+    let elements =
+      Option.value_map array ~default:[] ~f:(fun (array, _) ->
+          Memory.fold_edges array astate ~init:[] ~f:(fun elements (access, element) ->
+              match (access : Access.t) with
+              | ArrayAccess (_, index) ->
+                  (access, index, element) :: elements
+              | _ ->
+                  elements ) )
+    in
+    let positions =
+      Option.bind array ~f:(fun (array, _) ->
+          GenericArrayBackedCollection.Iterator.vector_positions array astate )
+      |> Option.value_map ~default:[] ~f:(fun (registry, _) ->
+          Memory.fold_edges registry astate ~init:[] ~f:(fun positions (_, position) ->
+              match GenericArrayBackedCollection.Iterator.vector_index (fst position) astate with
+              | Some (index, _) ->
+                  (index, position) :: positions
+              | None ->
+                  positions ) )
+    in
+    let old_end =
+      Option.bind
+        (stored (FieldAccess GenericArrayBackedCollection.last_field) (fst vector))
+        ~f:(fun (past_the_end, _) -> Memory.find_edge_opt past_the_end Dereference astate)
+      |> Option.filter ~f:(fun (position, _) ->
+          not
+            (List.exists elements ~f:(fun (_, _, (element, _)) ->
+                 AbstractValue.equal element position ) ) )
+    in
+    (array, elements, positions, old_end)
+
+
+  let classify_resize vector ~old_size ~new_size astate =
+    if may_grow ~old_size ~new_size astate then Grows
+    else if proved_at_or_past astate new_size old_size then Unchanged
+    else
+      let _, elements, positions, old_end = resize_targets vector astate in
+      let placed index =
+        proved_at_or_past astate index new_size || proved_below astate index new_size
+      in
+      if
+        List.for_all elements ~f:(fun (_, index, _) -> placed index)
+        && List.for_all positions ~f:(fun (index, _) -> placed index)
+        && (Option.is_none old_end || proved_below astate new_size old_size)
+      then Shrinks
+      else Undecided
+
+
+  (* A shrink keeps the buffer, as [erase] does: the elements before the new size stay where they
+     are, and the ones removed, the iterator positions on them and the old past-the-end position
+     are invalidated. *)
+  let shrink_storage path location vector ~new_size ~desc astate =
+    let cause = Invalidation.StdVector Resize in
+    let array, elements, positions, old_end = resize_targets vector astate in
+    let astate =
+      Option.value_map array ~default:astate ~f:(fun array ->
+          List.fold elements ~init:astate ~f:(fun astate (access, index, element) ->
+              if proved_at_or_past astate index new_size then
+                invalidate_element path location cause element astate
+                |> Memory.add_edge path array access
+                     (AbstractValue.mk_fresh (), Hist.single_call path location desc)
+                     location
+              else astate ) )
+    in
+    let astate =
+      List.fold positions ~init:astate ~f:(fun astate (index, position) ->
+          if proved_at_or_past astate index new_size then
+            PulseOperations.invalidate path UntraceableAccess location cause position astate
+          else astate )
+    in
+    match old_end with
+    | Some position ->
+        PulseOperations.invalidate path UntraceableAccess location cause position astate
+        |> havoc_past_the_end path location vector (Hist.single_call path location desc)
+    | None ->
+        Ok astate
+
+
+  let resize_storage vector (requested : _ FuncArg.t) kind : model_no_non_disj =
    fun {path; location} astate ->
     let size = requested.arg_payload in
     let astate =
       if is_integer_literal requested.exp then astate else record_capacity vector None astate
     in
     let desc = "std::vector::resize()" in
-    let<*> astate, (old_size, _) =
-      GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
-    in
-    (* shrinking never reallocates; when the vector may grow, assume that it reallocates without
-       splitting the state, as for [push_back] *)
-    let may_grow =
-      PulseArithmetic.prune_binop ~negated:true Le
-        (AbstractValueOperand (fst size))
-        (AbstractValueOperand old_size) astate
-      |> SatUnsat.sat |> Option.is_some
-    in
     let<*> astate =
-      if may_grow then
-        reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
-      else Ok astate
+      match kind with
+      | Grows | Undecided ->
+          (* reallocate without splitting the state, as for [push_back] and as when the old size
+             is unknown *)
+          reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
+      | Unchanged ->
+          Ok astate
+      | Shrinks ->
+          shrink_storage path location vector ~new_size:(fst size) ~desc astate
     in
     let<+> astate =
       GenericArrayBackedCollection.assign_size path location vector size ~desc astate
     in
     astate
+
+
+  (* The class elements a shrink removes are destroyed first, as for [pop_back]. Without elements
+     in the state there is nothing to destroy, and nothing is read that callers would have to
+     provide. *)
+  let resize vector (requested : _ FuncArg.t) : model =
+   fun ({path; location} as model_data) astate non_disj ->
+    let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+    let<*> astate, (old_size, _) =
+      GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
+    in
+    let new_size = fst requested.arg_payload in
+    let kind = classify_resize vector ~old_size ~new_size astate in
+    let resize model_data astate non_disj =
+      lift_model (resize_storage vector requested kind) model_data astate non_disj
+    in
+    match kind with
+    | Shrinks when Option.is_some (post_size GenericArrayBackedCollection.field vector astate) ->
+        dispose_elements ~from:new_size vector model_data astate non_disj
+        |> continue_with (resize model_data)
+    | Grows | Unchanged | Shrinks | Undecided ->
+        resize model_data astate non_disj
+
+
+  (* The constructors the models above leave out -- [vector(n)], [vector(n, value)],
+     [vector(first, last)] and [vector(const allocator&)] -- used to run their library bodies, which
+     fill in the library's own fields and never [__infer_size] or [__infer_backing_array]. Every
+     modelled member reads those instead, so after such a constructor [size()] was unrelated to
+     [n], and [operator[]], iteration and [~vector] saw elements that were not the ones built: a
+     loop freeing the first [size()] elements freed nothing, and what they held looked leaked.
+     The constructors are told apart by the types of their arguments, as [assign_count] does:
+     arity alone cannot, since libstdc++ passes the defaulted allocator explicitly while libc++
+     declares separate overloads. Like the other constructor models, these run no element
+     constructor, no allocator member and, for a range of class iterators, no iterator operation,
+     so vectors of class elements are left out, apart from [vector(const allocator&)], which makes
+     no element. The copies of [vector(n, value)] are tracked one by one, so only a literal [n] up to
+     [max_copied_range_elements] is modelled. The matchers leave every other call to the library's
+     constructor, as before. *)
+  let is_allocator_arg callee_procname (arg : _ FuncArg.t) =
+    let allocator =
+      match Procname.get_class_type_name callee_procname with
+      | Some (CppClass {template_spec_info= Template {args= _ :: TType {desc= Tstruct name} :: _}})
+        ->
+          Some name
+      | _ ->
+          None
+    in
+    match (allocator, arg.typ.Typ.desc) with
+    | Some allocator, (Tstruct name | Tptr ({desc= Tstruct name}, _)) ->
+        Int.equal 0
+          (QualifiedCppName.compare_name (Typ.Name.qual_name allocator) (Typ.Name.qual_name name))
+    | _ ->
+        false
+
+
+  (* each copied element is one more cell in the summaries, so only short ranges are copied and
+     only short fills modelled *)
+  let max_copied_range_elements = 8
+
+  let small_literal_count (arg : _ FuncArg.t) =
+    let rec literal (exp : Exp.t) =
+      match exp with Const (Cint n) -> IntLit.to_int n | Cast (_, exp) -> literal exp | _ -> None
+    in
+    if Typ.is_int arg.typ then
+      literal arg.exp |> Option.filter ~f:(fun n -> n >= 0 && n <= max_copied_range_elements)
+    else None
+
+
+  (* the elements are not of a class, whose constructors these models do not run *)
+  let has_plain_elements callee_procname =
+    match element_type callee_procname with
+    | Some {desc= Tstruct _} | None ->
+        false
+    | Some _ ->
+        true
+
+
+  (* The first argument of a modelled constructor, for the matchers, whose context is
+     [(tenv, callee)]: a range, or an allocator alone; a literal count; any count, of a constructor
+     that makes no copy of a value. *)
+  let modelled_non_count (_, callee) (arg : _ FuncArg.t) =
+    (not (Typ.is_int arg.typ)) && (has_plain_elements callee || is_allocator_arg callee arg)
+
+
+  let modelled_literal_count (_, callee) arg =
+    has_plain_elements callee && Option.is_some (small_literal_count arg)
+
+
+  let modelled_count (_, callee) (arg : _ FuncArg.t) =
+    has_plain_elements callee && Typ.is_int arg.typ
+
+
+  let allocator_arg (_, callee) arg = is_allocator_arg callee arg
+
+  let unknown_size_constructor vector ~desc : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let astate = initialize_backing_storage vector callee_procname model_data astate in
+    let astate = record_capacity vector None astate in
+    let<+> astate = havoc_size path location vector ~desc astate in
+    astate
+
+
+  (* The elements are left unconstructed, as for an initializer list. The buffer holds exactly [n]
+     elements, but only a literal is trusted as the capacity, as for [reserve]. *)
+  let count_constructor vector (count : _ FuncArg.t) ~desc : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let astate = initialize_backing_storage vector callee_procname model_data astate in
+    let<*> astate =
+      GenericArrayBackedCollection.assign_size path location vector count.arg_payload ~desc astate
+    in
+    let capacity =
+      if is_integer_literal count.exp then
+        PulseArithmetic.as_constant_q astate (fst count.arg_payload)
+      else None
+    in
+    record_capacity vector capacity astate |> Basic.ok_continue
+
+
+  (* [vector(n, value)], [n] a literal (see the matchers): the [n] copies of the scalar [value] go
+     into the tracked slots, so removing or overwriting all of them leaves [value] without an owner,
+     as for elements pushed one by one; with [n] zero there is no copy, and what [value] owns stays
+     the caller's. *)
+  let fill_constructor vector (count : _ FuncArg.t) value ~desc : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let model = count_constructor vector count ~desc in
+    let<*> astate, copied = read_pushed_value path location callee_procname (Some value) astate in
+    match (small_literal_count count, copied) with
+    | Some 0, _ ->
+        model model_data astate
+    | Some n, Some copied ->
+        let rec fill i astate =
+          if i >= n then Sat (Ok astate)
+          else
+            let index = AbstractValue.mk_fresh () in
+            let** astate = PulseArithmetic.and_eq_int index (IntLit.of_int i) astate in
+            let** astate =
+              Sat
+                (let* astate, element =
+                   GenericArrayBackedCollection.element path location vector index astate
+                 in
+                 PulseOperations.write_deref path location ~ref:element ~obj:copied astate )
+            in
+            fill (i + 1) astate
+        in
+        model model_data astate
+        |> List.concat_map ~f:(fun (exec_result : _ AccessResult.t) ->
+            match exec_result with
+            | Ok (ContinueProgram astate) ->
+                fill 0 astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
+            | _ ->
+                [exec_result] )
+    | _ ->
+        (* no slot to put a copy in: keep [value] reachable, as for an insertion *)
+        tie_inserted_value vector value model model_data astate
+
+
+  (* A copy is written only where the element's conversion keeps the value the analysis tracks:
+     the same type up to qualifiers, or an address that the pointer conversion keeps, which is any
+     conversion to [void*] and one between pointers to non-class types. Any other source, such as
+     an [int] narrowed to [unsigned char] or a derived-to-base pointer adjustment, leaves the
+     element unknown. *)
+  let conversion_keeps_value ~(source : Typ.t) ~(element : Typ.t) =
+    Typ.equal_ignore_quals source element
+    ||
+    match (source.desc, element.desc) with
+    | Tptr (_, Pk_pointer), Tptr ({desc= Tvoid}, Pk_pointer) ->
+        true
+    | Tptr ({desc= Tstruct _}, _), _ | _, Tptr ({desc= Tstruct _}, _) ->
+        false
+    | Tptr (_, Pk_pointer), Tptr (_, Pk_pointer) ->
+        true
+    | _ ->
+        false
+
+
+  (* A range of raw pointers has [last - first] elements, and scalar ones are copied from the
+     array the pointers point into when their conversion keeps the value; otherwise the size is
+     still known and the elements are not. It is a forward range, for which the library allocates
+     exactly that many, so a known length is also the capacity, as for an initializer list; that is
+     also what ties [end()] to the size for a loop over the vector. A class iterator says nothing
+     the models can read here. *)
+  let range_constructor vector (first : _ FuncArg.t) (last : _ FuncArg.t) ~desc : model_no_non_disj
+      =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let element_typ = element_type callee_procname in
+    (* a class iterator is passed by reference to a temporary, and that object is no element *)
+    let is_raw_pointer (arg : _ FuncArg.t) =
+      match arg.typ.Typ.desc with
+      | Tptr ({desc= Tstruct name}, Pk_pointer) -> (
+        match element_typ with
+        | Some {desc= Tstruct element} ->
+            Typ.Name.equal name element
+        | _ ->
+            false )
+      | Tptr (_, Pk_pointer) ->
+          true
+      | _ ->
+          false
+    in
+    if not (is_raw_pointer first && is_raw_pointer last) then
+      unknown_size_constructor vector ~desc model_data astate
+    else
+      let astate = initialize_backing_storage vector callee_procname model_data astate in
+      let<**> astate, size =
+        PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) MinusPP
+          (AbstractValueOperand (fst last.arg_payload))
+          (AbstractValueOperand (fst first.arg_payload))
+          astate
+      in
+      let<*> astate =
+        GenericArrayBackedCollection.assign_size path location vector (size, ValueHistory.epoch)
+          ~desc astate
+      in
+      let length =
+        PulseArithmetic.as_constant_q astate size
+        |> Option.filter ~f:(fun size -> Q.compare size Q.zero >= 0)
+      in
+      let astate = record_capacity vector length astate in
+      let copies_value =
+        match (first.typ.Typ.desc, element_typ) with
+        | Tptr (source, Pk_pointer), Some element ->
+            is_scalar element && conversion_keeps_value ~source ~element
+        | _ ->
+            false
+      in
+      let copied =
+        match length with
+        | Some size when copies_value && Q.compare size (Q.of_int max_copied_range_elements) <= 0 ->
+            Q.to_int size
+        | _ ->
+            0
+      in
+      let read_source index astate =
+        let* astate, source =
+          PulseOperations.eval_access path NoAccess location first.arg_payload
+            (ArrayAccess (StdTyp.void, index))
+            astate
+        in
+        PulseOperations.eval_access path NoAccess location source Dereference astate
+      in
+      let rec copy i astate =
+        if i >= copied then Sat (Ok astate)
+        else
+          let index = AbstractValue.mk_fresh () in
+          let** astate = PulseArithmetic.and_eq_int index (IntLit.of_int i) astate in
+          let** astate =
+            Sat
+              (let* astate, value = read_source index astate in
+               let* astate, element =
+                 GenericArrayBackedCollection.element path location vector index astate
+               in
+               PulseOperations.write_deref path location ~ref:element ~obj:value astate )
+          in
+          copy (i + 1) astate
+      in
+      (* a range that is not copied is still read, so a source that is no longer valid is seen *)
+      let nonempty =
+        PulseArithmetic.prune_binop ~negated:false Le (AbstractValueOperand size)
+          (ConstOperand (Cint IntLit.zero)) astate
+        |> SatUnsat.sat |> Option.is_none
+      in
+      let read_first astate =
+        if copied > 0 || not nonempty then Sat (Ok astate)
+        else
+          let index = AbstractValue.mk_fresh () in
+          let** astate = PulseArithmetic.and_eq_int index IntLit.zero astate in
+          Sat (read_source index astate >>| fst)
+      in
+      let<**> astate = copy 0 astate in
+      let<++> astate = read_first astate in
+      astate
+
+
+  let constructor_with_args vector (args : _ FuncArg.t list) ~desc : model_no_non_disj =
+   fun ({callee_procname} as model_data) astate ->
+    let args =
+      match List.rev args with
+      | last :: rev_args when is_allocator_arg callee_procname last ->
+          List.rev rev_args
+      | _ ->
+          args
+    in
+    match args with
+    | [] ->
+        default_constructor vector ~desc model_data astate
+    | count :: values when Typ.is_int count.FuncArg.typ -> (
+      match values with
+      | [] ->
+          count_constructor vector count ~desc model_data astate
+      | value :: _ ->
+          fill_constructor vector count value ~desc model_data astate )
+    | first :: last :: _ ->
+        range_constructor vector first last ~desc model_data astate
+    | [_] ->
+        unknown_size_constructor vector ~desc model_data astate
+
+
+  let constructor_from vector first rest ~desc = constructor_with_args vector (first :: rest) ~desc
+
+  let count_only_constructor vector count ~desc = count_constructor vector count ~desc
+
+  let count_allocator_constructor vector count _allocator ~desc =
+    count_constructor vector count ~desc
 
 
   (* Iterators store the position of [begin()] as the element at index 0 (see [vector_begin]) plus
@@ -5684,6 +6100,29 @@ let simple_matchers =
       $+...$--> Vector.init_copy_constructor ~desc:"std::vector::vector()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.vector.3"
+      (* the other constructors that [Vector.constructor_with_args] models; the rest, notably a fill
+       whose count is not a small literal, run the library's body *)
+    ; -"std" &:: "vector" &:: "vector" $ capt_arg_payload
+      $+ capt_arg_where Vector.modelled_non_count
+      $++$--> Vector.constructor_from ~desc:"std::vector::vector()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.vector.vector.4"
+    ; -"std" &:: "vector" &:: "vector" $ capt_arg_payload
+      $+ capt_arg_where Vector.modelled_literal_count
+      $++$--> Vector.constructor_from ~desc:"std::vector::vector()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.vector.vector.5"
+    ; -"std" &:: "vector" &:: "vector" $ capt_arg_payload
+      $+ capt_arg_where Vector.modelled_count
+      $--> Vector.count_only_constructor ~desc:"std::vector::vector()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.vector.vector.6"
+    ; -"std" &:: "vector" &:: "vector" $ capt_arg_payload
+      $+ capt_arg_where Vector.modelled_count
+      $+ capt_arg_where Vector.allocator_arg
+      $--> Vector.count_allocator_constructor ~desc:"std::vector::vector()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.vector.vector.7"
     ; -"std" &:: "vector" &:: "assign" $ capt_arg_payload
       $+ capt_arg_payload_of_typ (-"std" &:: "initializer_list")
       $--> Vector.assign_initializer_list |> with_non_disj
@@ -5800,7 +6239,6 @@ let simple_matchers =
     ; -"std" &:: "vector" &:: "reserve" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.reserve
       |> observe_matcher ~rule:"std.vector.reserve.1"
     ; -"std" &:: "vector" &:: "resize" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.resize
-      |> with_non_disj
       |> observe_matcher ~rule:"std.vector.resize.1"
     ; -"std" &:: "vector" &:: "size" $ capt_arg_payload
       $--> GenericArrayBackedCollection.size ~desc:"std::vector::size()"
@@ -5891,7 +6329,6 @@ let simple_matchers =
       $--> GenericArrayBackedCollection.empty ~desc:"folly::fbvector::is_empty()"
       |> with_non_disj
     ; -"folly" &:: "fbvector" &:: "resize" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.resize
-      |> with_non_disj
       |> observe_matcher ~rule:"folly.fbvector.resize.1"
     ; -"folly" &:: "fbvector" &:: "size" $ capt_arg_payload
       $--> GenericArrayBackedCollection.size ~desc:"folly::fbvector::size()"

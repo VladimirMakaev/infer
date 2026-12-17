@@ -200,6 +200,18 @@ module Call : sig
     ('context, 'arg_payload, 'wrapped_arg, 'wrapped_arg -> 'f, 'f, 'arg_payload) one_arg
   (** Captures the payload of one arg at current state *)
 
+  val capt_arg_where :
+       ('context -> 'arg_payload FuncArg.t -> bool)
+    -> ( 'context
+       , 'arg_payload FuncArg.t
+       , 'wrapped_arg
+       , 'wrapped_arg -> 'f
+       , 'f
+       , 'arg_payload )
+       one_arg
+  (** Captures one arg that satisfies the predicate, which also gets the context, e.g. to accept an
+      argument by its expression rather than by its type *)
+
   val capt_exp : ('context, Exp.t, 'wrapped_arg, 'wrapped_arg -> 'f, 'f, 'arg_payload) one_arg
   (** Captures one arg expression *)
 
