@@ -283,6 +283,43 @@ let is_container_storing_call callee_pname_opt =
               false ) )
 
 
+let std_array = QualifiedCppName.Match.of_fuzzy_qual_names ["std::array"]
+
+let std_as_a_class =
+  Typ.Name.Cpp.from_qual_name Typ.NoTemplate ~is_union:false (QualifiedCppName.of_list ["std"])
+
+
+(** Is this [end()] of the standard [std::array<T, N>]? It keeps its elements inside the object, so
+    its end is fixed by the array's address alone and no call can move it. A class of the program
+    spelled [std::array] (inside a class [std]) is not it. *)
+let is_std_array_end tenv (callee_pname_opt : Procname.t option) =
+  match callee_pname_opt with
+  | Some
+      (ObjC_Cpp
+         { kind= CPPMethod _
+         ; method_name= "end" | "cend"
+         ; class_name= CppClass {name; template_spec_info= Template {args= [TType _; TInt _]}} } )
+    ->
+      QualifiedCppName.Match.match_qualifiers std_array name
+      && Option.is_none (Tenv.lookup tenv std_as_a_class)
+  | _ ->
+      false
+
+
+(** [end_] is what every [end()] of one [std::array] returns. Whatever wrote to the array since an
+    earlier call, through any alias, may have changed the elements found at a constant offset from
+    it ([end() - 1], ...), so forget them, as an unknown write would; what they held loses its
+    allocations. *)
+let forget_elements_near_end hist end_ astate =
+  let addresses = Formula.values_at_constant_offsets astate.AbductiveDomain.path_condition end_ in
+  AbstractValue.Set.fold
+    (fun addr astate ->
+      AbductiveDomain.apply_unknown_effect
+        ~havoc_filter:(fun src _ _ -> AbstractValue.equal src addr)
+        hist addr astate )
+    addresses astate
+
+
 (** Is the formal at [index] an owning class taken BY VALUE?
 
     The formal TYPE alone cannot say: the frontend gives a by-value [std::unique_ptr<T>] parameter
@@ -376,6 +413,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   (* set to [false] if we think the procedure called does not behave "purely", i.e. return the same
      value for the same inputs *)
   let is_pure = ref true in
+  let is_std_array_end = lazy (is_std_array_end tenv callee_pname_opt) in
   let callee_attrs = lazy (Option.bind callee_pname_opt ~f:IRAttributes.load) in
   (* Whether the receiver of the call is a local variable of the current procedure: a container
      there dies with the function, so storing a copy in it keeps nothing alive past the call. *)
@@ -470,7 +508,8 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         in
         fold_on_reachable_from_arg astate AddressAttributes.remove_allocation_attr
     | `ShouldHavoc ->
-        is_pure := false ;
+        (* the receiver is still havoc'd below, but nothing done to a [std::array] moves its end *)
+        if not (Int.equal index 0 && Lazy.force is_std_array_end) then is_pure := false ;
         (* this will deallocate anything reachable from the [actual] and havoc the values pointed to
            by [actual] *)
         let astate =
@@ -576,10 +615,15 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
             | _ ->
                 ret_val
           in
-          PulseArithmetic.and_equal (AbstractValueOperand ret_val)
-            (FunctionApplicationOperand
-               {f; actuals= List.map ~f:(fun ((actual_val, _hist), _typ) -> actual_val) actuals} )
-            astate
+          let++ astate =
+            PulseArithmetic.and_equal (AbstractValueOperand ret_val)
+              (FunctionApplicationOperand
+                 {f; actuals= List.map ~f:(fun ((actual_val, _hist), _typ) -> actual_val) actuals}
+              )
+              astate
+          in
+          if Lazy.force is_std_array_end then forget_elements_near_end hist ret_val astate
+          else astate
       | _ ->
           Sat (Ok astate)
     in

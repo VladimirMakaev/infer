@@ -167,6 +167,10 @@ val occurs_in_linear_equation_rhs : t -> Var.t -> bool
     this holds of computed addresses and not of the bases they came from, which is the opposite of
     what the names of the two sides suggest. *)
 
+val values_at_constant_offsets : t -> Var.t -> Var.Set.t
+(** [v] and every value known to differ from it by a constant, such as the addresses [v - 1] and
+    [v + 2] computed from it *)
+
 val as_constant_q : t -> Var.t -> Q.t option
 
 val as_constant_string : t -> Var.t -> string option

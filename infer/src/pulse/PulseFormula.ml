@@ -1247,6 +1247,31 @@ let occurs_in_linear_equation_rhs formula v =
   |> Option.exists ~f:(fun occurrences -> not (Var.Set.is_empty occurrences))
 
 
+let values_at_constant_offsets formula v =
+  let v = get_var_repr formula v in
+  let as_var_plus_const x =
+    Var.Map.find_opt x formula.phi.linear_eqs |> Option.bind ~f:LinArith.get_as_var_plus_const
+  in
+  (* equations are solved for their oldest variable, so the values that differ from [v] by a
+     constant are all written as the same newest one [base] plus a constant, [base] included *)
+  let base =
+    match Var.Map.find_opt v formula.phi.linear_eqs with
+    | None ->
+        Some v
+    | Some _ ->
+        as_var_plus_const v |> Option.map ~f:fst
+  in
+  match base with
+  | None ->
+      Var.Set.singleton v
+  | Some base ->
+      Var.Map.find_opt base formula.phi.linear_eqs_occurrences
+      |> Option.value ~default:Var.Set.empty
+      |> Var.Set.filter (fun x ->
+          Option.exists (as_var_plus_const x) ~f:(fun (y, _) -> Var.equal y base) )
+      |> Var.Set.add base |> Var.Set.add v
+
+
 let as_constant_q formula v =
   Var.Map.find_opt (get_var_repr formula v) formula.phi.linear_eqs
   |> Option.bind ~f:LinArith.get_as_const
