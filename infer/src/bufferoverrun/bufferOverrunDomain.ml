@@ -580,7 +580,12 @@ module Val = struct
         let stride =
           match elt with
           | Some {Typ.desc= Tint ikind} ->
-              Itv.of_int (IntegerWidths.width_of_ikind integer_type_widths ikind)
+              (* Strides count bytes, like the ones casts set and byte sizes multiply by. Char-sized
+                 pointees keep their width (8) for now: the 8x slack it gives byte accesses through
+                 char pointers hides imprecisions elsewhere, e.g. size guards on (data, size) pairs,
+                 which a byte stride would report. *)
+              let width = IntegerWidths.width_of_ikind integer_type_widths ikind in
+              Itv.of_int (if width > 8 then width / 8 else width)
           | _ ->
               Itv.nat
         in
