@@ -13,6 +13,7 @@ MAKE_SOURCE = $(MAKE) -C $(SRC_DIR)
 
 ifeq ($(BUILD_C_ANALYZERS),yes)
 BUILD_SYSTEMS_TESTS += \
+  analysis_failures \
   backtrack_level \
   clang_char_signedness_recursion \
   clang_copy_batch_independence \

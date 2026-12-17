@@ -10,6 +10,7 @@ open! IStd
 
 (** Main module for the analysis after the capture phase *)
 
-val main : changed_files:SourceFile.Set.t option -> unit
+val main : changed_files:SourceFile.Set.t option -> AnalysisFailures.summary
+(** the analysis phase; the caller publishes the summary of its failures once the phase completes *)
 
 val register_active_checkers : unit -> unit

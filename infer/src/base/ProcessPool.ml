@@ -96,6 +96,20 @@ let rec really_read ?(pos = 0) ~len fd ~buf =
     really_read ~pos:(pos + read) ~len:(len - read) fd ~buf )
 
 
+(** one message from a worker's updates pipe, or [None] if the pipe ends before a whole message, in
+    its header or in its body: each worker owns the only write end of its pipe, so it has exited *)
+let read_update file_descr ~buffer =
+  match
+    really_read file_descr ~buf:buffer ~len:Marshal.header_size ;
+    let data_size = Marshal.data_size buffer 0 in
+    really_read file_descr ~buf:buffer ~pos:Marshal.header_size ~len:data_size
+  with
+  | () ->
+      Some (Marshal.from_bytes buffer 0)
+  | exception End_of_file ->
+      None
+
+
 (** return a list of all updates coming from workers. The first update is expected for up to the
     timeout [refresh_timeout]. After that, all already received updates are consumed but with zero
     timeout. If there is none left, return the list. *)
@@ -124,15 +138,17 @@ let wait_for_updates pool buffer =
            as much as possible eagerly. This can empty the pipe without us having a way to tell that
            there is more to read anymore since the [select] call will return that there is nothing to
            read. *)
-        let messages =
+        let messages, worker_exited =
           (* Read one message from each file descriptor for fairness *)
-          List.fold read_fds ~init:acc ~f:(fun msgs_acc file_descr ->
-              really_read file_descr ~buf:buffer ~len:Marshal.header_size ;
-              let data_size = Marshal.data_size buffer 0 in
-              really_read file_descr ~buf:buffer ~pos:Marshal.header_size ~len:data_size ;
-              Marshal.from_bytes buffer 0 :: msgs_acc )
+          List.fold read_fds ~init:(acc, false) ~f:(fun (msgs_acc, worker_exited) file_descr ->
+              match read_update file_descr ~buffer with
+              | None ->
+                  (msgs_acc, true)
+              | Some message ->
+                  (message :: msgs_acc, worker_exited) )
         in
-        aux messages ~timeout:`Immediately
+        (* the next [process_updates] reports an exited worker *)
+        if worker_exited then messages else aux messages ~timeout:`Immediately
   in
   aux [] ~timeout:refresh_timeout |> List.rev
 
@@ -266,25 +282,44 @@ let process_updates pool buffer =
 
 type 'a final_worker_message = Finished of int * 'a option | FinalCrash of int
 
+let write_final_message out_channel ~slot data = marshal_to_pipe out_channel (Finished (slot, data))
+
+(** read and drop what is left in the channel, a bounded chunk at a time, until its writer closes it
+*)
+let drain in_channel =
+  let chunk = Bytes.create 65536 in
+  let rec loop () =
+    if In_channel.input in_channel ~buf:chunk ~pos:0 ~len:(Bytes.length chunk) > 0 then loop ()
+  in
+  loop ()
+
+
+(* the order in the array is that of the channels, not the slots of the workers, but that's ok *)
+let read_final_messages ~keep_going channels ~on_crash =
+  List.mapi channels ~f:(fun i updates_in ->
+      match (Marshal.from_channel updates_in : 'final final_worker_message) with
+      | exception (End_of_file | Failure _) ->
+          if not keep_going then
+            L.die InternalError "error reading %dth final values from children" i ;
+          L.internal_error "@[<v>error reading %dth final values from children@]%!" i ;
+          (* drain the rest so that this child can exit, and go on reading the other channels, each
+             written by another child; the child owns the only write end, so the drain ends when it
+             exits *)
+          drain updates_in ;
+          None
+      | FinalCrash slot ->
+          on_crash slot
+      | Finished (_slot, data) ->
+          data )
+  |> Array.of_list
+
+
 let collect_results (pool : (_, 'final, _) t) =
-  let failed = ref false in
-  (* use [Array.init] just to collect n messages, the order in the array will not be the same as the
-     slots of the workers but that's ok *)
-  Array.init pool.jobs ~f:(fun i ->
-      if !failed then None
-      else
-        let updates_in = List.nth_exn pool.children_updates i |> Unix.in_channel_of_descr in
-        match (Marshal.from_channel updates_in : 'final final_worker_message) with
-        | exception (End_of_file | Failure _) ->
-            failed := true ;
-            log_or_die "@[<v>error reading %dth final values from children@]%!" i ;
-            None
-        | FinalCrash slot ->
-            (* NOTE: the workers only send this message if {!Config.keep_going} is not [true] so if
-               we receive it we know we should fail hard *)
-            one_child_died pool ~slot "see backtrace above"
-        | Finished (_slot, data) ->
-            data )
+  List.map pool.children_updates ~f:Unix.in_channel_of_descr
+  |> read_final_messages ~keep_going:Config.keep_going ~on_crash:(fun slot ->
+      (* NOTE: the workers only send this message if {!Config.keep_going} is not [true] so if we
+         receive it we know we should fail hard *)
+      one_child_died pool ~slot "see backtrace above" )
 
 
 (** terminate all worker processes *)
@@ -449,7 +484,8 @@ let child slot ~pid ~f ~child_prologue ~epilogue ~updates_oc ~orders_ic =
     The child inherits [updates_w] to send updates up to the parent, and a new pipe is set up for
     the parent to send instructions down to the child. *)
 let fork_child ~child_prologue ~slot (updates_r, updates_w) ~f ~epilogue =
-  let to_child_r, to_child_w = Unix.pipe () in
+  (* close-on-exec, like the updates pipe: the processes a worker starts get neither end *)
+  let to_child_r, to_child_w = Unix.pipe ~cloexec:true () in
   match IUnix.fork () with
   | `In_the_child ->
       Unix.close updates_r ;
@@ -476,9 +512,11 @@ type child_data = updates_oc:Out_channel.t -> orders_ic:In_channel.t -> never_re
 (** Spawn a new child and start it so that it is ready for work.
 
     The child inherits [updates_w] to send updates up to the parent, and a new pipe is set up for
-    the parent to send instructions down to the child. *)
+    the parent to send instructions down to the child. The two pipes are handed over as the child's
+    standard output and input, the only descriptors that [create_process] can pass on every system;
+    {!run_as_child} moves them off at once. *)
 let spawn_child ~child_prologue ~slot (_updates_r, updates_w) ~f ~epilogue =
-  let to_child_r, to_child_w = Unix.pipe () in
+  let to_child_r, to_child_w = Unix.pipe ~cloexec:true () in
   let prog = (Sys.get_argv ()).(0) in
   let pid =
     CLOpt.in_env_with_extra_args
@@ -490,6 +528,8 @@ let spawn_child ~child_prologue ~slot (_updates_r, updates_w) ~f ~epilogue =
           ~stderr:Unix.stderr )
     |> Pid.of_int
   in
+  (* the child owns the write end of its updates pipe: its end of file tells that it has exited *)
+  Unix.close updates_w ;
   let down_pipe = Unix.out_channel_of_descr to_child_w in
   Stdlib.set_binary_mode_out down_pipe true ;
   (* Send the closure _after_ the child has been created, so that it may start reading
@@ -506,12 +546,37 @@ let spawn_child ~child_prologue ~slot (_updates_r, updates_w) ~f ~epilogue =
   {pid; down_pipe}
 
 
+(** Move the pipes to the parent off the standard input and output, where {!spawn_child} hands them
+    over, to descriptors of their own that are closed on exec, so that no process this worker starts
+    inherits them: such a process would keep the updates pipe open after the worker exits, and the
+    parent would wait for it; it could also write into the messages. Standard input then reads the
+    null device and standard output goes to standard error.
+
+    This must come before anything that may start a process. Before it, a worker only runs the
+    module initialisation, [infer.ml]'s [setup] and [InferAnalyze.register_active_checkers]: of
+    those, only [Config]'s SDK root lookup starts a process ([xcrun], on macOS, and only when
+    neither [SDKROOT] nor [INFER_SDKROOT] is set, the latter being passed down by the parent once
+    found), synchronously and with its own output pipe, so it can neither outlive the worker nor
+    write into the messages. *)
+let move_pipes_off_standard_descriptors () =
+  let orders = Unix.dup ~cloexec:true Unix.stdin in
+  let updates = Unix.dup ~cloexec:true Unix.stdout in
+  let null =
+    Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") ~mode:[O_RDONLY; O_CLOEXEC] ~perm:0
+  in
+  Unix.dup2 ~cloexec:false ~src:null ~dst:Unix.stdin ;
+  Unix.close null ;
+  Unix.dup2 ~cloexec:false ~src:Unix.stderr ~dst:Unix.stdout ;
+  (orders, updates)
+
+
 let run_as_child () =
-  let updates_oc = Unix.out_channel_of_descr Unix.stdout in
+  let orders, updates = move_pipes_off_standard_descriptors () in
+  let updates_oc = Unix.out_channel_of_descr updates in
   (* Note: the documentation in the Unix module is lying on that point, and this call seems
      to be required under Windows. *)
   Stdlib.set_binary_mode_out updates_oc true ;
-  let orders_ic = Unix.in_channel_of_descr Unix.stdin in
+  let orders_ic = Unix.in_channel_of_descr orders in
   (* Same remark as for [updates_oc]. *)
   Stdlib.set_binary_mode_in orders_ic true ;
   (* Get what we should do and who we are from our parent. Do NOT use [really_read] here,
@@ -520,8 +585,6 @@ let run_as_child () =
   let child_thunk : child_data = Marshal.from_channel orders_ic in
   child_thunk ~updates_oc ~orders_ic
 
-
-let rec create_pipes n = if Int.equal n 0 then [] else Unix.pipe () :: create_pipes (n - 1)
 
 let create :
        jobs:int
@@ -532,23 +595,28 @@ let create :
     -> ('work, 'final, 'result) t =
  fun ~jobs ~child_prologue ~f ~child_epilogue ~tasks ->
   let task_bar = TaskBar.create ~jobs in
-  let children_pipes = create_pipes jobs in
   (* Flush formatters in the parent before we start forking children. *)
   L.flush_formatters () ;
   let make_child = if Config.unix_fork then fork_child else spawn_child in
-  let slots =
+  let children =
     Array.init jobs ~f:(fun slot ->
-        let child_pipe = List.nth_exn children_pipes slot in
-        make_child
-          ~child_prologue:(fun () -> child_prologue (slot :> Worker.id))
-          ~slot child_pipe ~f
-          ~epilogue:(fun () -> child_epilogue (slot :> Worker.id)) )
+        (* each child owns the write end of its updates pipe: the pipe is made just before the
+           child, and close-on-exec, so no other child inherits that end *)
+        let ((updates_r, _) as child_pipe) = Unix.pipe ~cloexec:true () in
+        let child =
+          make_child
+            ~child_prologue:(fun () -> child_prologue (slot :> Worker.id))
+            ~slot child_pipe ~f
+            ~epilogue:(fun () -> child_epilogue (slot :> Worker.id))
+        in
+        (child, updates_r) )
   in
+  let slots = Array.map children ~f:fst in
   has_running_children := true ;
   Epilogues.register ~description:"Wait children processes exit" ~f:(fun () ->
       if !has_running_children then killall slots ) ;
   (* we have forked the child processes and are now in the parent *)
-  let children_updates = List.map children_pipes ~f:(fun (pipe_child_r, _) -> pipe_child_r) in
+  let children_updates = Array.to_list children |> List.map ~f:snd in
   let children_states = Array.create ~len:jobs Initializing in
   {slots; children_updates; jobs; task_bar; tasks= tasks (); children_states}
 

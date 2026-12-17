@@ -304,6 +304,9 @@ let capture ~changed_files mode =
   StatsLogging.execute_with_time_logging "capture"
   @@ fun () ->
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"capture" ())) ;
+  (* the failures of an earlier analysis no longer describe what is captured *)
+  if (not (is_analyze_mode mode)) || not (List.is_empty Config.merge_capture) then
+    AnalysisFailures.remove_previous () ;
   capture ~changed_files mode ;
   log_db_size_mb CaptureDatabase CaptureDB Capture "capture_db_size_mb" ;
   PerfEvent.(log (fun logger -> log_end_event logger ()))
@@ -313,9 +316,10 @@ let execute_analyze ~changed_files =
   GCStats.log_f ~name:"analysis_scheduler" Analysis
   @@ fun () ->
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"analyze" ())) ;
-  InferAnalyze.main ~changed_files ;
+  let failures = InferAnalyze.main ~changed_files in
   log_db_size_mb AnalysisDatabase AnalysisDB Analysis "analysis_db_size_mb" ;
-  PerfEvent.(log (fun logger -> log_end_event logger ()))
+  PerfEvent.(log (fun logger -> log_end_event logger ())) ;
+  failures
 
 
 let report () =
@@ -373,11 +377,19 @@ let analyze_and_report ~changed_files mode =
   | (Analyze | Run), Hackc _ when Config.hack_verify_capture_only ->
       ()
   | (Analyze | Run), _ ->
-      if SourceFiles.is_empty () then error_nothing_to_analyze mode
-      else (
-        execute_analyze ~changed_files ;
-        if Config.starvation_whole_program then StarvationGlobalAnalysis.whole_program_analysis () ;
-        if Config.shrink_analysis_db then DBWriter.shrink_analysis_db () ) ;
+      (* an analysis that does not complete must not leave the failures of an earlier one behind *)
+      AnalysisFailures.remove_previous () ;
+      let failures =
+        if SourceFiles.is_empty () then (
+          error_nothing_to_analyze mode ;
+          AnalysisFailures.nothing_analyzed )
+        else
+          let failures = execute_analyze ~changed_files in
+          if Config.starvation_whole_program then StarvationGlobalAnalysis.whole_program_analysis () ;
+          if Config.shrink_analysis_db then DBWriter.shrink_analysis_db () ;
+          failures
+      in
+      AnalysisFailures.publish failures ;
       if Config.report then report ()
 
 

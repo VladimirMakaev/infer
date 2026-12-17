@@ -16,6 +16,6 @@ let protect ~f x =
     L.reset_formatters () ) ;
   Database.new_database_connections Primary ;
   (* get different streams of random numbers in each fork, in particular to lessen contention in
-     `Filename.mk_temp` *)
-  Random.self_init () ;
+     `Filename.mk_temp`; also when the workers are those of a test of the process pool *)
+  Random.self_init ~allow_in_tests:true () ;
   f x
