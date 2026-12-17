@@ -184,6 +184,64 @@ let tests =
          let count = Z.shift_left Z.one 64 |> Q.of_bigint in
          Term.simplify_shallow (Term.BitShiftLeft (Term.Var x, Term.Const count))
          |> get_sat |> assert_fixpoint |> ignore )
+       ; ( "a constant shift by a negative or fractional amount is not folded"
+         >:: fun _ ->
+         let amounts = [Q.minus_one; Q.of_int (-64); Q.make Z.one (Z.of_int 2)] in
+         List.iter amounts ~f:(fun amount ->
+             assert_fixpoint (Term.BitShiftLeft (Term.one, Term.Const amount)) |> ignore ;
+             assert_fixpoint (Term.BitShiftRight (Term.Const (Q.of_int 256), Term.Const amount))
+             |> ignore ) ;
+         (* zero stays zero whatever the integer amount, as in Erlang, which reverses the
+            direction of a negative one *)
+         List.iter
+           [ Term.BitShiftLeft (Term.zero, Term.Const Q.minus_one)
+           ; Term.BitShiftRight (Term.zero, Term.Const Q.minus_one) ]
+           ~f:(fun shift ->
+             assert_equal ~cmp:Term.equal
+               ~printer:(F.asprintf "%a" (Term.pp_no_paren Var.pp))
+               Term.zero (normalize shift) ) )
+       ; ( "a constant shift by 64 or more is evaluated in 128 bits"
+         >:: fun _ ->
+         (* the result for an operand wide enough for the shift, an __int128: a left shift wraps
+            to 128-bit two's complement, as one below 64 does to 64 bits. [Int64.shift_left] and
+            [Int64.shift_right] are unspecified there, and on x86-64 the fold took the amount
+            modulo 64, so [1 << 64] was [1] and [1 << 65] was [2] *)
+         let c s = Term.Const (Q.of_string s) in
+         List.iter
+           [ (Term.BitShiftLeft (c "1", c "64"), c "18446744073709551616")
+           ; (Term.BitShiftLeft (c "1", c "65"), c "36893488147419103232")
+           ; (Term.BitShiftLeft (c "1", c "127"), c "-170141183460469231731687303715884105728")
+           ; (Term.BitShiftLeft (c "2", c "127"), c "0")
+           ; (Term.BitShiftLeft (c "-1", c "64"), c "-18446744073709551616")
+           ; (Term.BitShiftLeft (c "0", c "200"), c "0")
+           ; (Term.BitShiftRight (c "1", c "65"), c "0")
+           ; (Term.BitShiftRight (c "256", c "64"), c "0")
+           ; (Term.BitShiftRight (c "-1", c "64"), c "-1")
+           ; (Term.BitShiftRight (c "1267650600228229401496703205376", c "70"), c "1073741824") ]
+           ~f:(fun (shift, expected) ->
+             assert_equal ~cmp:Term.equal
+               ~printer:(F.asprintf "%a" (Term.pp_no_paren Var.pp))
+               expected (normalize shift) ) ;
+         (* a left shift by 128 or more is undefined for every operand of 128 bits or fewer *)
+         assert_fixpoint (Term.BitShiftLeft (c "1", c "128")) |> ignore ;
+         assert_fixpoint (Term.BitShiftLeft (c "5", c "200")) |> ignore )
+       ; ( "a constant shift by an amount in [0, 63] folds as before"
+         >:: fun _ ->
+         (* the shifted value still goes through an [Int64]: a left shift into bit 63 wraps and
+            a right shift is arithmetic *)
+         let c s = Term.Const (Q.of_string s) in
+         List.iter
+           [ (Term.BitShiftLeft (c "1", c "0"), c "1")
+           ; (Term.BitShiftLeft (c "1", c "1"), c "2")
+           ; (Term.BitShiftLeft (c "1", c "62"), c "4611686018427387904")
+           ; (Term.BitShiftLeft (c "1", c "63"), c "-9223372036854775808")
+           ; (Term.BitShiftRight (c "256", c "8"), c "1")
+           ; (Term.BitShiftRight (c "-8", c "1"), c "-4")
+           ; (Term.BitShiftRight (c "-1", c "63"), c "-1") ]
+           ~f:(fun (shift, expected) ->
+             assert_equal ~cmp:Term.equal
+               ~printer:(F.asprintf "%a" (Term.pp_no_paren Var.pp))
+               expected (normalize shift) ) )
        ; ( "type forces zero through capped propagation"
          >:: fun _ ->
          let phi, _, x = propagation_state () in

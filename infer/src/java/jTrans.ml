@@ -240,6 +240,25 @@ let get_binop typ binop : Binop.t =
       raise (Frontend_error "Array load operator")
 
 
+(** JLS 15.19: a long shift uses only the low 6 bits of its amount. SIL shifts do not record the
+    operand's width, so the mask is applied here. An int shift uses only the low 5 bits, but Pulse
+    folds it as a 64-bit shift and wraps no int result to 32 bits, so the 6-bit mask is applied
+    there too: it keeps the results int shifts always had, e.g. [1 << 63] is negative like the JVM's
+    [1 << 31], where a 5-bit mask would give a positive [1 << 31]. A literal amount already in range
+    is left as it is. *)
+let mask_shift_amount (binop : JBir.binop) amount =
+  match binop with
+  | IShl | IShr | IUshr | LShl | LShr | LUshr -> (
+      let mask = IntLit.of_int 63 in
+      match amount with
+      | Exp.Const (Const.Cint i) ->
+          if IntLit.(geq i zero && leq i mask) then amount else Exp.int (IntLit.logand i mask)
+      | _ ->
+          Exp.BinOp (Binop.BAnd, amount, Exp.int mask) )
+  | _ ->
+      amount
+
+
 let get_test_operator op =
   match op with
   | `Eq ->
@@ -699,6 +718,7 @@ let rec expression (context : JContext.t) pc expr =
           (instrs, Exp.Var id, type_of_expr)
       | other_binop ->
           let sil_binop = get_binop type_of_expr other_binop in
+          let sil_ex2 = mask_shift_amount other_binop sil_ex2 in
           let sil_expr = Exp.BinOp (sil_binop, sil_ex1, sil_ex2) in
           (instrs1 @ instrs2, sil_expr, type_of_expr) )
   | JBir.Field (ex, cn, fs) ->

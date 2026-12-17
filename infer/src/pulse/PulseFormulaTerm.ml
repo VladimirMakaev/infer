@@ -654,8 +654,32 @@ let eval_const_shallow_ t0 =
     let+ i2 = conv2 c2 in
     f i1 i2 |> conv_back
   in
-  (* the shift count, and only it, still goes through a machine integer *)
-  let map_i64_i = conv2 Q.to_int64 Q.to_int Q.of_int64 in
+  (* A constant shift. For an amount in [0, 63] the shifted value goes through an [Int64], as it
+     always did, so a left shift is a 64-bit two's complement result. [Int64.shift_left] and
+     [Int64.shift_right] leave any other amount unspecified (x86-64 takes it modulo 64, so
+     [1 << 64] folded to [1]). Terms do not record the operand's width, but a larger amount is
+     defined only for a wider operand, such as an [__int128] (Java masks its amounts in the
+     frontend), so it is evaluated in 128 bits: a right shift exactly, and a left shift by up to
+     127 as a 128-bit two's complement result, the same reading as the 64-bit one. A left shift by
+     more, and a negative or fractional amount, get [None] and the term becomes opaque; zero
+     shifted by any integer amount stays zero. *)
+  let map_shift ~int64 ~wide c1 c2 =
+    let open IOption.Let_syntax in
+    let is_integer q = Z.(equal one) (Q.den q) in
+    let* amount = if is_integer c2 then Q.to_int c2 else None in
+    if Q.is_zero c1 then Some Q.zero
+    else if amount < 0 then None
+    else if amount <= 63 then
+      let+ i1 = Q.to_int64 c1 in
+      int64 i1 amount |> Q.of_int64
+    else
+      let* z1 = if is_integer c1 then Q.to_bigint c1 else None in
+      let+ z = wide z1 amount in
+      Q.of_bigint z
+  in
+  let wide_shift_left z amount =
+    if amount <= 127 then Some (Z.signed_extract (Z.shift_left z amount) 0 128) else None
+  in
   let map_z_z_opt q1 q2 f =
     conv2 Q.to_bigint Q.to_bigint (Option.map ~f:Q.of_bigint) q1 q2 f |> Option.join
   in
@@ -737,9 +761,12 @@ let eval_const_shallow_ t0 =
             | BitOr _ ->
                 map_z_z c1 c2 Z.logor |> or_raise
             | BitShiftLeft _ ->
-                map_i64_i c1 c2 Int64.shift_left |> or_raise
+                map_shift ~int64:Int64.shift_left ~wide:wide_shift_left c1 c2 |> or_raise
             | BitShiftRight _ ->
-                map_i64_i c1 c2 Int64.shift_right |> or_raise
+                map_shift ~int64:Int64.shift_right
+                  ~wide:(fun z amount -> Some (Z.shift_right z amount))
+                  c1 c2
+                |> or_raise
             | BitXor _ ->
                 map_z_z c1 c2 Z.logxor |> or_raise )
     | StringConcat (String s1, String s2) ->
