@@ -998,31 +998,31 @@ end
 let replace_attributes_degrading ~check_stored_definition ~proc_desc (attr : ProcAttributes.t)
     ~analysis =
   let pname = attr.proc_name in
-  let too_big what size =
-    L.internal_error "Serialising the %s of %a needs %d bytes, over the %d byte limit; %s@\n" what
-      Procname.pp pname size Config.sqlite_max_blob_size
+  let too_big what why =
+    L.internal_error "Serialising the %s of %a %a; %s@\n" what Procname.pp pname
+      SqliteUtils.pp_too_big why
   in
   let attr, proc_desc, cfg, body_dropped =
     match SQLite.serialize proc_desc with
     | cfg ->
         (attr, proc_desc, cfg, None)
-    | exception SqliteUtils.DataTooBig size ->
-        ({attr with is_defined= false}, None, SQLite.serialize None, Some size)
+    | exception SqliteUtils.DataTooBig why ->
+        ({attr with is_defined= false}, None, SQLite.serialize None, Some why)
   in
   match ProcAttributes.SQLite.serialize attr with
-  | exception SqliteUtils.DataTooBig size ->
+  | exception SqliteUtils.DataTooBig why ->
       (* supersedes any body message: without attributes there is no row, dropped body or not *)
-      too_big "attributes" size "skipping the procedure"
+      too_big "attributes" why "skipping the procedure"
   | proc_attributes ->
-      Option.iter body_dropped ~f:(fun size ->
-          too_big "body" size "storing the procedure without a body" ) ;
+      Option.iter body_dropped ~f:(fun why ->
+          too_big "body" why "storing the procedure without a body" ) ;
       let callees =
         let callees = Option.value_map proc_desc ~f:get_static_callees ~default:[] in
         match Procname.SQLiteList.serialize callees with
         | serialized ->
             serialized
-        | exception SqliteUtils.DataTooBig size ->
-            too_big "callees" size "storing none" ;
+        | exception SqliteUtils.DataTooBig why ->
+            too_big "callees" why "storing none" ;
             Procname.SQLiteList.serialize []
       in
       DBWriter.replace_attributes ~check_stored_definition ~proc_uid:(Procname.to_unique_id pname)

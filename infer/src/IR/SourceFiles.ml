@@ -51,7 +51,7 @@ let proc_names_of_source =
 
 
 let add ?textual ?target source_file cfg tenv integer_type_widths =
-  let tenv, proc_names =
+  let tenv, proc_names, captured_tenv_if_merged =
     (* The same source file may get captured several times in a single capture event, for instance
        because it is compiled with different options, or from different symbolic links. This may
        generate different procedures in each phase, so make an attempt to merge them into the same
@@ -71,9 +71,9 @@ let add ?textual ?target source_file cfg tenv integer_type_widths =
               if not (Stdlib.Hashtbl.mem existing_proc_names proc_name) then proc_name :: proc_names
               else proc_names )
         in
-        (Tenv.merge_per_file ~dst:old_tenv ~src:tenv, proc_names)
+        (Tenv.merge_per_file ~dst:old_tenv ~src:tenv, proc_names, Some tenv)
     | None ->
-        (tenv, new_proc_names)
+        (tenv, new_proc_names, None)
   in
   if Config.mark_unchanged_procs then
     (* Mark any newly-captured procedure as unchanged if it is structurally identical to the
@@ -103,23 +103,53 @@ let add ?textual ?target source_file cfg tenv integer_type_widths =
     match serialize value with
     | serialized ->
         serialized
-    | exception SqliteUtils.DataTooBig size ->
-        L.internal_error
-          "Serialising the %s of %a needs %d bytes, over the %d byte limit; storing it empty@\n"
-          column SourceFile.pp source_file size Config.sqlite_max_blob_size ;
+    | exception SqliteUtils.DataTooBig why ->
+        L.internal_error "Serialising the %s of %a %a; storing it empty@\n" column SourceFile.pp
+          source_file SqliteUtils.pp_too_big why ;
         serialize (empty ())
+  in
+  (* The type environment merges those of the captures of the file in this capture event, the
+     newest definition of a type winning ([Tenv.merge]). When that does not fit, this capture's own
+     is stored: its procedures, and those of earlier captures that it defines again, get the types
+     they get when the merge fits, and only the types that earlier captures alone define are lost.
+     Keeping the stored types instead would give this capture's procedures the types of another. *)
+  let tenv =
+    let empty () = Tenv.FileLocal (Tenv.create ()) in
+    match captured_tenv_if_merged with
+    | None ->
+        serialize_or_empty "type environment" Tenv.SQLite.serialize tenv ~empty
+    | Some captured_tenv -> (
+      match Tenv.SQLite.serialize tenv with
+      | serialized ->
+          serialized
+      | exception SqliteUtils.DataTooBig why ->
+          L.internal_error
+            "Serialising the type environment of %a merged with the stored one %a; storing the one \
+             of this capture@\n"
+            SourceFile.pp source_file SqliteUtils.pp_too_big why ;
+          serialize_or_empty "type environment" Tenv.SQLite.serialize (Tenv.normalize captured_tenv)
+            ~empty )
+  in
+  (* The procedure names are those of all the captures of the file in this capture event. When they
+     no longer fit, emptying them would leave every procedure of the file unanalysed. The row keeps
+     the names it has when it is written instead, which may be newer than the ones read above. The
+     procedures that only this capture defines are stored, but not listed. *)
+  let proc_names : DBWriterS.proc_names =
+    match Procname.SQLiteList.serialize proc_names with
+    | serialized ->
+        Merged serialized
+    | exception SqliteUtils.DataTooBig why ->
+        L.internal_error "Serialising the procedure names of %a %a; keeping the stored ones@\n"
+          SourceFile.pp source_file SqliteUtils.pp_too_big why ;
+        KeepStored {empty= Procname.SQLiteList.serialize []}
   in
   DBWriter.add_source_file
     ~source_file:(SourceFile.SQLite.serialize source_file)
-    ~tenv:
-      (serialize_or_empty "type environment" Tenv.SQLite.serialize tenv ~empty:(fun () ->
-           Tenv.FileLocal (Tenv.create ()) ) )
+    ~tenv
     ~integer_type_widths:
       (serialize_or_empty "integer type widths" IntegerWidths.SQLite.serialize integer_type_widths
          ~empty:(fun () -> None ) )
-    ~proc_names:
-      (serialize_or_empty "procedure names" Procname.SQLiteList.serialize proc_names
-         ~empty:(fun () -> [] ) )
+    ~proc_names
     ~textual:
       (* When --dump-textual or --store-textual is used, the caller passes the textual SIL string.
          Otherwise NULL is stored, which has no storage cost in SQLite. *)

@@ -8,6 +8,7 @@
 (** Module to store a set of issues per procedure *)
 
 open! IStd
+module L = Logging
 
 type t = Errlog.t Procname.Map.t
 
@@ -49,9 +50,15 @@ let is_stored =
 
 let store ~checker ~file m =
   if not (Procname.Map.is_empty m) then
-    DBWriter.store_issue_log ~checker:(Checker.get_id checker)
-      ~source_file:(SourceFile.SQLite.serialize file)
-      ~issue_log:(SQLite.serialize m)
+    match SQLite.serialize m with
+    | issue_log ->
+        DBWriter.store_issue_log ~checker:(Checker.get_id checker)
+          ~source_file:(SourceFile.SQLite.serialize file)
+          ~issue_log
+    | exception SqliteUtils.DataTooBig why ->
+        (* store nothing: what is stored stays, and the other checkers and files go on *)
+        L.internal_error "Serialising the %s issues of %a %a; dropping them@\n"
+          (Checker.get_id checker) SourceFile.pp file SqliteUtils.pp_too_big why
 
 
 let invalidate file = DBWriter.delete_issue_logs ~source_file:(SourceFile.SQLite.serialize file)
