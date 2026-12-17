@@ -306,7 +306,7 @@ let capture ~changed_files mode =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"capture" ())) ;
   (* the failures of an earlier analysis no longer describe what is captured *)
   if (not (is_analyze_mode mode)) || not (List.is_empty Config.merge_capture) then
-    AnalysisFailures.remove_previous () ;
+    ignore (AnalysisFailures.remove_previous () : bool) ;
   capture ~changed_files mode ;
   log_db_size_mb CaptureDatabase CaptureDB Capture "capture_db_size_mb" ;
   PerfEvent.(log (fun logger -> log_end_event logger ()))
@@ -376,9 +376,9 @@ let analyze_and_report ~changed_files mode =
       ()
   | (Analyze | Run), Hackc _ when Config.hack_verify_capture_only ->
       ()
-  | (Analyze | Run), _ ->
+  | (Analyze | Run), _ -> (
       (* an analysis that does not complete must not leave the failures of an earlier one behind *)
-      AnalysisFailures.remove_previous () ;
+      let previous_removed = AnalysisFailures.remove_previous () in
       let failures =
         if SourceFiles.is_empty () then (
           error_nothing_to_analyze mode ;
@@ -389,8 +389,24 @@ let analyze_and_report ~changed_files mode =
           if Config.shrink_analysis_db then DBWriter.shrink_analysis_db () ;
           failures
       in
-      AnalysisFailures.publish failures ;
-      if Config.report then report ()
+      let published = AnalysisFailures.publish ~previous_removed failures in
+      if Config.report then report () ;
+      (* only an analysis that gets to publish its file can fail here, after writing the report
+         unless reporting is off: a consumer would read the earlier file as the one of this run *)
+      match published with
+      | Old_file_left _ ->
+          L.die InternalError
+            "%s is the file of an earlier analysis and could not be replaced; delete it and \
+             analyze again"
+            (ResultsDir.get_path AnalysisFailures)
+      | Old_file_maybe_left {lookup_error; _} ->
+          L.die InternalError
+            "%s could not be replaced and may be the file of an earlier analysis (looking it up \
+             failed: %s); delete it and analyze again"
+            (ResultsDir.get_path AnalysisFailures)
+            lookup_error
+      | Written | Not_written _ ->
+          () )
 
 
 let analyze_and_report ~changed_files mode =

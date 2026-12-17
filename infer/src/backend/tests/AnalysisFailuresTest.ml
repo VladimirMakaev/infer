@@ -287,6 +287,68 @@ let%test_module "analysis_failures" =
         left in the directory: analysis_failures.json
         write into a missing directory: error
         |}]
+
+
+    let%expect_test "publishing fails closed only when an earlier file may be left in place" =
+      let dir = IFilename.temp_dir "analysis_failures" "" in
+      let print_outcome what outcome =
+        F.printf "%s: %s@." what
+          ( match (outcome : AnalysisFailures.publish_outcome) with
+          | Written ->
+              "written"
+          | Not_written _ ->
+              "not written"
+          | Old_file_left _ ->
+              "fail closed"
+          | Old_file_maybe_left _ ->
+              "fail closed, the lookup failed" )
+      in
+      (* what is left at a path whose write failed: the write itself need not fail here *)
+      let after_failed_write ?(previous_removed = false) what path =
+        AnalysisFailures.classify_failed_write ~previous_removed path ~write_error:"cannot write"
+        |> print_outcome what
+      in
+      let publish what path =
+        AnalysisFailures.publish_to ~previous_removed:false path AnalysisFailures.nothing_analyzed
+        |> print_outcome what
+      in
+      (* the file of an earlier complete analysis, which says that nothing failed *)
+      let old_file = dir ^/ "earlier.json" in
+      Out_channel.write_all old_file
+        ~data:(AnalysisFailures.to_json AnalysisFailures.nothing_analyzed |> Yojson.Safe.to_string) ;
+      after_failed_write "an earlier file" old_file ;
+      after_failed_write "an earlier file, though this analysis deleted one" ~previous_removed:true
+        old_file ;
+      let link = dir ^/ "link.json" in
+      IUnix.symlink ~target:old_file ~link_name:link () ;
+      after_failed_write "a link to it" link ;
+      (* a link to itself: the lookup fails without telling what is there, as an I/O error does *)
+      let loop = dir ^/ "loop.json" in
+      IUnix.symlink ~target:loop ~link_name:loop () ;
+      after_failed_write "a failed lookup" loop ;
+      after_failed_write "a failed lookup, but this analysis deleted the earlier file"
+        ~previous_removed:true loop ;
+      publish "a missing directory" (dir ^/ "missing" ^/ "analysis_failures.json") ;
+      publish "a file in place of the directory" (old_file ^/ "analysis_failures.json") ;
+      let path = dir ^/ "analysis_failures.json" in
+      Unix.mkdir path ~perm:0o755 ;
+      publish "a directory" path ;
+      Unix.rmdir path ;
+      publish "a writable directory" path ;
+      List.iter [loop; link; old_file; path] ~f:Unix.unlink ;
+      Unix.rmdir dir ;
+      [%expect
+        {|
+        an earlier file: fail closed
+        an earlier file, though this analysis deleted one: fail closed
+        a link to it: fail closed
+        a failed lookup: fail closed, the lookup failed
+        a failed lookup, but this analysis deleted the earlier file: not written
+        a missing directory: not written
+        a file in place of the directory: not written
+        a directory: not written
+        a writable directory: written
+        |}]
   end )
 
 

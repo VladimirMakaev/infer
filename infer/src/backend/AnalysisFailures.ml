@@ -203,14 +203,55 @@ let write_file path summary =
 
 let path () = ResultsDir.get_path AnalysisFailures
 
-(* the signal must never cost the run its report or change its exit code *)
-let log_error ~action = function
+(* the signal must never cost the run its report *)
+let log_error ~action path error = L.internal_error "Could not %s %s: %s@." action path error
+
+let remove_previous () =
+  let path = path () in
+  match remove_file path with
   | Ok () ->
-      ()
+      true
   | Error error ->
-      L.internal_error "Could not %s %s: %s@." action (path ()) error
+      log_error ~action:"delete" path error ;
+      false
 
 
-let remove_previous () = remove_file (path ()) |> log_error ~action:"delete"
+type publish_outcome =
+  | Written
+  | Not_written of string
+  | Old_file_left of string
+  | Old_file_maybe_left of {write_error: string; lookup_error: string}
 
-let publish summary = write_file (path ()) summary |> log_error ~action:"write"
+(* the temporary file is renamed only once it is complete, so a file left at [path] is not the one
+   of this analysis; a link is followed, as a consumer would *)
+let classify_failed_write ~previous_removed path ~write_error =
+  match (Unix.stat path).st_kind with
+  | S_REG ->
+      Old_file_left write_error
+  | _ ->
+      Not_written write_error
+  | exception Unix.Unix_error ((ENOENT | ENOTDIR), _, _) ->
+      Not_written write_error
+  | exception Unix.Unix_error (error, _, _) ->
+      (* tells nothing of what is there, unless this analysis made sure that nothing was *)
+      if previous_removed then Not_written write_error
+      else Old_file_maybe_left {write_error; lookup_error= Unix.error_message error}
+
+
+let publish_to ~previous_removed path summary =
+  match write_file path summary with
+  | Ok () ->
+      Written
+  | Error write_error ->
+      classify_failed_write ~previous_removed path ~write_error
+
+
+let publish ~previous_removed summary =
+  let path = path () in
+  let outcome = publish_to ~previous_removed path summary in
+  ( match outcome with
+  | Written ->
+      ()
+  | Not_written write_error | Old_file_left write_error | Old_file_maybe_left {write_error; _} ->
+      log_error ~action:"write" path write_error ) ;
+  outcome
