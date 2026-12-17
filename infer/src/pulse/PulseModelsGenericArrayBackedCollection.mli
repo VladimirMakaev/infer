@@ -131,6 +131,25 @@ module Iterator : sig
     -> AbductiveDomain.t
     -> AbductiveDomain.t AccessResult.t
 
+  val mark_stale_cells :
+       PathContext.t
+    -> Location.t
+    -> AbstractValue.t * ValueHistory.t
+    -> AbductiveDomain.t
+    -> AbductiveDomain.t
+  (** the cells of the array may outlive the elements they held, as after a shrinking [resize]:
+      positions stop reaching the cell of their index *)
+
+  val invalidate_positions_from :
+       PathContext.t
+    -> Location.t
+    -> Invalidation.t
+    -> AbstractValue.t
+    -> from:AbstractValue.t
+    -> AbductiveDomain.t
+    -> AbductiveDomain.t
+  (** invalidate the recorded positions of the array whose index may be [from] or more *)
+
   val internal_pointer : Fieldname.t
 
   val check_not_end :

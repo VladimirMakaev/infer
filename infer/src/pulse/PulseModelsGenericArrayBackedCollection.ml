@@ -258,6 +258,74 @@ module Iterator = struct
     else Ok astate
 
 
+  (* A resize that shrinks keeps the cells past the new size, which a later growth would read as
+     the new elements: marks an array whose cells past its size may be such left-overs. *)
+  let stale_cells_field = Fieldname.make PulseOperations.pulse_model_type "__infer_stale_cells"
+
+  let has_stale_cells array astate =
+    Option.is_some (Memory.find_edge_opt array (FieldAccess stale_cells_field) astate)
+
+
+  let mark_stale_cells path location (array, hist) astate =
+    if has_stale_cells array astate then astate
+    else
+      Memory.add_edge path (array, hist) (FieldAccess stale_cells_field)
+        (AbstractValue.mk_fresh (), hist)
+        location astate
+
+
+  (* [cause] invalidates the tracked positions of [array] whose index is at least [from]: their
+     elements are removed *)
+  let invalidate_positions_from path location cause array ~from astate =
+    match vector_positions array astate with
+    | None ->
+        astate
+    | Some (registry, _) ->
+        Memory.fold_edges registry astate ~init:astate ~f:(fun astate (_, (position, hist)) ->
+            match vector_index position astate with
+            | Some (index, _)
+              when PulseArithmetic.prune_binop ~negated:false Lt (AbstractValueOperand index)
+                     (AbstractValueOperand from) astate
+                   |> SatUnsat.sat |> Option.is_none ->
+                PulseOperations.invalidate path UntraceableAccess location cause (position, hist)
+                  astate
+            | _ ->
+                astate )
+
+
+  (* A position is a value: an iterator computed after a [pop_back] or a shrinking [resize] may
+     compute the position of an iterator that [invalidate_positions_from] invalidated, as
+     [v.begin() + 1] after [v.pop_back(); v.push_back(x)]. The new iterator is valid, so it takes
+     a new position, whose index is recorded by its caller. *)
+  let renew_removed_position position astate =
+    match
+      AddressAttributes.find_opt `Post position astate |> Option.bind ~f:Attributes.get_invalid
+    with
+    | Some (StdVector (PopBack | Resize), _) when Option.is_some (vector_index position astate) ->
+        AbstractValue.mk_fresh ()
+    | _ ->
+        position
+
+
+  (* The index in [array] of the element at [position] when it is known: the index recorded for a
+     position into a vector whose size is known (see [record_vector_index]), unless the array may
+     hold cells left over by a shrinking resize. *)
+  let logical_index array position astate =
+    match vector_index position astate with
+    | Some _ when has_stale_cells array astate ->
+        None
+    | Some (index, _) -> (
+      match PulseArithmetic.as_constant_q astate index with
+      | Some q when Z.equal (Q.den q) Z.one ->
+          Some (PulseArithmetic.absval_of_int astate (IntLit.of_big_int (Q.num q)))
+      | Some _ ->
+          None
+      | None ->
+          Some (astate, index) )
+    | None ->
+        None
+
+
   let to_elem_pointed_by_iterator path mode ?(step = None) location iterator astate =
     let* astate, pointer = to_internal_pointer path Read location iterator astate in
     let* astate, index =
@@ -268,9 +336,32 @@ module Iterator = struct
     let* astate =
       if is_minus_minus then Ok astate else check_not_end location ~index pointer astate
     in
-    (* We do not want to create internal array if iterator pointer has an invalid value *)
-    let* astate = PulseOperations.check_addr_access path Read location index astate in
-    let+ astate, elem = element path location iterator (fst index) astate in
+    (* We do not want to create internal array if iterator pointer has an invalid value. The
+       position of [begin()] is also the address of the first element (see [point_into]), which an
+       explicit destructor call ends the lifetime of without invalidating the iterator, as in
+       [for (auto it = v.begin(); it != v.end(); ++it) it->~T();]. *)
+    let destroyed_in_place =
+      AddressAttributes.find_opt `Post (fst index) astate
+      |> Option.bind ~f:Attributes.get_invalid
+      |> Option.exists ~f:(function Invalidation.CppDestructedInPlace, _ -> true | _ -> false)
+    in
+    let* astate =
+      if destroyed_in_place then Ok astate
+      else PulseOperations.check_addr_access path Read location index astate
+    in
+    let* astate, array = eval path Read location iterator astate in
+    (* [operator[]] keys an element by its index. Use the same cell when the index of the position
+       is known, or a write through the iterator and one through [v[i]] would go to two different
+       cells, and destroying the vector would destroy only one of them. A step does not use the
+       element, so it keeps the cell of the position. *)
+    let astate, key =
+      match if Option.is_some step then None else logical_index (fst array) (fst index) astate with
+      | Some (astate, key) ->
+          (astate, key)
+      | None ->
+          (astate, fst index)
+    in
+    let+ astate, elem = eval_element path location array key astate in
     (astate, pointer, index, elem)
 
 
@@ -406,6 +497,7 @@ module Iterator = struct
       PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) binop (AbstractValueOperand index) n
         astate
     in
+    let position = renew_removed_position position astate in
     let** astate = offset_vector_index path location index binop n position (snd dst) astate in
     let=* astate, (arr_addr, _) = eval path Read location src astate in
     let astate = register_vector_position arr_addr position (snd dst) astate in
@@ -584,6 +676,7 @@ module Iterator = struct
       PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) binop (AbstractValueOperand index)
         (ConstOperand (Cint IntLit.one)) astate
     in
+    let index_new = renew_removed_position index_new astate in
     let<**> astate =
       offset_vector_index path location index binop (ConstOperand (Cint IntLit.one)) index_new
         (snd pointer) astate

@@ -23,9 +23,8 @@ struct Holder {
 
 // --- scalar elements, read back through every accessor ---
 //
-// Indexing, at() and front() read the element push_back stored. An iterator
-// reads a different cell, so a stored null read back through begin(), a
-// range-for, an iterator loop or ++ is missed; those cases are FN_ here.
+// Indexing, at() and front() read the element push_back stored, and so does an
+// iterator whose index is known: begin(), a range-for, an iterator loop or ++.
 
 void scalar_index_null_bad() {
   std::vector<Target*> targets;
@@ -45,14 +44,14 @@ void scalar_front_null_bad() {
   targets.front()->use();
 }
 
-void FN_scalar_begin_null_bad() {
+void scalar_begin_null_bad() {
   std::vector<Target*> targets;
   targets.push_back(nullptr);
   auto it = targets.begin();
   (*it)->use();
 }
 
-void FN_scalar_range_for_null_bad() {
+void scalar_range_for_null_bad() {
   std::vector<Target*> targets;
   targets.push_back(nullptr);
   for (Target* target : targets) {
@@ -60,7 +59,7 @@ void FN_scalar_range_for_null_bad() {
   }
 }
 
-void FN_scalar_iterator_loop_null_bad() {
+void scalar_iterator_loop_null_bad() {
   std::vector<Target*> targets;
   targets.push_back(nullptr);
   for (auto it = targets.begin(); it != targets.end(); ++it) {
@@ -135,7 +134,7 @@ void struct_range_for_nonnull_ok() {
 
 // --- traversal: the index has to follow ++ and -- ---
 
-void FN_traversal_second_element_null_bad() {
+void traversal_second_element_null_bad() {
   Target target;
   std::vector<Target*> targets;
   targets.push_back(&target);
@@ -196,13 +195,10 @@ void FN_scalar_data_null_bad() {
 
 // --- writes through an iterator read by index, and the reverse ---
 //
-// An iterator reads and writes a different cell from indexing, at() and
-// front(), so a value written through one is not seen through the other: a
-// null overwritten through an iterator is still reported through the index
-// (FP_), and a null written through one and read through the other is missed
-// (FN_).
+// An iterator whose index is known reads and writes the cell of indexing, at()
+// and front(), so a value written through one is seen through the other.
 
-void FP_iterator_write_nonnull_then_index_ok() {
+void iterator_write_nonnull_then_index_ok() {
   Target target;
   std::vector<Target*> targets;
   targets.push_back(nullptr);
@@ -210,7 +206,7 @@ void FP_iterator_write_nonnull_then_index_ok() {
   targets[0]->use();
 }
 
-void FP_iterator_write_nonnull_then_at_ok() {
+void iterator_write_nonnull_then_at_ok() {
   Target target;
   std::vector<Target*> targets;
   targets.push_back(nullptr);
@@ -219,7 +215,7 @@ void FP_iterator_write_nonnull_then_at_ok() {
   targets.at(0)->use();
 }
 
-void FP_iterator_write_nonnull_then_front_ok() {
+void iterator_write_nonnull_then_front_ok() {
   Target target;
   std::vector<Target*> targets;
   targets.push_back(nullptr);
@@ -227,7 +223,7 @@ void FP_iterator_write_nonnull_then_front_ok() {
   targets.front()->use();
 }
 
-void FN_iterator_write_null_then_index_bad() {
+void iterator_write_null_then_index_bad() {
   Target target;
   std::vector<Target*> targets;
   targets.push_back(&target);
@@ -235,7 +231,7 @@ void FN_iterator_write_null_then_index_bad() {
   targets[0]->use();
 }
 
-void FN_index_write_null_then_iterate_bad() {
+void index_write_null_then_iterate_bad() {
   Target target;
   std::vector<Target*> targets;
   targets.push_back(&target);

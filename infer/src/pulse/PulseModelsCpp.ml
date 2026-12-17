@@ -2291,9 +2291,42 @@ module Vector = struct
     Basic.ok_continue astate
 
 
+  (* the position of [end()] as recorded by the previous call, if any *)
+  let past_the_end_position vector astate =
+    let open IOption.Let_syntax in
+    let* cell, _ =
+      Memory.find_edge_opt (fst vector) (FieldAccess GenericArrayBackedCollection.last_field) astate
+    in
+    let* pointer, _ = Memory.find_edge_opt cell Dereference astate in
+    Memory.find_edge_opt pointer Dereference astate
+
+
   let vector_end ~desc vector iter : model_no_non_disj =
    fun {path; location; callee_procname} astate ->
     let event = Hist.call_event path location desc in
+    (* The position of [end()] is kept in the vector, and so is shared by every call to [end()].
+       Once the size has changed since it was recorded it stands for an element, so recording the
+       new size on it would move the positions computed from it too, e.g. [v.end() - 1] taken
+       before a [push_back] would then stand for the new last element: start a new one. *)
+    let<*> astate =
+      let stale =
+        tracked_positions vector astate
+        && Option.exists (past_the_end_position vector astate) ~f:(fun (position, _) ->
+            match
+              ( GenericArrayBackedCollection.Iterator.vector_index position astate
+              , post_size GenericArrayBackedCollection.size_field vector astate )
+            with
+            | Some (index, _), Some (size, _) ->
+                not
+                  (Option.equal Q.equal
+                     (PulseArithmetic.as_constant_q astate index)
+                     (PulseArithmetic.as_constant_q astate size) )
+            | _ ->
+                false )
+      in
+      if stale then havoc_past_the_end path location vector (Hist.single_event event) astate
+      else Ok astate
+    in
     let<*> astate, (arr_addr, _) =
       GenericArrayBackedCollection.eval path Read location vector astate
     in
@@ -2674,6 +2707,12 @@ module Vector = struct
       GenericArrayBackedCollection.eval_element path location array last astate
     in
     let astate = invalidate_element path location (StdVector PopBack) element astate in
+    (* iterators into the removed element are invalidated, so they cannot reach the new element
+       that a later insertion puts in the same slot *)
+    let astate =
+      GenericArrayBackedCollection.Iterator.invalidate_positions_from path location
+        (StdVector PopBack) (fst array) ~from:last astate
+    in
     let astate =
       Memory.add_edge path array
         (ArrayAccess (StdTyp.void, last))
@@ -3153,9 +3192,38 @@ module Vector = struct
       ~fallback
 
 
+  (* the cells of [array] from [new_size] to [old_size] get fresh storage when both sizes are
+     known and close; otherwise the positions into [array] stop reaching cells by their index *)
+  let retire_cells path location array ~new_size ~old_size ~desc astate =
+    let to_int value =
+      match PulseArithmetic.as_constant_q astate value with
+      | Some q when Z.equal (Q.den q) Z.one && Z.fits_int (Q.num q) ->
+          Some (Z.to_int (Q.num q))
+      | _ ->
+          None
+    in
+    match (to_int new_size, to_int old_size) with
+    | Some first, Some last when 0 <= first && last - first <= 32 ->
+        let hist = Hist.single_call path location desc in
+        let rec retire index astate =
+          if index >= last then astate
+          else
+            let astate, index_value = PulseArithmetic.absval_of_int astate (IntLit.of_int index) in
+            Memory.add_edge path array
+              (ArrayAccess (StdTyp.void, index_value))
+              (AbstractValue.mk_fresh (), hist)
+              location astate
+            |> retire (index + 1)
+        in
+        retire first astate
+    | _ ->
+        GenericArrayBackedCollection.Iterator.mark_stale_cells path location array astate
+
+
   let resize vector (requested : _ FuncArg.t) : model_no_non_disj =
    fun {path; location} astate ->
     let size = requested.arg_payload in
+    let had_tracked_positions = tracked_positions vector astate in
     let astate =
       if is_integer_literal requested.exp then astate else record_capacity vector None astate
     in
@@ -3174,6 +3242,24 @@ module Vector = struct
     let<*> astate =
       if may_grow then
         reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
+      else Ok astate
+    in
+    (* shrinking removes the elements past the new size: the iterators into them, whose positions
+       have an index only if the vector's positions are tracked, are invalidated, and their cells,
+       which a later growth would read as its new elements, get fresh storage *)
+    let may_shrink =
+      had_tracked_positions
+      && PulseArithmetic.prune_binop ~negated:false Lt
+           (AbstractValueOperand (fst size))
+           (AbstractValueOperand old_size) astate
+         |> SatUnsat.sat |> Option.is_some
+    in
+    let<*> astate =
+      if may_shrink then
+        let+ astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
+        GenericArrayBackedCollection.Iterator.invalidate_positions_from path location
+          (StdVector Resize) (fst array) ~from:(fst size) astate
+        |> retire_cells path location array ~new_size:(fst size) ~old_size ~desc
       else Ok astate
     in
     let<+> astate =
