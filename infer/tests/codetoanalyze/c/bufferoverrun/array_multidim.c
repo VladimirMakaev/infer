@@ -82,3 +82,54 @@ void multidim_string_init_Bad() {
   char a[2][8] = {"ab", "cd"};
   a[1][8] = 0;
 }
+
+char* strcpy(char* dst, const char* src);
+
+// A row of a local multi-dimensional array decays to that row, as a row of a
+// global array does (global.c): it is checked against its own length.
+void strcpy_local_2d_arr_row_Good() {
+  char a[4][8];
+  strcpy(a[3], "1234567");
+}
+
+void strcpy_local_2d_arr_row_Bad() {
+  char a[4][8];
+  strcpy(a[3], "12345678");
+}
+
+void store_local_2d_arr_row_Good() {
+  int a[5][3];
+  int* row = a[4];
+  row[2] = 0;
+}
+
+void store_local_2d_arr_row_Bad() {
+  int a[5][3];
+  int* row = a[4];
+  row[3] = 0;
+}
+
+int read_local_3d_arr_row_Good() {
+  int a[2][3][4];
+  int (*rows)[4] = a[1];
+  return rows[2][3];
+}
+
+static void write_row_index(char* p, int i) { p[i] = 0; }
+
+void pass_local_2d_arr_row_Good() {
+  char a[4][8];
+  write_row_index(a[1], 7);
+}
+
+void pass_local_2d_arr_row_Bad() {
+  char a[4][8];
+  write_row_index(a[1], 8);
+}
+
+// The row index of an argument is not checked, and the row it selects is
+// checked only against its own length.
+void FN_pass_local_2d_arr_row_out_of_range_Bad() {
+  char a[4][8];
+  write_row_index(a[4], 0);
+}

@@ -15,6 +15,7 @@ type t =
   { tenv: Tenv.t
   ; typ_of_param_path: SPath.partial -> Typ.t option
   ; typ_of_global_array: Pvar.t -> Typ.t option
+  ; typ_of_local_array: Pvar.t -> Typ.t option
   ; may_last_field: SPath.partial -> bool
   ; entry_location: Location.t
   ; integer_type_widths: IntegerWidths.t
@@ -38,6 +39,17 @@ let mk pdesc =
         Pvar.Map.update pvar (function None -> Some (Some typ) | Some _ -> Some None) acc )
     |> Pvar.Map.filter_map (fun _ typ_opt -> typ_opt)
   in
+  let local_array_typs =
+    (* as for globals, a name declared with several types is left untyped *)
+    List.fold (Procdesc.get_locals pdesc) ~init:Pvar.Map.empty
+      ~f:(fun acc {ProcAttributes.name; typ} ->
+        Pvar.Map.update (Pvar.mk name pname)
+          (function None -> Some (Some typ) | Some _ -> Some None)
+          acc )
+    |> Pvar.Map.filter_map (fun _ typ_opt ->
+        match typ_opt with Some ({Typ.desc= Tarray _} as typ) -> Some typ | _ -> None )
+  in
+  let typ_of_local_array pvar = Pvar.Map.find_opt pvar local_array_typs in
   fun tenv integer_type_widths ->
     let c_array_model_element_typ (typ : Typ.t) =
       match typ.desc with
@@ -150,6 +162,7 @@ let mk pdesc =
     { tenv
     ; typ_of_param_path
     ; typ_of_global_array
+    ; typ_of_local_array
     ; may_last_field
     ; entry_location
     ; integer_type_widths
