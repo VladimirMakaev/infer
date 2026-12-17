@@ -2191,6 +2191,12 @@ module MemReach = struct
         typ_of_global_array pvar )
 
 
+  let typ_of_local_array : Pvar.t -> _ t0 -> Typ.t option =
+   fun pvar m ->
+    GOption.value_map m.oenv ~default:None ~f:(fun {OndemandEnv.typ_of_local_array} ->
+        typ_of_local_array pvar )
+
+
   let typ_of_param_path : SPath.partial -> _ t0 -> Typ.t option =
    fun path m ->
     GOption.value_map m.oenv ~default:None ~f:(fun {OndemandEnv.typ_of_param_path} ->
@@ -2710,6 +2716,10 @@ module Mem = struct
 
   let typ_of_global_array : Pvar.t -> _ t0 -> Typ.t option =
    fun pvar -> f_lift_default ~default:None (MemReach.typ_of_global_array pvar)
+
+
+  let typ_of_local_array : Pvar.t -> _ t0 -> Typ.t option =
+   fun pvar -> f_lift_default ~default:None (MemReach.typ_of_local_array pvar)
 
 
   let typ_of_param_path : SPath.partial -> _ t0 -> Typ.t option =

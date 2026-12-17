@@ -511,6 +511,10 @@ module Mem : sig
   (** The declared type of a global variable referenced in the procedure if it is an array, e.g.
       [int a[4]] or [std::array<int, 4>]. *)
 
+  val typ_of_local_array : Pvar.t -> _ t0 -> Typ.t option
+  (** The declared type of a local variable of the procedure if it is a C array, e.g.
+      [char a[4][8]]. *)
+
   val typ_of_param_path : Symb.SymbolPath.partial -> _ t0 -> Typ.t option
   (** The original type of a parameter or a path rooted at one, before integer promotions. *)
 

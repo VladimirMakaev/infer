@@ -150,22 +150,26 @@ let set_array_stride integer_type_widths typ v =
       v
 
 
-(** whether [exp] is a row [g[i]...[j]] of a global array [g] that decays to a pointer to its first
-    element; the frontend writes [&g[i]] as [g[i]] too, which [typ], the type of [exp] if known,
-    tells apart *)
-let is_decayed_row_of_global_array ?typ exp mem =
-  let rec elt_typ_of_global_array : Exp.t -> Typ.t option = function
-    | Lvar pvar ->
-        Mem.typ_of_global_array pvar mem
+(** whether [exp] is a row [g[i]...[j]] of a global or local array [g] that decays to a pointer to
+    its first element; the frontend writes [&g[i]] as [g[i]] too, which [typ], the type of [exp] if
+    known, tells apart *)
+let is_decayed_row_of_array ?typ exp mem =
+  let rec elt_typ_of_array : Exp.t -> Typ.t option = function
+    | Lvar pvar -> (
+      match Mem.typ_of_global_array pvar mem with
+      | Some _ as typ ->
+          typ
+      | None ->
+          Mem.typ_of_local_array pvar mem )
     | Lindex (e, _) -> (
-      match elt_typ_of_global_array e with Some {desc= Tarray {elt}} -> Some elt | _ -> None )
+      match elt_typ_of_array e with Some {desc= Tarray {elt}} -> Some elt | _ -> None )
     | _ ->
         None
   in
   let rec array_depth (t : Typ.t) =
     match t.desc with Tarray {elt} -> 1 + array_depth elt | _ -> 0
   in
-  match (elt_typ_of_global_array exp, typ) with
+  match (elt_typ_of_array exp, typ) with
   | Some ({desc= Tarray _} as row), Some {Typ.desc= Tptr (pointee, Pk_pointer)} ->
       array_depth pointee < array_depth row
   | Some {desc= Tarray _}, _ ->
@@ -212,8 +216,7 @@ let rec eval : ?typ:Typ.t -> IntegerWidths.t -> Exp.t -> Mem.t -> Val.t =
         Val.of_pow_loc locs ~traces:(Val.get_traces v)
     | Exp.Lindex (e1, e2) ->
         let v = eval_lindex integer_type_widths e1 e2 mem in
-        if is_decayed_row_of_global_array ?typ exp mem then Mem.find_set (Val.get_all_locs v) mem
-        else v
+        if is_decayed_row_of_array ?typ exp mem then Mem.find_set (Val.get_all_locs v) mem else v
     | Exp.Sizeof {nbytes= Some size} ->
         Val.of_int size
     | Exp.Sizeof {nbytes= None} ->

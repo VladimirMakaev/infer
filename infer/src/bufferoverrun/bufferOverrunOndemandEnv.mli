@@ -14,6 +14,8 @@ type t =
   ; typ_of_global_array: Pvar.t -> Typ.t option
         (** declared type of a global variable referenced in the procedure, if it is an array or a
             modeled C array such as [std::array] *)
+  ; typ_of_local_array: Pvar.t -> Typ.t option
+        (** declared type of a local variable of the procedure, if it is a C array *)
   ; may_last_field: Symb.SymbolPath.partial -> bool
         (** if the path is a last field of a class in C++ *)
   ; entry_location: Location.t  (** location of entry node *)
