@@ -538,7 +538,7 @@ struct
            Instead, we passed the non-executable disjuncts to the next node unchanged.  While this
            is fine for disjunctive abstract states, it is not for non-disjunctive abstract state,
            e.g. the unnecessary copy checker since it may miss some modifications of copied values.
-           To mitigate the issue, return top when all disjuncts are non-executable. *)
+           The domain decides what the next join should see instead. *)
         T.non_disj_of_non_executable disjuncts non_disj_astates
     in
     (disjuncts, non_disjunct)

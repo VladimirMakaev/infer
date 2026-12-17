@@ -193,6 +193,15 @@ val is_lifetime_extended : Var.t -> t -> bool
 
 val remember_dropped_disjuncts : (ExecutionDomain.t * PathContext.t) list -> t -> t
 
+val restored_after_stop : t -> t
+(** the state after a program point that holds only stopped disjuncts, not all of them exits: [top]
+    for everything callers see (the dropped flag, the transitive info), the copy domain as the
+    stopped paths left it, marked as such ([is_stopped_short]) *)
+
+val is_stopped_short : t -> bool
+(** this state went through [restored_after_stop]: it used to be [top] here, so nothing was reported
+    from it before, and [leq] still treats its copy domain as [top] *)
+
 val bottom_keeping_dropped_disjuncts : t -> t
 
 val top_keeping_dropped_disjuncts : t -> t

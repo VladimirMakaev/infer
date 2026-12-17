@@ -1218,35 +1218,58 @@ type t =
   { intra: IntraDom.t
   ; inter: InterDom.t
   ; has_dropped_disjuncts: AbstractDomain.BooleanOr.t
-  ; astate: OverApproxDomain.t }
+  ; astate: OverApproxDomain.t
+  ; stopped_short: AbstractDomain.BooleanOr.t
+        (** a program point before this one held only stopped disjuncts, not all of them exits, so
+            this state used to be [top]: see [restored_after_stop] *) }
 [@@deriving abstract_domain]
 
+(* Whether a node must be visited again is decided on what the state used to be, with [top] for the
+   copy domain where it was restored, so the analysis explores exactly the paths it explored before.
+   The price is that a restored copy domain need not be a fixpoint in a loop: see
+   [restored_copies_may_be_stale] in Pulse.ml. *)
+let leq ~lhs ~rhs =
+  let as_before ({intra; stopped_short} as non_disj) =
+    {non_disj with intra= (if stopped_short then IntraDom.top else intra); stopped_short= false}
+  in
+  phys_equal lhs rhs || leq ~lhs:(as_before lhs) ~rhs:(as_before rhs)
+
+
 let pp_with_kind pp_kind fmt
-    ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"]) =
-  F.fprintf fmt "@[over-approx: %a@\n%a,@ %a%s@]"
+    ({intra; inter; has_dropped_disjuncts; astate; stopped_short}
+     [@warning "missing-record-field-pattern"] ) =
+  F.fprintf fmt "@[over-approx: %a@\n%a,@ %a%s%s@]"
     (OverApproxDomain.pp_with_kind pp_kind)
     astate IntraDom.pp intra InterDom.pp inter
     (if has_dropped_disjuncts then " (some disjuncts dropped)" else "")
+    (if stopped_short then " (restored after only stopped disjuncts)" else "")
 
 
 let pp fmt non_disj = pp_with_kind TEXT fmt non_disj
 
 let bottom =
-  {intra= IntraDom.bottom; inter= InterDom.bottom; has_dropped_disjuncts= false; astate= Bottom}
+  { intra= IntraDom.bottom
+  ; inter= InterDom.bottom
+  ; has_dropped_disjuncts= false
+  ; astate= Bottom
+  ; stopped_short= false }
 
 
 let is_bottom
-    ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"]) =
+    ({intra; inter; has_dropped_disjuncts; astate; stopped_short}
+     [@warning "missing-record-field-pattern"] ) =
   IntraDom.is_bottom intra && InterDom.is_bottom inter
   && AbstractDomain.BooleanOr.is_bottom has_dropped_disjuncts
   && OverApproxDomain.is_bottom astate
+  && AbstractDomain.BooleanOr.is_bottom stopped_short
 
 
 let top =
   { intra= IntraDom.top
   ; inter= InterDom.top
   ; has_dropped_disjuncts= true
-  ; astate= OverApproxDomain.top }
+  ; astate= OverApproxDomain.top
+  ; stopped_short= true }
 
 
 let is_top ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"])
@@ -1264,6 +1287,21 @@ let top_keeping_dropped_disjuncts ({has_dropped_disjuncts} [@warning "missing-re
     =
   {top with has_dropped_disjuncts}
 
+
+let restored_after_stop non_disj =
+  (* Everything that leaves the procedure -- the dropped flag a caller's force-continue reads, the
+     transitive info -- is what [top] gave, so callers see no difference. The copy domain keeps
+     what the stopped paths established (copies, their modifications, parameter writes) instead
+     of erasing what the other branches tracked, and [stopped_short] tells the copy logic that
+     this happened. *)
+  { non_disj with
+    has_dropped_disjuncts= true
+  ; inter= InterDom.top
+  ; astate= OverApproxDomain.top
+  ; stopped_short= true }
+
+
+let is_stopped_short {stopped_short} = stopped_short
 
 (* faster? *)
 let join lhs rhs = if is_bottom lhs then rhs else if is_bottom rhs then lhs else join lhs rhs
@@ -1338,7 +1376,9 @@ let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect a
 
 let set_locked = map_intra IntraDom.set_locked
 
-let is_locked {intra} = IntraDom.is_locked intra
+(* [top] counted as locked, and recording a copy also changes the disjunctive state; a state
+   restored after only stopped disjuncts must keep that off as before, or the posts would change *)
+let is_locked {intra; stopped_short} = stopped_short || IntraDom.is_locked intra
 
 let set_load loc tstamp ident var astate_n =
   if Ident.is_none ident then astate_n

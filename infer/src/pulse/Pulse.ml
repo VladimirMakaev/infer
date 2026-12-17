@@ -195,6 +195,9 @@ let is_copy_of_pointer_free_type tenv copied_into (from : Attribute.CopyOrigin.t
     copy the operation delegates to a helper belongs to the helper and is not seen here. *)
 let move_operation_copies proc_desc pname non_disj_astate =
   is_move_operation proc_desc pname
+  (* this bit is part of the summary, and a state restored after only stopped disjuncts used to be
+     [top], which has no copies: keep callers' view unchanged *)
+  && (not (PulseNonDisjunctiveDomain.is_stopped_short non_disj_astate))
   && PulseNonDisjunctiveDomain.get_copied
        ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
        ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
@@ -484,24 +487,26 @@ let is_read_by_sibling_actual calls (copied_into : Attribute.CopiedInto.t)
 
     Over-approximating is the safe direction here. A use on a path that is infeasible, or one before
     the copy in the copying node itself, only costs a report. *)
+let instr_uses_source pvar (instr : Sil.instr) =
+  match instr with
+  | Metadata _ ->
+      (* ExitScope and friends name variables for bookkeeping; they read nothing *)
+      false
+  | Call (_, _, _, _, {cf_injected_destructor= true}) ->
+      (* destroying the source is not a reason to refuse the move: a moved-from object is still
+         destroyed, and every by-value local has such a call *)
+      false
+  | Load {id} when Ident.is_none id ->
+      (* a load whose result is thrown away: how the frontend materialises an object at the end of
+         its scope, not a read that a move would break *)
+      false
+  | _ ->
+      Sil.exps_of_instr instr
+      |> List.exists ~f:(fun exp -> Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar))
+
+
 let source_used_after_node node pvar =
-  let uses_pvar (instr : Sil.instr) =
-    match instr with
-    | Metadata _ ->
-        (* ExitScope and friends name variables for bookkeeping; they read nothing *)
-        false
-    | Call (_, _, _, _, {cf_injected_destructor= true}) ->
-        (* destroying the source is not a reason to refuse the move: a moved-from object is
-           still destroyed, and every by-value local has such a call *)
-        false
-    | Load {id} when Ident.is_none id ->
-        (* a load whose result is thrown away: how the frontend materialises an object at the
-           end of its scope, not a read that a move would break *)
-        false
-    | _ ->
-        Sil.exps_of_instr instr
-        |> List.exists ~f:(fun exp -> Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar))
-  in
+  let uses_pvar = instr_uses_source pvar in
   let rec walk to_visit visited =
     match to_visit with
     | [] ->
@@ -514,6 +519,125 @@ let source_used_after_node node pvar =
   (* strict successors: the copying node reads the source to make the copy, and that read is
      the copy itself, not a later use *)
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
+
+
+(** The nodes the control flow can reach from [nodes], [nodes] included, over normal and exceptional
+    edges. *)
+let reachable_from nodes =
+  let rec walk to_visit visited =
+    match to_visit with
+    | [] ->
+        visited
+    | n :: rest ->
+        if Procdesc.NodeSet.mem n visited then walk rest visited
+        else
+          walk
+            (Procdesc.Node.get_succs n @ Procdesc.Node.get_exn n @ rest)
+            (Procdesc.NodeSet.add n visited)
+  in
+  walk nodes Procdesc.NodeSet.empty
+
+
+(** The identifiers [node] loads the value of [pvar] into. A parameter of class type passed by value
+    holds the address of the object, so code takes it through such a load, as in
+    [n$1=*&tok; operator=(n$0.tok_, n$1)], and never names [tok] where it uses it. Identifiers do
+    not outlive their node. *)
+let idents_loaded_from pvar node =
+  Instrs.fold (Procdesc.Node.get_instrs node) ~init:Ident.Set.empty
+    ~f:(fun ids (instr : Sil.instr) ->
+      match instr with
+      | Load {id; e= Lvar loaded} when Pvar.equal loaded pvar ->
+          Ident.Set.add id ids
+      | _ ->
+          ids )
+
+
+(** Does [exp] name [pvar], or a value of it that one of the identifiers in [loaded] holds? *)
+let exp_takes_source ~loaded pvar exp =
+  Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar)
+  || Exp.free_vars exp |> Sequence.exists ~f:(fun id -> Ident.Set.mem id loaded)
+
+
+(** Does the call [instr] take [pvar], by name or as a value loaded in the same node? *)
+let call_takes_source ~loaded pvar (instr : Sil.instr) =
+  match instr with
+  | Call (_, _, _, _, {cf_injected_destructor= true}) ->
+      false
+  | Call (_, _, args, _, _) ->
+      List.exists args ~f:(fun (arg, _) -> exp_takes_source ~loaded pvar arg)
+  | _ ->
+      false
+
+
+(** The copy itself: the call made at the copy's [location] that takes [pvar]. [loaded] is what
+    [idents_loaded_from] gives for the node of [instr]. *)
+let is_copy_instr ~location ~loaded pvar (instr : Sil.instr) =
+  match instr with
+  | Call (_, _, _, loc, _) ->
+      Location.equal loc location && call_takes_source ~loaded pvar instr
+  | _ ->
+      false
+
+
+(** Could the copy made at [node] from [pvar] be followed by a read of [pvar], on any path of the
+    control flow, whether the analysis followed that path or not?
+
+    Asked of a copy reported because its source is never used after it, in a procedure whose state
+    was restored after a point that held only stopped disjuncts. The analysis did not establish what
+    happens on every path there: some paths stopped (and what they read is not in the state that is
+    reported), and when the disjunct limit is what left only stopped disjuncts at that point, live
+    paths were cut at places (callee pre/posts, joins, loops, models) that leave no trace. So the
+    question is answered from the code alone: later in the copy's node, or in any node reachable
+    from it over normal or exceptional edges. A read the analysis refuted still counts, which only
+    costs a report. *)
+let source_read_after_copy ~location node pvar =
+  let loaded = idents_loaded_from pvar node in
+  let after_copy_in_node =
+    Instrs.fold (Procdesc.Node.get_instrs node)
+      ~init:(`Before_copy : [`Before_copy | `After_copy | `Read])
+      ~f:(fun state instr ->
+        match state with
+        | `Before_copy ->
+            if is_copy_instr ~location ~loaded pvar instr then `After_copy else `Before_copy
+        | `After_copy ->
+            if instr_uses_source pvar instr || call_takes_source ~loaded pvar instr then `Read
+            else `After_copy
+        | `Read ->
+            `Read )
+  in
+  match after_copy_in_node with
+  | `Before_copy | `Read ->
+      (* [`Before_copy]: the copy is not where it was recorded, so nothing in the node is known to
+         come after it *)
+      true
+  | `After_copy ->
+      let reads n = Instrs.exists (Procdesc.Node.get_instrs n) ~f:(instr_uses_source pvar) in
+      Procdesc.NodeSet.exists reads
+        (reachable_from (Procdesc.Node.get_succs node @ Procdesc.Node.get_exn node))
+
+
+(** Could [pvar] be read under another name? [source_read_after_copy] looks for the variable's own
+    name, so a source whose address was stored anywhere ([Token* alias = &tok], a reference, a
+    capture by reference), or given to a call other than the copy (which may keep it or return a
+    reference into it), counts as aliased, also where the code takes it as a loaded value (see
+    [idents_loaded_from]). Loads and tests of its fields only read values. *)
+let source_may_be_aliased proc_desc ~location pvar =
+  Procdesc.get_nodes proc_desc
+  |> List.exists ~f:(fun node ->
+      let loaded = idents_loaded_from pvar node in
+      Procdesc.Node.get_instrs node
+      |> Instrs.exists ~f:(fun (instr : Sil.instr) ->
+          match instr with
+          | Store {e2} ->
+              exp_takes_source ~loaded pvar e2
+          | Call (_, Const (Cfun callee), _, _, {cf_injected_destructor})
+            when cf_injected_destructor || Procname.is_destructor callee ->
+              false
+          | Call _ ->
+              call_takes_source ~loaded pvar instr
+              && not (is_copy_instr ~location ~loaded pvar instr)
+          | Load _ | Prune _ | Metadata _ ->
+              false ) )
 
 
 (** Could this instruction write [var], as opposed to only reading it?
@@ -612,12 +736,32 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
 
 
 let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
-    ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
+    ~restored_copies_may_be_stale ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data)
+    non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   let reported = ref [] in
   (* lazy, so a procedure whose copies are all filtered out earlier never walks its instructions *)
   let calls = lazy (calls_with_pvar_actuals proc_desc) in
-  if is_not_implicit_or_copy_ctor_assignment pname then
+  (* Before, this state was [top] and none of its copies were reported. They are now, except where
+     a loop may have left the copy domain unstable, and a move suggested because the source is never
+     used again must then hold on every path of the code, as some were not followed to the end. *)
+  let restored = PulseNonDisjunctiveDomain.is_stopped_short non_disj_astate in
+  let holds_where_restored (copied_into : Attribute.CopiedInto.t) source_opt node location =
+    match (copied_into, source_opt) with
+    | IntoVar _, _ ->
+        true
+    | (IntoField _ | IntoIntermediate _), Some (DecompilerExpr.PVar pvar, _) ->
+        not
+          ( source_read_after_copy ~location node pvar
+          || source_may_be_aliased proc_desc ~location pvar )
+    | (IntoField _ | IntoIntermediate _), _ ->
+        (* a source with no variable name cannot be searched for *)
+        false
+  in
+  if
+    is_not_implicit_or_copy_ctor_assignment pname
+    && not (restored && Lazy.force restored_copies_may_be_stale)
+  then
     PulseNonDisjunctiveDomain.get_copied
       ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
       ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
@@ -661,6 +805,9 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
             true
         | (IntoVar _ | IntoField _), _ ->
             false )
+    (* before the move-operation query below, which can start the analysis of another procedure *)
+    |> List.filter ~f:(fun (copied_into, _, source_opt, node, location, _, _) ->
+        (not restored) || holds_where_restored copied_into source_opt node location )
     |> List.iter
          ~f:(fun (copied_into, source_typ, source_opt, node, location, copied_location, from) ->
            let copy_name = Format.asprintf "%a" Attribute.CopiedInto.pp copied_into in
@@ -2927,19 +3074,30 @@ module PulseTransferFunctions = struct
 
   let remember_dropped_disjuncts = NonDisjDomain.remember_dropped_disjuncts
 
+  (* Every disjunct here has stopped -- the interpreter calls this only when none can carry on and
+     not all of them are fatal program exits -- and a stopped disjunct reaches no later join,
+     whatever it stopped on: the side of a latent issue that does not fail is a disjunct of its
+     own. So no stopped kind may make the copy domain forget, at the next join, what the other
+     branches tracked.
+
+     Giving the non-exit kinds [top] made a copy report depend on which kind of stopped result won
+     the last slot under the disjunct limit, and so on the order of a callee's results. They now
+     keep the copy domain as the stopped paths left it, but only the copy domain: callers keep
+     seeing what [top] gave them, visits are decided as with [top], and the reporting is told the
+     state was restored, because when the limit is what left only stopped disjuncts here, live
+     paths cross the later code unanalysed (see [report_unnecessary_copies]). *)
   let non_disj_of_non_executable disjuncts non_disj =
-    if
+    let all_exits =
       List.for_all disjuncts ~f:(function
         | ExecutionDomain.Stopped (ExitProgram _), _ ->
             true
         | _ ->
             false )
-    then
-      (* exiting disjuncts do not reach the next join, so they must not contribute to it *)
-      if Config.pulse_non_disj_bottom_after_exit then
-        NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
-      else NonDisjDomain.top_keeping_dropped_disjuncts non_disj
-    else NonDisjDomain.top
+    in
+    if not Config.pulse_non_disj_bottom_after_exit then
+      if all_exits then NonDisjDomain.top_keeping_dropped_disjuncts non_disj else NonDisjDomain.top
+    else if all_exits then NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
+    else NonDisjDomain.restored_after_stop non_disj
 
 
   let pp_session_name _node fmt = F.fprintf fmt "Pulse%t" pp_space_specialization
@@ -3248,6 +3406,31 @@ let mk_is_node_unexplored proc_desc invariant_map =
       (not (has_continue_program disjs)) && significant_node node
 
 
+(** Could a copy domain restored after only stopped disjuncts miss what a loop did?
+
+    Whether a node is visited again is decided as before, on [top] for a restored copy domain (see
+    [PulseNonDisjunctiveDomain.leq]), so the analysis explores the same paths as before; but a loop
+    that a restored state enters, or lies in, can then stop before the copy facts it carries are
+    stable. Such procedures report no copy from a restored state, as before.
+
+    Only restored states that still execute count: a node whose post also holds a disjunct that
+    runs. Where every disjunct has stopped, no instruction runs and each node passes on the copy
+    domain it was given, so a loop there cannot leave it stale. Where live paths meet restored ones,
+    the node holds both and counts. Built once per procedure, lazily. *)
+let mk_restored_copies_may_be_stale proc_desc invariant_map =
+  lazy
+    (let restored =
+       Procdesc.get_nodes proc_desc
+       |> List.filter ~f:(fun node ->
+           DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id node) invariant_map
+           |> Option.exists ~f:(fun (disjs, non_disj) ->
+               NonDisjDomain.is_stopped_short non_disj
+               && List.exists disjs ~f:(fun (exec, _) -> ExecutionDomain.is_executable exec) ) )
+     in
+     (not (List.is_empty restored))
+     && Procdesc.NodeSet.exists (Procdesc.is_loop_head proc_desc) (reachable_from restored) )
+
+
 let log_number_of_unreachable_nodes proc_desc ~is_node_unexplored =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let node_is_a_return node =
@@ -3328,6 +3511,7 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
   let invariant_map = DisjunctiveAnalyzer.exec_pdesc analysis_data ~initial proc_desc in
   if Config.source_debug then python_register_info_per_source_lines proc_desc initial invariant_map ;
   let is_node_unexplored = mk_is_node_unexplored proc_desc invariant_map in
+  let restored_copies_may_be_stale = mk_restored_copies_may_be_stale proc_desc invariant_map in
   log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
   if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
   let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
@@ -3383,9 +3567,13 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
            resolving a callee that never returns -- which only happens when its own unit is in
            the same results directory -- silently deletes the report. *)
         report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
-          analysis_data non_disj_astate ;
-        if not has_0_continue_program then
-          report_unnecessary_parameter_copies analysis_data non_disj_astate ;
+          ~restored_copies_may_be_stale analysis_data non_disj_astate ;
+        (* "never modified" is a claim about every path, which a restored state does not have when
+           the disjunct limit cut live paths: parameters keep what [top] gave them, no report *)
+        if
+          (not has_0_continue_program)
+          && not (PulseNonDisjunctiveDomain.is_stopped_short non_disj_astate)
+        then report_unnecessary_parameter_copies analysis_data non_disj_astate ;
         if move_operation_copies proc_desc (Procdesc.get_proc_name proc_desc) non_disj_astate then
           { summary with
             non_disj=

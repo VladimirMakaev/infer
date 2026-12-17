@@ -2438,9 +2438,10 @@ and pulse_final_types_are_exact =
 and pulse_non_disj_bottom_after_exit =
   CLOpt.mk_bool ~long:"pulse-non-disj-bottom-after-exit" ~default:true
     ~in_help:InferCommand.[(Analyze, manual_pulse)]
-    "After a program point where every disjunct exits the program, use an empty non-disjunctive \
-     state instead of top. Top made the next join forget what the other branches tracked (copies, \
-     shared pointer parameters), hiding their issues in functions that have a fatal branch."
+    "After a program point where every disjunct has stopped, let the next join keep what the other \
+     branches tracked instead of making the non-disjunctive state top, which hid their issues in \
+     functions that have a failing branch: copies after any stop, parameters only after exits. A \
+     point where every disjunct is a fatal program exit keeps its state either way."
 
 
 and pulse_model_abort_if_field_equals =

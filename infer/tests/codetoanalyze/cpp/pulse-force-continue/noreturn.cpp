@@ -121,3 +121,27 @@ void call_deref_null_if_then_deref_null_bad() {
   int* q = nullptr;
   *q = 42;
 }
+
+// The loop runs past the widening threshold, so no normal path gets out of it: the only spec is the
+// null dereference when [k == 0], and the procedure ends with only that stopped path, no exit, and
+// no dropped disjunct.
+void deref_null_if_zero_then_spin(int k) {
+  if (k == 0) {
+    int* p = nullptr;
+    *p = 1;
+  }
+  for (int i = 0; i < 1000; i++) {
+  }
+}
+
+// the callee's spec is not empty: its null dereference is reported when [k == 0] is known
+void call_latent_only_callee_with_zero_bad() { deref_null_if_zero_then_spin(0); }
+
+// the analysis of the callee is incomplete, so the call is treated as unknown and the caller goes on
+// (without force-continue nothing after the call is analysed: see
+// FN_deref_null_after_stopped_only_callee_bad in cpp/pulse)
+void call_latent_only_callee_then_deref_null_bad(int k) {
+  deref_null_if_zero_then_spin(k);
+  int* q = nullptr;
+  *q = 42;
+}
