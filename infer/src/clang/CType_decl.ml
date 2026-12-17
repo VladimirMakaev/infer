@@ -475,6 +475,25 @@ let rec get_mangled_method_name function_decl_info method_decl_info =
           assert false )
 
 
+let is_non_union_record (definition_decl : Clang_ast_t.decl) =
+  match definition_decl with
+  | RecordDecl (_, _, _, _, _, `TTK_Union, _)
+  | CXXRecordDecl (_, _, _, _, _, `TTK_Union, _, _)
+  | ClassTemplateSpecializationDecl (_, _, _, _, _, `TTK_Union, _, _, _, _, _) ->
+      false
+  | RecordDecl _ | CXXRecordDecl _ | ClassTemplateSpecializationDecl _ ->
+      true
+  | _ ->
+      false
+
+
+(* no base subobject and no vtable pointer before the record's own fields *)
+let has_no_base_and_no_virtual_method ?cxx_record_decl_info declarations =
+  Option.for_all cxx_record_decl_info ~f:(fun {Clang_ast_t.xrdi_bases; xrdi_vbases} ->
+      List.is_empty xrdi_bases && List.is_empty xrdi_vbases )
+  && not (List.exists declarations ~f:CMethodProperties.is_cpp_virtual)
+
+
 (* Do not desugar before checking attributes: an aligned typedef still becomes an ordinary
    scalar in SIL. Missing type/declaration information is not a layout proof. *)
 let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl_info
@@ -566,26 +585,30 @@ let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl
       | _ ->
           None )
   in
-  let not_union =
-    match definition_decl with
-    | RecordDecl (_, _, _, _, _, `TTK_Union, _)
-    | CXXRecordDecl (_, _, _, _, _, `TTK_Union, _, _)
-    | ClassTemplateSpecializationDecl (_, _, _, _, _, `TTK_Union, _, _, _, _, _) ->
-        false
-    | RecordDecl _ | CXXRecordDecl _ | ClassTemplateSpecializationDecl _ ->
-        true
-    | _ ->
-        false
-  in
-  not_union
+  is_non_union_record definition_decl
   && List.is_empty decl_info.di_attributes
-  && Option.for_all cxx_record_decl_info ~f:(fun info ->
-      List.is_empty info.xrdi_bases && List.is_empty info.xrdi_vbases )
-  && (not (List.exists declarations ~f:CMethodProperties.is_cpp_virtual))
+  && has_no_base_and_no_virtual_method ?cxx_record_decl_info declarations
   &&
   match field_types with
   | Some first :: rest ->
       List.for_all rest ~f:(Option.exists ~f:(Int.equal first))
+  | _ ->
+      false
+
+
+(* Whether the first field the tenv lists for a record starts at the record's first byte and spans
+   its whole type. The tenv cannot tell: it lists the fields of the bases first, drops unnamed
+   bit-fields and records a bit-field as a whole integer, and a vtable pointer is no field at all.
+   Unions are left out: all their members start at the first byte, but Pulse keeps them apart. *)
+let has_first_field_at_offset_zero ?cxx_record_decl_info definition_decl =
+  let open Clang_ast_t in
+  let declarations = get_struct_decls definition_decl in
+  is_non_union_record definition_decl
+  && has_no_base_and_no_virtual_method ?cxx_record_decl_info declarations
+  &&
+  match List.find declarations ~f:(function FieldDecl _ -> true | _ -> false) with
+  | Some (FieldDecl (_, {ni_qual_name= name :: _}, _, {fldi_bit_width_expr= None})) ->
+      not (String.is_empty name)
   | _ ->
       false
 
@@ -967,9 +990,12 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
+          @ ( if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
+                [Struct.dense_scalar_layout]
+              else [] )
           @
-          if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
-            [Struct.dense_scalar_layout]
+          if has_first_field_at_offset_zero ?cxx_record_decl_info definition_decl then
+            [Struct.first_field_at_offset_zero]
           else []
         in
         let class_info =

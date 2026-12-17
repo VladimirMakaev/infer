@@ -69,6 +69,13 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val first_field_at_offset_zero : Annot.t
+(** Clang capture proof that the first field of a record starts at its first byte and spans its
+    whole type: the record is not a union, has no base, declares no virtual method, and its first
+    member is a named field that is not a bit-field. *)
+
+val has_first_field_at_offset_zero : t -> bool
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method

@@ -1120,17 +1120,479 @@ include struct
     start_model @@ fun () -> check_valid stream @@> apply_unknown_effect (to_aval buf)
 
 
+  (** What the procedure under analysis does with the addresses of its variables and fields, read
+      off its SIL once: the type each identifier was loaded or returned with, and the variables and
+      fields it exposes -- whose address it stores, indexes or passes to a call other than the C
+      functions [memcpy] and [memmove] when their result is unused, or that it reads or writes with
+      another type than theirs -- and whether it takes the address of an array element or does
+      pointer arithmetic. Pulse keeps one cell per address whatever the type of the access, so the
+      cell of an exposed variable or field may hold bytes another view wrote: after
+      [*(unsigned char * )&x = 0] it holds 0, not the other bytes of [x]. The result of [memcpy] is
+      its destination, so a used result is such a view. *)
+  module CopyIndex = struct
+    type t =
+      { ident_types: Typ.t Ident.Map.t
+      ; var_types: Typ.t Pvar.Map.t
+      ; exposed_vars: Pvar.Set.t
+      ; exposed_fields: Fieldname.Set.t
+      ; interior_pointers: bool
+      ; pointer_roots: bool Typ.Name.Hash.t
+            (** whether a pointer to an object of a record may be a source, per record *) }
+
+    let field_type tenv field =
+      Tenv.lookup tenv (Fieldname.get_class_name field)
+      |> Option.bind ~f:(fun {Struct.fields} ->
+          List.find_map fields ~f:(fun {Struct.name; typ} ->
+              Option.some_if (Fieldname.equal name field) typ ) )
+
+
+    (** the calls the [memcpy] model below handles: the C functions, with their three arguments *)
+    let is_copy (callee : Exp.t) args =
+      match callee with
+      | Const (Cfun (Procname.C {c_name})) -> (
+          Int.equal (List.length args) 3
+          &&
+          match QualifiedCppName.to_qual_string c_name with
+          | "memcpy" | "memmove" ->
+              true
+          | _ ->
+              false )
+      | _ ->
+          false
+
+
+    let build proc_desc tenv =
+      (* the return variable too: nothing can point into it, and a store of the return type to it
+         exposes nothing *)
+      let var_types =
+        (Procdesc.get_ret_var proc_desc, Procdesc.get_ret_type proc_desc)
+        :: Procdesc.get_pvar_formals proc_desc
+        @ List.map (Procdesc.get_locals proc_desc) ~f:(fun (local : ProcAttributes.var_data) ->
+            (Pvar.mk local.name (Procdesc.get_proc_name proc_desc), local.typ) )
+        |> List.fold ~init:Pvar.Map.empty ~f:(fun types (var, typ) -> Pvar.Map.add var typ types)
+      in
+      (* the identifiers used anywhere: the result of a copy that is one gives a view of its
+         destination *)
+      let used_idents =
+        let used = ref Ident.Set.empty in
+        let rec idents (exp : Exp.t) =
+          match exp with
+          | Var id ->
+              used := Ident.Set.add id !used
+          | UnOp (_, exp, _) | Exn exp | Cast (_, exp) | Lfield ({exp}, _, _) ->
+              idents exp
+          | BinOp (_, exp1, exp2) | Lindex (exp1, exp2) ->
+              idents exp1 ;
+              idents exp2
+          | Closure {captured_vars} ->
+              List.iter captured_vars ~f:(fun (exp, _) -> idents exp)
+          | Sizeof {dynamic_length} ->
+              Option.iter dynamic_length ~f:idents
+          | Lvar _ | Const _ ->
+              ()
+        in
+        Procdesc.iter_instrs
+          (fun _ (instr : Sil.instr) ->
+            match instr with
+            | Load {e} ->
+                idents e
+            | Store {e1; e2} ->
+                idents e1 ;
+                idents e2
+            | Prune (exp, _, _, _) ->
+                idents exp
+            | Call (_, callee, args, _, _) ->
+                idents callee ;
+                List.iter args ~f:(fun (arg, _) -> idents arg)
+            | Metadata _ ->
+                () )
+          proc_desc ;
+        !used
+      in
+      let ident_types = ref Ident.Map.empty in
+      let exposed_vars = ref Pvar.Set.empty in
+      let exposed_fields = ref Fieldname.Set.empty in
+      let interior_pointers = ref false in
+      let expose_var var = exposed_vars := Pvar.Set.add var !exposed_vars in
+      let expose_field field = exposed_fields := Fieldname.Set.add field !exposed_fields in
+      (* [exp] is a value: the address of every variable or field in it is exposed *)
+      let rec value (exp : Exp.t) =
+        match exp with
+        | Lvar var ->
+            expose_var var
+        | Lfield ({exp}, field, _) ->
+            expose_field field ;
+            base exp
+        | Lindex (exp, index) ->
+            interior_pointers := true ;
+            storage exp ;
+            value index
+        | BinOp ((PlusPI | MinusPI), exp1, exp2) ->
+            interior_pointers := true ;
+            value exp1 ;
+            value exp2
+        | UnOp (_, exp, _) | Exn exp | Cast (_, exp) ->
+            value exp
+        | BinOp (_, exp1, exp2) ->
+            value exp1 ;
+            value exp2
+        | Closure {captured_vars} ->
+            List.iter captured_vars ~f:(fun (exp, _) -> value exp)
+        | Sizeof {dynamic_length} ->
+            Option.iter dynamic_length ~f:value
+        | Var _ | Const _ ->
+            ()
+      (* [exp] is the address of an object one of whose fields or elements is accessed *)
+      and base (exp : Exp.t) =
+        match exp with
+        | Lvar _ ->
+            ()
+        | Lfield ({exp}, _, _) ->
+            base exp
+        | Lindex (exp, index) ->
+            storage exp ;
+            value index
+        | _ ->
+            value exp
+      (* the elements of the array at [exp] are accessed: any of its bytes may be *)
+      and storage (exp : Exp.t) =
+        match exp with
+        | Lvar var ->
+            expose_var var
+        | Lfield ({exp}, field, _) ->
+            expose_field field ;
+            base exp
+        | _ ->
+            base exp
+      in
+      (* [exp] is the address of a load or a store of type [typ] *)
+      let access ~typ (exp : Exp.t) =
+        let declared = Option.exists ~f:(Typ.equal_ignore_quals typ) in
+        match exp with
+        | Lvar var ->
+            if not (declared (Pvar.Map.find_opt var var_types)) then expose_var var
+        | Lfield ({exp}, field, _) ->
+            if not (declared (field_type tenv field)) then expose_field field ;
+            base exp
+        | _ ->
+            base exp
+      in
+      let define id typ = ident_types := Ident.Map.add id typ !ident_types in
+      Procdesc.iter_instrs
+        (fun _ (instr : Sil.instr) ->
+          match instr with
+          | Load {id; e; typ} ->
+              define id typ ;
+              access ~typ e
+          | Store {e1; typ; e2} ->
+              access ~typ e1 ;
+              value e2
+          | Prune (exp, _, _, _) ->
+              value exp
+          | Call ((id, typ), callee, args, _, _) ->
+              define id typ ;
+              value callee ;
+              let copy = is_copy callee args && not (Ident.Set.mem id used_idents) in
+              List.iteri args ~f:(fun i ((arg : Exp.t), _) ->
+                  match arg with
+                  | Lvar _ when copy && i < 2 ->
+                      ()
+                  | Lfield ({exp}, _, _) when copy && i < 2 ->
+                      base exp
+                  | _ ->
+                      value arg )
+          | Metadata _ ->
+              () )
+        proc_desc ;
+      { ident_types= !ident_types
+      ; var_types
+      ; exposed_vars= !exposed_vars
+      ; exposed_fields= !exposed_fields
+      ; interior_pointers= !interior_pointers
+      ; pointer_roots= Typ.Name.Hash.create 4 }
+
+
+    let key = DLS.new_key (fun () -> None)
+
+    let () =
+      if Config.is_checker_enabled Pulse then
+        AnalysisGlobalState.register_dls_with_proc_desc_and_tenv key ~init:(fun proc_desc tenv ->
+            Some (lazy (build proc_desc tenv)) )
+
+
+    let get () = Option.map (DLS.get key) ~f:Lazy.force
+  end
+
+  (** the type [T] of the objects a copy of [size] bytes covers, when [size] says the count exactly:
+      a bare [sizeof(T)] or [1 * sizeof(T)] ([`Size_of T]), or the constant 1 ([`One_byte]). The
+      frontend drops a conversion to [_Bool] and keeps only the integer cast after it, so a cast
+      around [sizeof] may hide another count; no conversion changes the constant 1. *)
+  let exact_count (size : Exp.t) =
+    let is_one exp =
+      match Exp.ignore_cast exp with Const (Cint n) -> IntLit.isone n | _ -> false
+    in
+    match size with
+    | Sizeof {typ} ->
+        Some (`Size_of typ)
+    | BinOp (Mult _, n, Sizeof {typ}) when is_one n ->
+        Some (`Size_of typ)
+    | BinOp (Mult _, Sizeof {typ}, n) when is_one n ->
+        Some (`Size_of typ)
+    | _ when is_one size ->
+        Some `One_byte
+    | _ ->
+        None
+
+
+  let scalar_byte_width (typ : Typ.t) =
+    match typ.desc with
+    | Tint ikind ->
+        PulseContext.integer_widths ()
+        |> Option.map ~f:(fun widths -> IntegerWidths.width_of_ikind widths ikind / 8)
+    | Tfloat FFloat ->
+        Some 4
+    | Tfloat FDouble ->
+        Some 8
+    | _ ->
+        None
+
+
+  (** the fields from an object of type [src_typ] to the object of type [typ] that its first bytes
+      hold: none for the object itself, else its first field, recursively, when the capture proved
+      that this field starts at the first byte and spans its type *)
+  let rec leading_fields tenv ~src_typ typ =
+    if Typ.equal_ignore_quals src_typ typ then Some []
+    else
+      match src_typ.Typ.desc with
+      | Tstruct name -> (
+        match Tenv.lookup tenv name with
+        | Some ({Struct.fields= {Struct.name= field; typ= field_typ} :: _} as struct_)
+          when Struct.has_first_field_at_offset_zero struct_ ->
+            leading_fields tenv ~src_typ:field_typ typ
+            |> Option.map ~f:(fun fields -> field :: fields)
+        | _ ->
+            None )
+      | _ ->
+          None
+
+
+  (** whether the cell at the end of [fields] from [root] is the only view of its bytes in the heap:
+      no [*] or [[i]] cell at the root or at a record on the way, no field of another record at
+      their addresses, and nothing but the [*] cell at the end. A part of the path that is not in
+      the heap yet has no other view either. *)
+  let path_is_current root fields astate =
+    let other_views addr next_field =
+      let addr = (AbductiveDomain.CanonValue.canon' astate addr :> AbstractValue.t) in
+      AbductiveDomain.Memory.exists_edge addr astate ~f:(fun (access, _) ->
+          match ((access : Access.t), next_field) with
+          | Dereference, None ->
+              false
+          | FieldAccess other, Some field ->
+              not (Typ.Name.equal (Fieldname.get_class_name other) (Fieldname.get_class_name field))
+          | _ ->
+              true )
+    in
+    let rec walk addr fields =
+      match fields with
+      | [] ->
+          not (other_views addr None)
+      | field :: fields -> (
+          (not (other_views addr (Some field)))
+          &&
+          match AbductiveDomain.Memory.find_edge_opt addr (FieldAccess field) astate with
+          | None ->
+              true
+          | Some (next, _) ->
+              walk next fields )
+    in
+    walk root fields
+
+
+  (** whether storage of type [typ] may hold an object of the record [name]: that record, a record
+      or an array whose parts may hold it, byte storage or an array of scalars (storage reused
+      through a cast), or a type the tenv does not describe; a pointer or another scalar does not *)
+  let rec may_contain tenv ~visited (typ : Typ.t) name =
+    match typ.desc with
+    | Tptr _ | Tfun _ ->
+        false
+    | Tint (IChar | ISChar | IUChar) | Tvoid | TVar _ ->
+        true
+    | Tint _ | Tfloat _ ->
+        false
+    | Tarray {elt= {desc= Tint _ | Tfloat _ | Tvoid}} ->
+        true
+    | Tarray {elt} ->
+        may_contain tenv ~visited elt name
+    | Tstruct struct_name -> (
+        Typ.Name.equal struct_name name
+        || (not (List.mem visited struct_name ~equal:Typ.Name.equal))
+           &&
+           match Tenv.lookup tenv struct_name with
+           | Some {Struct.fields; dummy= false} ->
+               List.exists fields ~f:(fun ({typ= field_typ} : Struct.field) ->
+                   may_contain tenv ~visited:(struct_name :: visited) field_typ name )
+           | _ ->
+               true )
+
+
+  (** the type and the value of the scalar that a copy of [size] bytes from [src] to [dest] reads,
+      when it is exactly the copy of one whole scalar object to another:
+      - [dest] names a variable or a field of type [T], not a member of a union, that the procedure
+        does not expose, and [size] is exactly [sizeof(T)];
+      - [src] names a variable or a field of type [T], or an object that begins with a field of type
+        [T] whose first byte is the object's (see [leading_fields]), along a path that crosses no
+        union; through a pointer only such a field is read, as [p->f] reads it -- the cell of [*p]
+        holds the bytes at [p] whatever the type that wrote them, eg [*(unsigned char * )&word] --
+        and only when the pointer cannot point inside storage this procedure exposes: it takes no
+        element address, does no pointer arithmetic, and exposes nothing that may hold the record;
+      - no variable or field on the way is exposed, and no other view of the bytes is in the heap
+        (see [path_is_current]). *)
+  let read_whole_scalar ~dest_exp ~src ~src_exp size : (Typ.t * DSL.aval) option DSL.model_monad =
+    let count =
+      match exact_count size with
+      | Some (`Size_of typ) when Option.is_none (scalar_byte_width typ) ->
+          None
+      | count ->
+          count
+    in
+    (* the index is built only for a copy whose count may be a scalar transfer *)
+    let index = Option.bind count ~f:(fun _ -> CopyIndex.get ()) in
+    match (count, index) with
+    | None, _ | _, None ->
+        ret None
+    | Some count, Some index -> (
+        let* {analysis_data= {tenv}} = get_data in
+        let unexposed_var var = not (Pvar.Set.mem var index.exposed_vars) in
+        let unexposed_field field = not (Fieldname.Set.mem field index.exposed_fields) in
+        let in_union field = Typ.Name.is_union (Fieldname.get_class_name field) in
+        let var_type var = Pvar.Map.find_opt var index.var_types in
+        let pointer_root_ok record_name =
+          match Typ.Name.Hash.find_opt index.pointer_roots record_name with
+          | Some ok ->
+              ok
+          | None ->
+              let may_hold typ_opt =
+                Option.value_map typ_opt ~default:true ~f:(fun typ ->
+                    may_contain tenv ~visited:[] typ record_name )
+              in
+              let ok =
+                (not index.interior_pointers)
+                && Pvar.Set.for_all (fun var -> not (may_hold (var_type var))) index.exposed_vars
+                && Fieldname.Set.for_all
+                     (fun field -> not (may_hold (CopyIndex.field_type tenv field)))
+                     index.exposed_fields
+              in
+              Typ.Name.Hash.replace index.pointer_roots record_name ok ;
+              ok
+        in
+        let covers typ =
+          match count with
+          | `Size_of size_typ ->
+              Typ.equal_ignore_quals size_typ typ && Option.is_some (scalar_byte_width typ)
+          | `One_byte ->
+              Option.exists (scalar_byte_width typ) ~f:(Int.equal 1)
+        in
+        let dest_typ =
+          match (dest_exp : Exp.t) with
+          | Lvar var when unexposed_var var ->
+              var_type var
+          | Lfield (_, field, _) when unexposed_field field && not (in_union field) ->
+              CopyIndex.field_type tenv field
+          | _ ->
+              None
+        in
+        match Option.filter dest_typ ~f:covers with
+        | None ->
+            ret None
+        | Some typ -> (
+            let down obj_typ fields =
+              leading_fields tenv ~src_typ:obj_typ typ |> Option.map ~f:(fun more -> fields @ more)
+            in
+            let source : (DSL.aval DSL.model_monad * Fieldname.t list) option =
+              match (src_exp : Exp.t) with
+              | Lvar var when unexposed_var var ->
+                  Option.bind (var_type var) ~f:(fun var_typ -> down var_typ [])
+                  |> Option.map ~f:(fun fields -> (eval_var var, fields))
+              | Lfield _ -> (
+                  let rec chain (exp : Exp.t) fields =
+                    match exp with
+                    | Lfield ({exp}, field, _) ->
+                        chain exp (field :: fields)
+                    | Lvar var when unexposed_var var ->
+                        Some (`Declared (eval_var var), fields)
+                    | Var _ ->
+                        Some (`Pointer (read exp), fields)
+                    | _ ->
+                        None
+                  in
+                  match chain src_exp [] with
+                  | Some (root, (first :: _ as fields)) when not (List.exists fields ~f:in_union)
+                    -> (
+                      let path =
+                        Option.bind (List.last fields) ~f:(CopyIndex.field_type tenv)
+                        |> Option.bind ~f:(fun last_typ -> down last_typ fields)
+                      in
+                      match (root, path) with
+                      | `Declared root, Some path ->
+                          Some (root, path)
+                      | `Pointer root, Some path
+                        when pointer_root_ok (Fieldname.get_class_name first) ->
+                          Some (root, path)
+                      | _ ->
+                          None )
+                  | _ ->
+                      None )
+              | Var id -> (
+                match Ident.Map.find_opt id index.ident_types with
+                | Some {Typ.desc= Tptr (({Typ.desc= Tstruct record_name} as pointee), _)} -> (
+                  match leading_fields tenv ~src_typ:pointee typ with
+                  | Some (_ :: _ as fields) when pointer_root_ok record_name ->
+                      Some (ret (to_aval src), fields)
+                  | _ ->
+                      None )
+                | _ ->
+                    None )
+              | _ ->
+                  None
+            in
+            match source with
+            | Some (root, fields) when List.for_all fields ~f:unexposed_field ->
+                let* root = root in
+                let* current = exec_pure_operation (path_is_current (fst root) fields) in
+                if current then
+                  let* cell =
+                    list_fold fields ~init:root ~f:(fun addr field ->
+                        access NoAccess addr (FieldAccess field) )
+                  in
+                  let* value = access NoAccess cell Dereference in
+                  ret (Some (typ, value))
+                else ret None
+            | _ ->
+                ret None ) )
+
+
   (* The destination is written through a [void *]: it is storage, and an occupant destroyed in
      place leaves the storage behind, so overwriting it is what the destruction was for. The
      source stays an ordinary check: no idiom reads back the bytes of an object someone has just
-     destroyed, and that shape is worth keeping. *)
-  let memcpy dest src size : model =
+     destroyed, and that shape is worth keeping.
+
+     A copy of one whole scalar object to another reads the source as a load of it would (see
+     [read_whole_scalar]): the read goes into the pre, so repeated calls of a callee that tests the
+     copy agree with each other. Every other copy gives the destination unknown contents. *)
+  let memcpy {FuncArg.arg_payload= dest; exp= dest_exp} {FuncArg.arg_payload= src; exp= src_exp}
+      size : model =
     start_model
     @@ fun () ->
     check_valid ~must_be_valid_reason:CppStorageOnly dest
     @@> check_valid src
-    @@> overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest
-          (single_object_type size)
+    @@> (let* scalar_value = read_whole_scalar ~dest_exp ~src ~src_exp size in
+         match scalar_value with
+         | Some (typ, value) ->
+             overwrite_object ~must_be_valid_reason:CppStorageOnly ~total:true dest (Some typ)
+             @@> store ~must_be_valid_reason:CppStorageOnly ~ref:(to_aval dest) value
+         | None ->
+             overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest
+               (single_object_type size) )
     @@> data_dependency dest [src]
     @@> assign_ret (to_aval dest)
 
@@ -1851,9 +2313,9 @@ let matchers : matcher list =
   ; -"memchr" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> memchr
   ; -"memcmp" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg
     $--> compose2 valid_args2 (ignore_args2 non_det_ret)
-  ; -"memcpy" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memcpy
+  ; -"memcpy" <>$ capt_arg $+ capt_arg $+ capt_exp $--> memcpy
   ; -"memfd_create" <>$ any_arg $+ any_arg $--> open_
-  ; -"memmove" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memcpy
+  ; -"memmove" <>$ capt_arg $+ capt_arg $+ capt_exp $--> memcpy
   ; -"memrchr" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg $--> memchr
   ; -"memset" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memset
   ; -"mkostemp" <>$ any_arg $+ any_arg $--> open_

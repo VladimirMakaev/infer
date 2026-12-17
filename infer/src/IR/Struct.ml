@@ -64,6 +64,14 @@ let has_dense_scalar_layout (struct_ : t) =
   List.exists struct_.annots ~f:(Annot.equal dense_scalar_layout)
 
 
+let first_field_at_offset_zero =
+  {Annot.class_name= "__infer_first_field_at_offset_zero"; parameters= []}
+
+
+let has_first_field_at_offset_zero (struct_ : t) =
+  List.exists struct_.annots ~f:(Annot.equal first_field_at_offset_zero)
+
+
 let name_of_tenv_method m = m.name
 
 let mk_tenv_method ?llvm_offset name = {name; llvm_offset}
