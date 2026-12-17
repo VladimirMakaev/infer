@@ -54,5 +54,18 @@ val run_as_child : unit -> never_returns
 
 type ('a, 'b) doer = 'a -> 'b option
 
+val write_final_message : Out_channel.t -> slot:int -> 'final option -> unit
+(** what a worker sends its parent when it is done: the result of its epilogue *)
+
+val read_final_messages :
+  keep_going:bool -> In_channel.t list -> on_crash:(int -> 'final option) -> 'final option Array.t
+(** read the final message of each worker from its own channel; with [keep_going], a message that
+    cannot be read gives [None] and the channel is drained so that its worker can exit, and the
+    other channels are still read; without it, the analysis dies *)
+
+val read_update : Unix.file_descr -> buffer:Bytes.t -> 'message option
+(** one message from a worker's updates pipe, read into [buffer]; [None] if the pipe ends before a
+    whole message, in its header or in its body: its worker has exited *)
+
 val run_sequentially : finish:('b option -> 'a -> 'a option) -> f:('a, 'b) doer -> 'a list -> unit
 (** Run the tasks sequentially *)

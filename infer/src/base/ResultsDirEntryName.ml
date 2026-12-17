@@ -17,6 +17,7 @@ type id =
   | AnalysisDB
   | AnalysisDBShm
   | AnalysisDBWal
+  | AnalysisFailures
   | CallGraphCyclesDot
   | CaptureDB
   | CaptureDBShm
@@ -103,6 +104,10 @@ let of_id = function
       file "results.db-shm" ~keep_before_incremental_analysis:()
   | AnalysisDBWal ->
       file "results.db-wal" ~keep_before_incremental_analysis:()
+  | AnalysisFailures ->
+      (* kept for caching so that the analysis that just completed keeps its failures; any capture
+         deletes the file *)
+      file "analysis_failures.json" ~keep_before_caching_capture:()
   | CallGraphCyclesDot ->
       file "call_graph_cycles.dot" ~keep_before_caching_capture:()
   | CaptureDB ->

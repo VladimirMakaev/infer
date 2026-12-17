@@ -159,7 +159,9 @@ let analyze replay_call_graph source_files_to_analyze =
     ProcessPool.run_sequentially ~finish:fail_on_race ~f:analyze_target target_files ;
     ( [Stats.get ()]
     , [GCStats.get ~since:(PreviousStats pre_analysis_gc_stats)]
-    , [MissingDependencies.get ()] ) )
+    , [MissingDependencies.get ()]
+    , [AnalysisFailures.get ()]
+    , 0 ) )
   else if Config.multicore then (
     Attributes.set_lru_limit ~lru_limit:(Some Config.attributes_lru_max_size) ;
     BufferOverrunUtils.set_cache_lru_limit ~lru_limit:(Some Config.inferbo_lru_max_size) ;
@@ -167,6 +169,7 @@ let analyze replay_call_graph source_files_to_analyze =
     Exe_env.set_lru_limit ~lru_limit:(Some Config.tenvs_lru_max_size) ;
     RestartScheduler.setup () ;
     Stats.reset () ;
+    AnalysisFailures.reset () ;
     let gc_stats_pre_spawn = DLS.new_key (fun () -> None) in
     let gc_stats =
       DomainPool.create ~jobs:Config.jobs ~f:analyze_target
@@ -182,7 +185,12 @@ let analyze replay_call_graph source_files_to_analyze =
           tasks_generator_builder_for replay_call_graph (Lazy.force source_files_to_analyze) )
       |> DomainPool.run
     in
-    ([Stats.get ()], Array.to_list gc_stats |> List.filter_opt, [MissingDependencies.get ()]) )
+    (* the statistics of all the domains are shared, none can be missing *)
+    ( [Stats.get ()]
+    , Array.to_list gc_stats |> List.filter_opt
+    , [MissingDependencies.get ()]
+    , [AnalysisFailures.get ()]
+    , 0 ) )
   else (
     L.environment_info "Parallel jobs: %d@." Config.jobs ;
     let build_tasks_generator () =
@@ -200,6 +208,7 @@ let analyze replay_call_graph source_files_to_analyze =
       let process_times_counter = ref None in
       let child_prologue _ =
         Stats.reset () ;
+        AnalysisFailures.reset () ;
         gc_stats_pre_fork := Some (GCStats.get ~since:ProgramStart) ;
         process_times_counter := Some (ExecutionDuration.counter ()) ;
         if Config.memtrace_analysis then
@@ -228,25 +237,35 @@ let analyze replay_call_graph source_files_to_analyze =
                 "Child did not start the process times counter in its prologue, what happened?"
         in
         Stats.set_useful_times (DLS.get useful_time) ;
-        (Stats.get (), gc_stats_in_fork, MissingDependencies.get ())
+        (Stats.get (), gc_stats_in_fork, MissingDependencies.get (), AnalysisFailures.get ())
       in
       StatsLogging.log_count ~label:"num_analysis_workers" ~value:Config.jobs ;
       ProcessPool.create ~jobs:Config.jobs ~f:analyze_target ~child_prologue ~child_epilogue
         ~tasks:build_tasks_generator ()
     in
     let workers_stats = ProcessPool.run runner in
-    let collected_backend_stats, collected_gc_stats, collected_missing_deps =
-      Array.fold workers_stats ~init:([], [], [])
-        ~f:(fun ((backend_stats_list, gc_stats_list, missing_deps_list) as stats_list) stats_opt ->
+    let collected_backend_stats, collected_gc_stats, collected_missing_deps, collected_failures =
+      Array.fold workers_stats ~init:([], [], [], [])
+        ~f:(fun
+            ((backend_stats_list, gc_stats_list, missing_deps_list, failures_list) as stats_list)
+            stats_opt
+          ->
           match stats_opt with
           | None ->
               stats_list
-          | Some (backend_stats, gc_stats_opt, missing_deps) ->
+          | Some (backend_stats, gc_stats_opt, missing_deps, failures) ->
               ( backend_stats :: backend_stats_list
               , Option.fold ~init:gc_stats_list ~f:(fun l x -> x :: l) gc_stats_opt
-              , missing_deps :: missing_deps_list ) )
+              , missing_deps :: missing_deps_list
+              , failures :: failures_list ) )
     in
-    (collected_backend_stats, collected_gc_stats, collected_missing_deps) )
+    (* a worker whose epilogue failed, or whose results could not be read, sent no statistics *)
+    let workers_without_stats = Array.count workers_stats ~f:Option.is_none in
+    ( collected_backend_stats
+    , collected_gc_stats
+    , collected_missing_deps
+    , collected_failures
+    , workers_without_stats ) )
 
 
 let main ~changed_files =
@@ -276,7 +295,7 @@ let main ~changed_files =
   let initial_spec_count =
     if Config.incremental_analysis then Some (Summary.OnDisk.get_count ()) else None
   in
-  let backend_stats_list, gc_stats_list, missing_deps_list =
+  let backend_stats_list, gc_stats_list, missing_deps_list, failures_list, workers_without_stats =
     analyze replay_call_graph_opt source_files
   in
   MissingDependencies.save missing_deps_list ;
@@ -309,4 +328,5 @@ let main ~changed_files =
   ( try Unix.unlink (ResultsDir.get_path AnalysisDependencyGraph) with _ -> () ) ;
   if Config.is_originator && Config.store_analysis_schedule then
     AnalysisDependencyGraph.store_previous_schedule () ;
-  ()
+  AnalysisFailures.summarize ~ondemand_procs_failed:procs_failed ~workers_without_stats
+    failures_list
