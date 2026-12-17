@@ -262,19 +262,32 @@ module Make
         let new_, rest = List.split_n bindings1 Config.limit in
         (new_, Config.limit, rest)
     in
-    let new_, count_new, rest =
+    let new_, count_new, rest, map2_skipped =
       if count_new < Config.limit then
         (* still room: fill with [map2.new_] *)
-        concat_and_spill new_ count_new map2.new_
-      else (new_, count_new, rest)
+        let new_, count_new, rest = concat_and_spill new_ count_new map2.new_ in
+        if count_new < Config.limit then
+          (* still room: fill with [map2.old] *)
+          let new_, count_new, rest = concat_and_spill new_ count_new map2.old in
+          (new_, count_new, rest, false)
+        else (new_, count_new, rest, not (List.is_empty map2.old))
+      else (new_, count_new, rest, not (is_empty map2))
     in
-    let new_, count_new, rest =
-      if count_new < Config.limit then
-        (* still room: fill with [map2.old] *)
-        concat_and_spill new_ count_new map2.old
-      else (new_, count_new, rest)
+    (* When [new_] fills up before all of [map2] is considered, keep the remaining bindings of
+       [map2] in [old] while it has room, as [add] keeps up to [2*Config.limit] elements. Dropping
+       them loses every binding of [map2] that [map1] does not also have, e.g. in Pulse, a caller's
+       edges on an address to which a callee's summary adds [Config.limit] edges. *)
+    let old =
+      let room = Config.limit - List.length rest in
+      if (not map2_skipped) || room <= 0 then rest
+      else
+        let held key =
+          List.Assoc.mem ~equal:Key.equal new_ key || List.Assoc.mem ~equal:Key.equal rest key
+        in
+        rest
+        @ ( to_seq map2
+          |> Seq.filter (fun (key, _) -> not (held key))
+          |> Seq.take room |> Stdlib.List.of_seq )
     in
-    (* Note: we haven't bothered trying to fill [rest] as much as possible because the contract is
-       to keep between [Config.limit] and [2*Config.limit] elements so this is good enough. *)
-    {new_; count_new; old= rest}
+    {new_; count_new; old}
 end
