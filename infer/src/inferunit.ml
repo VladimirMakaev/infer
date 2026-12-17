@@ -47,6 +47,7 @@ let () =
         ; SchedulerTests.tests
         ; SeverityTests.tests
         ; TemplateNameTests.tests
+        ; UtilsTests.tests
         ; WeakTopologicalOrderTests.tests ]
       @ ClangTests.tests )
   in

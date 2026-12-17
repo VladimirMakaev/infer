@@ -114,7 +114,10 @@ val better_hash : 'a -> Stdlib.Digest.t
 (** Hashtbl.hash only hashes the first 10 meaningful values, [better_hash] uses everything. *)
 
 val unlink_file_on_exit : string -> unit
-(** delete [temporary] file on exit *)
+(** best-effort deletion of [temporary] file when the current process exits through the OCaml
+    runtime: [exit], returning from the main program, or an uncaught exception. Errors are ignored,
+    and a process killed by a signal it does not handle (e.g. the default [SIGTERM]) keeps the file.
+    Processes forked from the current one do not delete it. *)
 
 val strip_balanced_once : drop:(char -> bool) -> string -> string
 (** drop at most one layer of well-balanced first and last characters satisfying [drop] from the

@@ -433,8 +433,13 @@ let rmtree ?except name = rmtree_ ?except name |> ignore
 let better_hash x = Marshal.to_string x [Marshal.No_sharing] |> Stdlib.Digest.string
 
 let unlink_file_on_exit temp_file =
-  let description = "Cleaning temporary file " ^ temp_file in
-  Epilogues.register ~description ~f:(fun () -> try Unix.unlink temp_file with _ -> ())
+  (* Not an {!Epilogues} callback: those run only where Infer calls them, e.g. in the uncaught
+     exception handler that [L.exit] goes through, so exiting with [Stdlib.exit] (as [--version]
+     does) or returning from [main] kept the file. Forked children inherit [at_exit] functions, so
+     only the registering process deletes it. *)
+  let owner = IUnix.getpid () in
+  Stdlib.at_exit (fun () ->
+      if Pid.equal owner (IUnix.getpid ()) then try Unix.unlink temp_file with _ -> () )
 
 
 (** drop at most one layer of well-balanced first and last characters satisfying [drop] from the

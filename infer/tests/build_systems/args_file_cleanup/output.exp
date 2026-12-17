@@ -1,0 +1,6 @@
+# infer --version
+# infer --help-format plain --help
+# infer help --list-checkers
+# infer --version, failing to write the file
+# infer --debug --version
+args.tmp.XXXXXX

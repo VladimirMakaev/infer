@@ -31,9 +31,12 @@ let sanitize_infer_args infer_args =
   | [] ->
       ""
   | sanitized_args ->
-      let argfile = IFilename.temp_file "args" "" in
-      Out_channel.write_lines argfile sanitized_args ;
+      let argfile, oc = IFilename.open_temp_file "args" "" in
+      (* before writing or closing, which can fail *)
       Utils.unlink_file_on_exit argfile ;
+      Exception.try_finally
+        ~f:(fun () -> Out_channel.output_lines oc sanitized_args)
+        ~finally:(fun () -> Out_channel.close oc) ;
       "@" ^ argfile
 
 
