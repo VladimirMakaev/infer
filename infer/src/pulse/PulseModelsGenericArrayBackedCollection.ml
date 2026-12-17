@@ -339,14 +339,27 @@ module Iterator = struct
     (* We do not want to create internal array if iterator pointer has an invalid value. The
        position of [begin()] is also the address of the first element (see [point_into]), which an
        explicit destructor call ends the lifetime of without invalidating the iterator, as in
-       [for (auto it = v.begin(); it != v.end(); ++it) it->~T();]. *)
-    let destroyed_in_place =
-      AddressAttributes.find_opt `Post (fst index) astate
-      |> Option.bind ~f:Attributes.get_invalid
-      |> Option.exists ~f:(function Invalidation.CppDestructedInPlace, _ -> true | _ -> false)
+       [for (auto it = v.begin(); it != v.end(); ++it) it->~T();]. A position is an arithmetic
+       value, and [erase] invalidates the positions of its array from the erased one on: an
+       iterator into the array the vector has after the erase computes the same values, as in
+       [v.erase(v.begin() + 1); for (auto x : v) {}], and is not invalidated by it. *)
+    let* astate, still_valid =
+      match
+        AddressAttributes.find_opt `Post (fst index) astate |> Option.bind ~f:Attributes.get_invalid
+      with
+      | Some (CppDestructedInPlace, _) ->
+          Ok (astate, true)
+      | Some (StdVector Erase, _) ->
+          let+ astate, (array, _) = eval path Read location iterator astate in
+          ( astate
+          , AddressAttributes.find_opt `Post array astate
+            |> Option.bind ~f:Attributes.get_std_vector_erased
+            |> Option.is_none )
+      | _ ->
+          Ok (astate, false)
     in
     let* astate =
-      if destroyed_in_place then Ok astate
+      if still_valid then Ok astate
       else PulseOperations.check_addr_access path Read location index astate
     in
     let* astate, array = eval path Read location iterator astate in
@@ -555,7 +568,8 @@ module Iterator = struct
         propagate_taint ~src:first ~dst:ret astate
 
 
-  let compare_values comparison ~desc value_lhs value_rhs : model_no_non_disj =
+  (* [on_equal] adjusts the state of the branch on which the two values are equal *)
+  let compare_values_then ~on_equal comparison ~desc value_lhs value_rhs : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let event = Hist.call_event path location desc in
     let ret_val = AbstractValue.mk_fresh () in
@@ -571,7 +585,7 @@ module Iterator = struct
       PulseArithmetic.and_eq_int ret_val ret_val_equal astate
       >>== PulseArithmetic.prune_binop ~negated:false Eq (AbstractValueOperand value_lhs)
              (AbstractValueOperand value_rhs)
-      >>|| ExecutionDomain.continue
+      >>|| on_equal >>|| ExecutionDomain.continue
     in
     let astate_notequal =
       PulseArithmetic.and_eq_int ret_val ret_val_notequal astate
@@ -582,15 +596,73 @@ module Iterator = struct
     SatUnsat.to_list astate_equal @ SatUnsat.to_list astate_notequal
 
 
+  let compare_values comparison ~desc value_lhs value_rhs =
+    compare_values_then ~on_equal:Fn.id comparison ~desc value_lhs value_rhs
+
+
+  (* the internal array [iter] points into *)
+  let array_of iter astate =
+    let open IOption.Let_syntax in
+    let* address, _ = Memory.find_edge_opt (fst iter) access astate in
+    let+ array, _ = Memory.find_edge_opt address Dereference astate in
+    array
+
+
+  let is_invalid value astate =
+    AddressAttributes.find_opt `Post value astate
+    |> Option.exists ~f:(fun attrs -> Attributes.get_invalid attrs |> Option.is_some)
+
+
+  (* the logical indices of two valid tracked positions into the same live array *)
+  let comparable_indices astate (iter_lhs, position_lhs) (iter_rhs, position_rhs) =
+    let open IOption.Let_syntax in
+    let* logical_lhs, _ = vector_index position_lhs astate in
+    let* logical_rhs, _ = vector_index position_rhs astate in
+    let* array_lhs = array_of iter_lhs astate in
+    let* array_rhs = array_of iter_rhs astate in
+    Option.some_if
+      ( (not (is_invalid position_lhs astate))
+      && (not (is_invalid position_rhs astate))
+      && PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand array_lhs)
+           (AbstractValueOperand array_rhs) astate
+         |> SatUnsat.sat |> Option.is_none )
+      (logical_lhs, logical_rhs)
+
+
   let operator_compare comparison ~desc iter_lhs iter_rhs : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
-    let<*> astate, _, (index_lhs, _) =
+    let<*> astate, pointer_lhs, (index_lhs, _) =
       to_internal_pointer_deref path Read location iter_lhs astate
     in
-    let<*> astate, _, (index_rhs, _) =
+    let<*> astate, pointer_rhs, (index_rhs, _) =
       to_internal_pointer_deref path Read location iter_rhs astate
     in
-    compare_values comparison ~desc index_lhs index_rhs model_data astate
+    match comparable_indices astate (iter_lhs, index_lhs) (iter_rhs, index_rhs) with
+    | Some (logical_lhs, logical_rhs) ->
+        (* Compare the logical indices of two tracked positions, not the positions: their indices
+           hang off the positions as edges, which makes Pulse treat both positions as allocated
+           cells that can never be equal, so [it == v.end()] would never hold and a loop over the
+           vector would never exit. Equal indices reach the same element (see
+           [to_elem_pointed_by_iterator]), and when one of the two is [end()] the other iterator
+           becomes that [end()]. Not its position, which every iterator computed the same way
+           shares, e.g. a [v.begin() + 1] taken after the vector has grown. *)
+        let is_end pointer position astate =
+          AddressAttributes.is_end_of_collection (fst pointer) astate
+          || AddressAttributes.is_end_of_collection position astate
+        in
+        let become_end ~iter ~end_pointer astate =
+          Memory.add_edge path iter internal_pointer_access end_pointer location astate
+        in
+        let on_equal astate =
+          if is_end pointer_lhs index_lhs astate then
+            become_end ~iter:iter_rhs ~end_pointer:pointer_lhs astate
+          else if is_end pointer_rhs index_rhs astate then
+            become_end ~iter:iter_lhs ~end_pointer:pointer_rhs astate
+          else astate
+        in
+        compare_values_then ~on_equal comparison ~desc logical_lhs logical_rhs model_data astate
+    | None ->
+        compare_values comparison ~desc index_lhs index_rhs model_data astate
 
 
   let distance ~desc first last : model_no_non_disj =
