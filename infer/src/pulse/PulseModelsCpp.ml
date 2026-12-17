@@ -1920,10 +1920,69 @@ module Vector = struct
       trace astate
 
 
+  (* A reallocation moves the elements into the new buffer: C++ move-constructs them there before
+     it destroys the old ones. Give the new buffer a copy of each element's cell at the same index,
+     so that what an element owns stays reachable from the vector and [~vector] still destroys it,
+     while the old cells are invalidated: a reference into the old buffer stays invalid. Only the
+     elements are carried, not the iterator positions of the old buffer, and the cells are copied
+     without being accessed, so a reallocation reports nothing of its own.
+     Every growth leaves the invalidated old cells in the state for the rest of the procedure, and
+     each [push_back] that may grow reallocates: in a long run of insertions each one would leave
+     behind as many cells as the buffer holds, which the analysis walks again at every later step.
+     So only a short buffer is relocated; a longer one is replaced by an empty buffer, as before. *)
+  let max_relocated_elements = 8
+
+  let relocate_elements path location array hist astate =
+    let elements =
+      Memory.fold_edges (fst array) astate ~init:[] ~f:(fun elements (access, element) ->
+          match (access : Access.t) with
+          | ArrayAccess _ ->
+              (access, element) :: elements
+          | _ ->
+              elements )
+    in
+    if List.length elements > max_relocated_elements then None
+    else
+      let relocated = (AbstractValue.mk_fresh (), hist) in
+      let astate =
+        List.fold elements ~init:astate ~f:(fun astate (access, element) ->
+            let copy = (AbstractValue.mk_fresh (), snd element) in
+            let astate =
+              Option.value_map
+                (AbductiveDomain.find_post_cell_opt (fst element) astate)
+                ~default:astate
+                ~f:(fun cell -> AbductiveDomain.set_post_cell path copy cell location astate)
+              |> PulseArithmetic.copy_type_constraints (fst element) (fst copy)
+            in
+            Memory.add_edge path relocated access copy location astate )
+      in
+      Some (astate, relocated)
+
+
+  (* [clear()] and [assign()] destroy or replace the elements, and [erase()] and the insertions
+     shift them, so those keep a fresh buffer. *)
+  let relocates (vector_f : Invalidation.std_vector_function) =
+    match vector_f with
+    | PushBack | EmplaceBack | Reserve | Resize | ShrinkToFit ->
+        true
+    | Assign | Clear | Destructor | Emplace | Erase | Insert | PopBack ->
+        false
+
+
   let reallocate_internal_array path trace vector (vector_f : Invalidation.std_vector_function)
       location astate =
     let* astate, array_address =
       GenericArrayBackedCollection.eval path NoAccess location vector astate
+    in
+    let astate, relocated =
+      match
+        if relocates vector_f then relocate_elements path location array_address trace astate
+        else None
+      with
+      | Some (astate, relocated) ->
+          (astate, Some relocated)
+      | None ->
+          (astate, None)
     in
     let astate =
       match vector_f with
@@ -1949,8 +2008,13 @@ module Vector = struct
       astate
     >>| PulseOperations.invalidate_deref_access path location (StdVector vector_f) vector
           GenericArrayBackedCollection.access
-    >>= PulseOperations.havoc_deref_field path location vector GenericArrayBackedCollection.field
-          trace
+    >>= ( match relocated with
+      | Some relocated ->
+          PulseOperations.write_deref_field path location ~ref:vector
+            GenericArrayBackedCollection.field ~obj:relocated
+      | None ->
+          PulseOperations.havoc_deref_field path location vector GenericArrayBackedCollection.field
+            trace )
     >>= havoc_past_the_end path location vector trace
 
 
@@ -3337,8 +3401,9 @@ module Vector = struct
   (* The [n] copies of a scalar [value] go into the tracked slots when [n] is a small constant, so
      that removing or overwriting all of them leaves [value] without an owner, as for elements
      pushed one by one. Any other count ties one copy at an unknown position that is not negative:
-     [value] stays owned while a copy may remain, and a resize to nothing, a reallocation or the
-     destructor drop it. A class element is tied as for an insertion. *)
+     [value] stays owned while a copy may remain (a reallocation that relocates the elements moves
+     it too), and a resize to nothing or the destructor drop it. A class element is tied as for an
+     insertion. *)
   let fill_slots vector (count : _ FuncArg.t) value ~desc : model_no_non_disj =
    fun ({path; location; callee_procname} as model_data) astate ->
     let model = count_constructor vector count ~desc in
