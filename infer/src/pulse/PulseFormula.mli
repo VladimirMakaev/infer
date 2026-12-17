@@ -61,6 +61,10 @@ type t =
         (** collection of conditions that have been assumed (via [PRUNE] CFG nodes) along the path.
             Note that these conditions are *not* normalized w.r.t. [phi]: [phi] already contains
             them so normalization w.r.t. [phi] would make them trivially true most of the time. *)
+  ; derived_conditions: int Atom.Map.t
+        (** conditions [y = c] implied by a pruned equality that made [y] constant through a linear
+            equation. They make a path latent as [conditions] do but they are not tests of the
+            program, so they are ignored by [get_constant_condition_depth]. *)
   ; phi: Formula.t
         (** the arithmetic constraints of the current symbolic state; true in both the pre and post
             since abstract values [Var.t] have immutable semantics *) }
@@ -176,7 +180,7 @@ val is_known_non_pointer : t -> Var.t -> bool
 val get_constant_condition_depth : t -> Var.t -> int option
 (** the smallest call depth of the conditions of the form [a·v+b=c] (for constants [a], [b], and
     [c]) if any, i.e. of the conditions that make [v] equal to a constant on their own (see
-    [is_manifest]) *)
+    [is_manifest]); derived conditions are not counted *)
 
 val raise_depth_of_conditions_on : Var.t -> depth:int -> t -> t
 (** [raise_depth_of_conditions_on v ~depth phi] makes the conditions that mention [v] come from a

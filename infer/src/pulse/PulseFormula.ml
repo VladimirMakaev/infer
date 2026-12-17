@@ -45,6 +45,11 @@ type t =
             Each condition is associated with the *call depth* at which the condition was added: 0
             if the condition is from the current function, 1 if it's in a direct callee, N if the
             condition appears after a call chain of length N. *)
+  ; derived_conditions: int Atom.Map.t
+        (** conditions [y = c] implied by a pruned equality that made [y] constant through a linear
+            equation, with their call depths (see [add_conditions_on_linear_neighbours]). They make
+            a path latent as [conditions] do but they are not tests of the program, so they are
+            ignored by [get_constant_condition_depth]. *)
   ; phi: Formula.t
         (** the arithmetic constraints of the current symbolic state; true in both the pre and post
             since abstract values [Var.t] have immutable semantics *) }
@@ -69,7 +74,7 @@ let add_conditions (atoms, depth) conditions =
       add_condition (atom, depth) conditions )
 
 
-let ttrue = {conditions= Atom.Map.empty; phi= Formula.ttrue}
+let ttrue = {conditions= Atom.Map.empty; derived_conditions= Atom.Map.empty; phi= Formula.ttrue}
 
 (* added pulse-infinite *)
 let extract_path_cond (var : t) : int Atom.Map.t = var.conditions
@@ -78,13 +83,17 @@ let extract_term_cond (var : t) = Formula.get_terminal_conds var.phi
 
 let extract_term_cond2 (var : t) = Formula.get_terminal_terms var.phi
 
-let pp_with_pp_var pp_var fmt {conditions; phi} =
+let pp_with_pp_var pp_var fmt {conditions; derived_conditions; phi} =
   let pp_conditions fmt conditions =
     if Atom.Map.is_empty conditions then F.pp_print_string fmt "(empty)"
     else pp_conditions pp_var fmt conditions
   in
-  F.fprintf fmt "@[<hv>conditions: %a@;phi: %a@]" pp_conditions conditions
-    (Formula.pp_with_pp_var pp_var) phi
+  let pp_derived_conditions fmt derived_conditions =
+    if not (Atom.Map.is_empty derived_conditions) then
+      F.fprintf fmt "@;derived conditions: %a" pp_conditions derived_conditions
+  in
+  F.fprintf fmt "@[<hv>conditions: %a%a@;phi: %a@]" pp_conditions conditions pp_derived_conditions
+    derived_conditions (Formula.pp_with_pp_var pp_var) phi
 
 
 let pp = pp_with_pp_var Var.pp
@@ -324,7 +333,44 @@ let and_equal_string_concat v x y formula =
     formula ~add_term:false
 
 
-let prune_atom ~depth atom (formula, new_eqs) ~add_term =
+(** The equalities [atoms] were pruned in [phi_before], giving [phi_after]. A variable [y] whose
+    linear equation in [phi_before] mentions a variable of [atoms] and that is constant [c] in
+    [phi_after] but not in [phi_before] gets the derived condition [y = c]. For instance,
+    [x - 1 = 0] is pruned on a fresh [z] with [x = z + 1], and the condition [z = 0] is lost with
+    [z] when the summary is created, while [x = 1] says that the path depends on [x] as when [x = 1]
+    is pruned. [phi_after] already implies [y = c] so this changes only the conditions. *)
+let add_conditions_on_linear_neighbours ~depth ~phi_before ~phi_after atoms derived_conditions =
+  let as_constant phi v =
+    Var.Map.find_opt (Formula.get_repr phi v :> Var.t) phi.Formula.linear_eqs
+    |> Option.bind ~f:LinArith.get_as_const
+  in
+  let add_if_new_constant y derived_conditions =
+    match as_constant phi_after y with
+    | Some c when Option.is_none (as_constant phi_before y) ->
+        add_condition (Atom.equal (Term.Var y) (Term.of_q c), depth) derived_conditions
+    | _ ->
+        derived_conditions
+  in
+  let add_neighbours_of derived_conditions x =
+    Var.Map.find_opt
+      (Formula.get_repr phi_before x :> Var.t)
+      phi_before.Formula.linear_eqs_occurrences
+    |> Option.value_map ~default:derived_conditions ~f:(fun ys ->
+        Var.Set.fold add_if_new_constant ys derived_conditions )
+  in
+  (* no variable became constant if the linear equations did not change *)
+  if phys_equal phi_before.Formula.linear_eqs phi_after.Formula.linear_eqs then derived_conditions
+  else
+    List.fold atoms ~init:derived_conditions ~f:(fun derived_conditions (atom : Atom.t) ->
+        match atom with
+        | Equal _ ->
+            Atom.fold_variables atom ~init:derived_conditions ~f:add_neighbours_of
+        | LessEqual _ | LessThan _ | NotEqual _ ->
+            derived_conditions )
+
+
+(** [derived] says that [atom] is itself a derived condition (from a callee) *)
+let prune_atom ?(derived = false) ~depth atom (formula, new_eqs) ~add_term =
   (* Use [phi] to normalize [atom] here to take previous [prune]s into account. *)
   Debug.p "prune atom %a in %a@\n" (Atom.pp_with_pp_var Var.pp) atom pp formula ;
   let* normalized_atoms = Formula.Normalizer.normalize_atom formula.phi atom in
@@ -332,11 +378,16 @@ let prune_atom ~depth atom (formula, new_eqs) ~add_term =
     Formula.Normalizer.and_normalized_atoms (formula.phi, new_eqs) normalized_atoms ~orig_atom:atom
       ~add_term
   in
-  let conditions =
-    List.fold normalized_atoms ~init:formula.conditions ~f:(fun conditions atom ->
-        add_condition (atom, depth) conditions )
+  let conditions, derived_conditions =
+    if derived then
+      (formula.conditions, add_conditions (normalized_atoms, depth) formula.derived_conditions)
+    else (add_conditions (normalized_atoms, depth) formula.conditions, formula.derived_conditions)
   in
-  let+ formula = Intervals.incorporate_new_eqs new_eqs {phi; conditions} in
+  let derived_conditions =
+    add_conditions_on_linear_neighbours ~depth ~phi_before:formula.phi ~phi_after:phi
+      normalized_atoms derived_conditions
+  in
+  let+ formula = Intervals.incorporate_new_eqs new_eqs {phi; conditions; derived_conditions} in
   (formula, new_eqs)
 
 
@@ -445,7 +496,7 @@ type dynamic_type_data = InstanceOf.dynamic_type_data =
 
 let get_dynamic_type = DynamicTypes.get_dynamic_type
 
-let add_dynamic_type_unsafe v t ?source_file _location {conditions; phi} =
+let add_dynamic_type_unsafe v t ?source_file _location ({phi} as formula) =
   let v = (Formula.get_repr phi v :> Var.t) in
   let tenv = PulseContext.tenv_exn () in
   let t = Tenv.expand_hack_alias_in_typ tenv t in
@@ -460,11 +511,11 @@ let add_dynamic_type_unsafe v t ?source_file _location {conditions; phi} =
         (Typ.pp_full Pp.text) t Var.pp v
         (Pp.option InstanceOf.pp_instance_fact)
         prev_fact ) ;
-  {conditions; phi}
+  {formula with phi}
 
 
-let copy_type_constraints v_src v_target {conditions; phi} =
-  {conditions; phi= Formula.copy_type_constraints v_src v_target phi}
+let copy_type_constraints v_src v_target ({phi} as formula) =
+  {formula with phi= Formula.copy_type_constraints v_src v_target phi}
 
 
 let and_equal_instanceof v1 v2 t ~nullable formula =
@@ -606,17 +657,22 @@ let and_conditions_fold_subst_variables phi0 ~up_to_f:phi_foreign ~init ~f:f_var
   let sat_value_exn (norm : 'a SatUnsat.t) =
     match norm with Unsat unsat_info -> raise_notrace (Contradiction unsat_info) | Sat x -> x
   in
-  let add_conditions conditions_foreign init =
+  let add_conditions ~derived conditions_foreign init =
     IContainer.fold_of_pervasives_map_fold Atom.Map.fold conditions_foreign ~init
       ~f:(fun (acc_f, phi_new_eqs) (atom_foreign, depth) ->
         let acc_f, atom = Atom.fold_subst_variables atom_foreign ~init:acc_f ~f_subst in
         let phi_new_eqs =
-          prune_atom ~depth:(depth + 1) atom phi_new_eqs ~add_term:true |> sat_value_exn
+          (* a derived condition was not tested by the program: it is not a termination condition *)
+          prune_atom ~derived ~depth:(depth + 1) atom phi_new_eqs ~add_term:(not derived)
+          |> sat_value_exn
         in
         (acc_f, phi_new_eqs) )
   in
   try
-    let acc, (phi, new_eqs) = add_conditions phi_foreign.conditions (init, (phi0, RevList.empty)) in
+    let acc, (phi, new_eqs) =
+      add_conditions ~derived:false phi_foreign.conditions (init, (phi0, RevList.empty))
+      |> add_conditions ~derived:true phi_foreign.derived_conditions
+    in
     Debug.p "END and_conditions_fold_subst_variables" ;
     Sat (acc, phi, new_eqs)
   with Contradiction unsat_info -> Unsat unsat_info
@@ -732,6 +788,8 @@ end = struct
       Sat
         { conditions=
             subst_var_atoms_for_conditions ~precondition_vocabulary subst formula.conditions
+        ; derived_conditions=
+            subst_var_atoms_for_conditions ~precondition_vocabulary subst formula.derived_conditions
         ; phi= subst_var_phi subst formula.phi }
     with Contradiction unsat_info -> Unsat unsat_info
 end
@@ -944,16 +1002,18 @@ module DeadVariables = struct
         ~term_eqs_occurrences:Var.Map.empty ~atoms_occurrences:Var.Map.empty
     in
     let phi = simplify_phi formula.phi in
-    let conditions =
-      (* discard atoms that callers have no way of influencing, i.e. more or less those that do not
-         contain variables related to variables in the pre *)
-      let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
-      L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
+    (* discard atoms that callers have no way of influencing, i.e. more or less those that do not
+       contain variables related to variables in the pre *)
+    let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
+    L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
+    let filter_prunable conditions =
       Atom.Map.filter
         (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
-        formula.conditions
+        conditions
     in
-    Sat ({conditions; phi}, vars_to_keep)
+    let conditions = filter_prunable formula.conditions in
+    let derived_conditions = filter_prunable formula.derived_conditions in
+    Sat ({conditions; derived_conditions; phi}, vars_to_keep)
 end
 
 let simplify ~precondition_vocabulary ~keep formula =
@@ -1217,27 +1277,28 @@ include Implication
 let is_known_non_pointer formula v = Formula.is_non_pointer formula.phi v
 
 let is_manifest ~is_allocated formula =
-  Atom.Map.for_all
-    (fun atom depth ->
-      let is_ground = not @@ Term.has_var_notin Var.Set.empty @@ Atom.to_term atom in
-      is_ground
-      || ((not (Language.curr_language_is Erlang)) && Int.equal depth 0)
-      ||
-      match Atom.get_as_var_neq_zero atom with
-      | Some x ->
-          (* ignore [x≠0] when [x] is known to be allocated: pointers being allocated doesn't make
+  let is_manifest_condition atom depth =
+    let is_ground = not @@ Term.has_var_notin Var.Set.empty @@ Atom.to_term atom in
+    is_ground
+    || ((not (Language.curr_language_is Erlang)) && Int.equal depth 0)
+    ||
+    match Atom.get_as_var_neq_zero atom with
+    | Some x ->
+        (* ignore [x≠0] when [x] is known to be allocated: pointers being allocated doesn't make
              an issue latent and we still need to remember that [x≠0] was tested by the program
              explicitly *)
-          is_allocated x
-      | None -> (
-        match Atom.get_as_disequal_vars atom with
-        | Some (x, y) ->
-            (* ignore [x≠y] when [x] and [y] are both known to be allocated since it already
+        is_allocated x
+    | None -> (
+      match Atom.get_as_disequal_vars atom with
+      | Some (x, y) ->
+          (* ignore [x≠y] when [x] and [y] are both known to be allocated since it already
                implies they are different (the heap uses separation logic implicitly) *)
-            is_allocated x && is_allocated y
-        | None ->
-            false ) )
-    formula.conditions
+          is_allocated x && is_allocated y
+      | None ->
+          false )
+  in
+  Atom.Map.for_all is_manifest_condition formula.conditions
+  && Atom.Map.for_all is_manifest_condition formula.derived_conditions
 
 
 let get_var_repr formula v = (Formula.get_repr formula.phi v :> Var.t)
@@ -1275,16 +1336,20 @@ let get_constant_condition_depth formula v =
           Some (Option.value_map depth_opt ~default:depth ~f:(Int.min depth))
       | _ ->
           depth_opt )
+    (* only tests of the program: a derived condition is not evidence that [v] was tested *)
     formula.conditions None
 
 
 let raise_depth_of_conditions_on v ~depth formula =
   let mentions_v atom = Atom.fold_variables atom ~init:false ~f:(fun b v' -> b || Var.equal v v') in
+  let raise_depth conditions =
+    Atom.Map.mapi
+      (fun atom depth' -> if mentions_v atom then Int.max depth depth' else depth')
+      conditions
+  in
   { formula with
-    conditions=
-      Atom.Map.mapi
-        (fun atom depth' -> if mentions_v atom then Int.max depth depth' else depth')
-        formula.conditions }
+    conditions= raise_depth formula.conditions
+  ; derived_conditions= raise_depth formula.derived_conditions }
 
 
 (** for use in applying callee path conditions: we need to translate callee variables to make sense
@@ -1313,10 +1378,10 @@ let and_callee_formula ~default ~subst formula ~callee:formula_callee =
   (subst, formula, RevList.append new_eqs' new_eqs)
 
 
-let fold_variables {conditions; phi} ~init ~f =
+let fold_variables {conditions; derived_conditions; phi} ~init ~f =
   let init =
     let f atom _depth acc = Atom.fold_variables atom ~init:acc ~f in
-    Atom.Map.fold f conditions init
+    Atom.Map.fold f conditions init |> Atom.Map.fold f derived_conditions
   in
   Formula.fold_variables phi ~init ~f
 
@@ -1414,13 +1479,35 @@ let pp_conditions_explained pp_var fmt {conditions} =
     F.fprintf fmt "@;∧ %a" (pp_conditions pp_var) conditions
 
 
-let join_conditions conditions_lhs conditions_rhs =
-  let conditions_join =
+(** The conditions of both sides of a join, with the derived conditions [derived_lhs] and
+    [derived_rhs]: ordinary conditions present on both sides, then restrictions present on both
+    sides but derived on at least one of them, which stay derived, and finally the ordinary
+    conditions of each side that the other side does not have at all, which are killed. *)
+let join_conditions ~derived_lhs ~derived_rhs conditions_lhs conditions_rhs =
+  let inter conditions1 conditions2 =
     Atom.Map.merge
       (fun _atom depth1 depth2 ->
         (* keep only atoms present on both sides, with the min of their call depths *)
         Option.both depth1 depth2 |> Option.map ~f:(fun (depth1, depth2) -> Int.min depth1 depth2) )
-      conditions_lhs conditions_rhs
+      conditions1 conditions2
+  in
+  let union conditions1 conditions2 =
+    Atom.Map.merge
+      (fun _atom depth1 depth2 ->
+        match (depth1, depth2) with
+        | Some depth1, Some depth2 ->
+            Some (Int.min depth1 depth2)
+        | Some depth, None | None, Some depth ->
+            Some depth
+        | None, None ->
+            None )
+      conditions1 conditions2
+  in
+  let conditions_join = inter conditions_lhs conditions_rhs in
+  let all_lhs = union conditions_lhs derived_lhs in
+  let all_rhs = union conditions_rhs derived_rhs in
+  let derived_join =
+    inter all_lhs all_rhs |> Atom.Map.filter (fun atom _ -> not (Atom.Map.mem atom conditions_join))
   in
   let atoms_not_in ~not_in:atoms_not_in atoms =
     Atom.Map.merge
@@ -1433,9 +1520,9 @@ let join_conditions conditions_lhs conditions_rhs =
       atoms atoms_not_in
     |> Atom.Map.bindings |> List.map ~f:fst
   in
-  let kill_conditions_lhs = atoms_not_in ~not_in:conditions_join conditions_lhs in
-  let kill_conditions_rhs = atoms_not_in ~not_in:conditions_join conditions_rhs in
-  (conditions_join, kill_conditions_lhs, kill_conditions_rhs)
+  let kill_conditions_lhs = atoms_not_in ~not_in:all_rhs conditions_lhs in
+  let kill_conditions_rhs = atoms_not_in ~not_in:all_lhs conditions_rhs in
+  (conditions_join, derived_join, kill_conditions_lhs, kill_conditions_rhs)
 
 
 let forget_function_applications_equal_to v formula =
@@ -1468,14 +1555,27 @@ let forget_function_applications_equal_to v formula =
    their valuation doesn't matter for the formula where they don't belong. Instead, we rely on
    conditions to tell which variables need to be forgotten about but that is over-approximate (and
    fragile: it could be that some consequences are not completely cleaned up this way). *)
-let join {conditions= conditions_lhs; phi= phi_lhs} {conditions= conditions_rhs; phi= phi_rhs} =
-  let conditions_join, killed_conditions_lhs, killed_conditions_rhs =
-    join_conditions conditions_lhs conditions_rhs
+let join {conditions= conditions_lhs; derived_conditions= derived_lhs; phi= phi_lhs}
+    {conditions= conditions_rhs; derived_conditions= derived_rhs; phi= phi_rhs} =
+  let conditions_join, derived_join, killed_conditions_lhs, killed_conditions_rhs =
+    join_conditions ~derived_lhs ~derived_rhs conditions_lhs conditions_rhs
   in
   let phi_lhs = Formula.remove_conditions_for_join killed_conditions_lhs phi_lhs phi_rhs in
   let phi_rhs = Formula.remove_conditions_for_join killed_conditions_rhs phi_rhs phi_lhs in
   let phi_join = Formula.join phi_lhs phi_rhs in
-  {conditions= conditions_join; phi= phi_join}
+  (* derived conditions are facts of [phi]: keep only those that [phi_join] still implies, so that
+     replaying them in a caller cannot rule out a state that [phi_join] allows *)
+  let derived_conditions =
+    Atom.Map.filter
+      (fun atom _depth ->
+        match Formula.Normalizer.normalize_atom phi_join atom with
+        | Sat [] ->
+            true
+        | Sat (_ :: _) | Unsat _ ->
+            false )
+      derived_join
+  in
+  {conditions= conditions_join; derived_conditions; phi= phi_join}
 
 
 type path_stamp = {path_cond: int Atom.Map.t; atom_set: Atom.Set.t; term_set: Term.Set.t}

@@ -273,23 +273,45 @@ let test_implies_conditions phi1 phi2 =
 (** apply each of [callees] in turn to [caller] as at call sites where the callee's [y] and [w] are
     the caller's [x] and [z], then add [after]; each callee formula is first simplified like the
     summary of a function with parameters [y] and [w] *)
-let test_and_callees ?(caller = fun phi -> Sat phi) ?(after = fun phi -> Sat phi) callees =
+let and_callees ?(caller = fun phi -> Sat phi) ?(after = fun phi -> Sat phi) callees =
   AnalysisGlobalState.restore global_state ;
   let y_w = AbstractValue.Set.of_list [y_var; w_var] in
   let subst = Var.Map.add y_var (x_var, ()) @@ Var.Map.singleton w_var (z_var, ()) in
-  let phi =
-    SatUnsat.list_fold callees
-      ~init:(caller ttrue |> assert_sat)
-      ~f:(fun phi callee ->
-        let callee =
-          callee ttrue
-          >>= PulseFormula.simplify ~precondition_vocabulary:y_w ~keep:y_w
-          >>| fst3 |> assert_sat
-        in
-        and_callee_formula ~default:() ~subst phi ~callee >>| snd3 )
-    >>= after
+  SatUnsat.list_fold callees
+    ~init:(caller ttrue |> assert_sat)
+    ~f:(fun phi callee ->
+      let callee =
+        callee ttrue
+        >>= PulseFormula.simplify ~precondition_vocabulary:y_w ~keep:y_w
+        >>| fst3 |> assert_sat
+      in
+      and_callee_formula ~default:() ~subst phi ~callee >>| snd3 )
+  >>= after
+
+
+let test_and_callees ?caller ?after callees =
+  F.printf "@[%a@]" (SatUnsat.pp (pp_with_pp_var pp_var)) (and_callees ?caller ?after callees)
+
+
+(** like [test_and_callees] but print only the termination atoms of the result (recorded under
+    --pulse-experimental-infinite-loop-checker) *)
+let test_and_callees_termination_atoms ?caller ?after callees =
+  let pp_termination_atoms fmt phi =
+    let atoms = Formula.get_terminal_conds phi.phi in
+    if Atom.Set.is_empty atoms then F.pp_print_string fmt "(empty)"
+    else Atom.Set.pp_with_pp_var pp_var fmt atoms
   in
-  F.printf "@[%a@]" (SatUnsat.pp (pp_with_pp_var pp_var)) phi
+  F.printf "termination atoms: %a"
+    (SatUnsat.pp pp_termination_atoms)
+    (and_callees ?caller ?after callees)
+
+
+(** join [phi_lhs] and [phi_rhs], each built from [ttrue] *)
+let test_join phi_lhs phi_rhs =
+  AnalysisGlobalState.restore global_state ;
+  let phi_lhs = phi_lhs ttrue |> assert_sat in
+  let phi_rhs = phi_rhs ttrue |> assert_sat in
+  F.printf "@[%a@]" (pp_with_pp_var pp_var) (PulseFormula.join phi_lhs phi_rhs)
 
 
 (* These instanceof tests now normalize at construction time *)
@@ -621,7 +643,18 @@ let%test_module "inequalities" =
       [%expect
         {|
         conditions: {[a1+2] = 2}
+        derived conditions: {x = 2}
         phi: var_eqs: a1=v6 && linear_eqs: a1 = 0 ∧ x = 2 && term_eqs: 0=a1∧2=x && intervals: a1=0 ∧ x=2
+        |}]
+
+
+    let%expect_test "pruned equality conditions a linear neighbour that becomes constant" =
+      test (x = y + i 1 && y =. i 0) ;
+      [%expect
+        {|
+        conditions: {y = 0}
+        derived conditions: {x = 1}
+        phi: var_eqs: x=v6 && linear_eqs: x = 1 ∧ y = 0 && term_eqs: 0=y∧1=x && intervals: y=0
         |}]
 
 
@@ -710,6 +743,34 @@ let%test_module "callee formulas" =
     let%expect_test "negative interval on a restricted variable" =
       test_and_callees ~caller:(z < i (-2)) [y >= i 0; y <= i 1] ~after:(x < z) ;
       [%expect {| UNSAT: restricted a3 in ≤-4 |}]
+
+
+    let%expect_test "derived callee condition stays derived in the caller" =
+      test_and_callees ~caller:(x = z + i 1) [y = v + i 1 && v =. i 0] ;
+      [%expect
+        {|
+        conditions: (empty)
+        derived conditions: {x = 1}∧{[z+1] = 1}
+        phi: var_eqs: x=v6 && linear_eqs: x = 1 ∧ z = 0 && term_eqs: 0=z∧1=x && intervals: z=0
+        |}]
+
+
+    let%expect_test "derived callee condition adds no termination atom to the caller" =
+      test_and_callees_termination_atoms ~caller:(x = z + i 1) [y = v + i 1 && v =. i 0] ;
+      [%expect {| termination atoms: (empty) |}]
+  end )
+
+
+let%test_module "join" =
+  ( module struct
+    let%expect_test "restriction tested on one side and derived on the other stays derived" =
+      test_join (w =. i 5 && x =. i 1) (w =. i 5 && x = z + i 1 && z =. i 0) ;
+      [%expect
+        {|
+        conditions: {w = 5}
+        derived conditions: {x = 1}
+        phi: linear_eqs: x = 1 ∧ w = 5 && term_eqs: 1=x∧5=w && intervals: x=1 ∧ w=5
+        |}]
   end )
 
 
