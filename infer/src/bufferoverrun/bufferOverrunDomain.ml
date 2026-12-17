@@ -578,9 +578,10 @@ module Val = struct
       let arrayblk =
         let allocsite = Allocsite.make_symbol deref_path in
         let stride =
+          (* strides count bytes, like the ones casts set and byte sizes multiply by *)
           match elt with
           | Some {Typ.desc= Tint ikind} ->
-              Itv.of_int (IntegerWidths.width_of_ikind integer_type_widths ikind)
+              Itv.of_int (IntegerWidths.width_of_ikind integer_type_widths ikind / 8)
           | _ ->
               Itv.nat
         in
