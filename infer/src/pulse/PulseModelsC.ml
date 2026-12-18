@@ -211,10 +211,15 @@ let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_ty
           AbductiveDomain.add_need_dynamic_type_specialization (ValueOrigin.value function_ptr)
             astate
         in
-        apply_unknown_callee_effect_on_actuals ~desc hist
-          (List.map2_exn actuals (formal_types_of_function_ptr function_ptr_typ actuals)
-             ~f:(fun FuncArg.{arg_payload} typ -> (ValueOrigin.value arg_payload, typ) ) )
-          astate
+        let actuals =
+          List.map2_exn actuals (formal_types_of_function_ptr function_ptr_typ actuals)
+            ~f:(fun FuncArg.{arg_payload} typ -> (ValueOrigin.value arg_payload, typ) )
+        in
+        let forget_keys =
+          PulseCPythonInterpreterDict.forget_keys_after_call path location ~pre:astate
+            (List.filter_map actuals ~f:(fun (v, typ) -> Option.some_if (Typ.is_pointer typ) v))
+        in
+        apply_unknown_callee_effect_on_actuals ~desc hist actuals astate |> forget_keys
       in
       (res, non_disj)
 

@@ -365,6 +365,9 @@ module AddressAttributes : sig
 
   val get_config_usage : AbstractValue.t -> t -> Attribute.ConfigUsage.t option
 
+  val get_zero_implies_non_zero : AbstractValue.t -> t -> AbstractValue.t option
+  (** see [Attribute.ZeroImpliesNonZero] *)
+
   val get_valid_returned_from_unknown : AbstractValue.t -> t -> AbstractValue.t list option
 
   val get_written_to : AbstractValue.t -> t -> (Timestamp.t * Trace.t) option

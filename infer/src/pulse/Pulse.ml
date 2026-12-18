@@ -1739,8 +1739,18 @@ module PulseTransferFunctions = struct
       | NoModel ->
           PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse interproc call" ())) ;
           let r =
-            interprocedural_call disjunct_limit analysis_data path ret ~unresolved_reason
-              ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate non_disj
+            match
+              interprocedural_call disjunct_limit analysis_data path ret ~unresolved_reason
+                ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate non_disj
+            with
+            | results, non_disj, `UnknownCall ->
+                ( PulseCPythonInterpreterDict.refine_unknown_call path call_loc
+                    ~translation_unit:(Procdesc.get_attributes proc_desc).translation_unit
+                    ~pre:astate callee_pname func_args ret results
+                , non_disj
+                , `UnknownCall )
+            | r ->
+                r
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
           r
@@ -2180,6 +2190,25 @@ module PulseTransferFunctions = struct
             let* acc in
             PulseOperations.check_used_as_branch_cond addr_hist ~pname_using_config:pname
               ~branch_location:loc ~location:loc trace acc ) )
+
+
+  (** the [ZeroImpliesNonZero] facts of the values [condition] reads, taken before the test since
+      values found equal by the test share their attributes afterwards *)
+  let zero_implications condition astate =
+    Sequence.fold (Exp.free_vars condition) ~init:[] ~f:(fun implications id ->
+        match PulseOperations.read_id id astate with
+        | None ->
+            implications
+        | Some (v, _) ->
+            AddressAttributes.get_zero_implies_non_zero v astate
+            |> Option.value_map ~default:implications ~f:(fun w -> (v, w) :: implications) )
+
+
+  (** assume [w ≠ 0] for each [(v, w)] in [implications] whose [v] the test found to be zero *)
+  let assume_zero_implications implications astate =
+    PulseOperationResult.list_fold implications ~init:astate ~f:(fun astate (v, w) ->
+        if PulseArithmetic.is_known_zero astate v then PulseArithmetic.prune_ne_zero w astate
+        else Sat (Ok astate) )
 
 
   (** whether [condition] can hold in [astate]; the pruned states are thrown away, so this only
@@ -2773,9 +2802,18 @@ module PulseTransferFunctions = struct
       | Prune (condition, loc, _is_then_branch, _if_kind) ->
           let results =
             let<*> astate = check_config_usage analysis_data loc condition astate in
+            let implications =
+              (* only the CPython model makes these, so the scan is skipped elsewhere *)
+              if PulseCPythonInterpreterDict.has_ghost_state astate then
+                zero_implications condition astate
+              else []
+            in
             PulseOperations.prune proc_desc path loc ~condition astate
             |> List.concat_map ~f:(fun prune_result ->
-                let<++> astate, _ = prune_result in
+                let<++> astate =
+                  let** astate, _ = prune_result in
+                  assume_zero_implications implications astate
+                in
                 astate )
           in
           let astates = PulseReport.report_exec_results analysis_data path loc results in
@@ -3126,6 +3164,7 @@ let initial tenv proc_attrs specialization location =
     |> assume_this_differs_from_reference_params proc_attrs
     |> add_dynamic_type_on_params_with_final_type tenv proc_attrs
     |> tree_borrows_init_formals proc_attrs specialization
+    |> PulseCPythonInterpreterDict.initial path location proc_attrs
   in
   [(ContinueProgram initial_astate, path)]
 

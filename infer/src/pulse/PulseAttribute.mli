@@ -260,6 +260,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | ZeroImpliesNonZero of AbstractValue.t
+      (** [v -> ZeroImpliesNonZero w]: once a test of the program shows [v = 0], [w ≠ 0] is assumed
+          by that same test, so it becomes a condition of the path like the test itself. A model
+          uses it to relate the result of a call to some state without splitting at the call.
+          Post-only and not in summaries. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -381,6 +386,8 @@ module Attributes : sig
   val get_derived_from : t -> AbstractValue.t option
 
   val get_last_lookup : t -> AbstractValue.t option
+
+  val get_zero_implies_non_zero : t -> AbstractValue.t option
 
   val get_last_lookup_value : t -> (lookup_key * lookup_key option * bool) option
 

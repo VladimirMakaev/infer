@@ -354,6 +354,11 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | ZeroImpliesNonZero of AbstractValue.t
+      (* [v -> ZeroImpliesNonZero w]: once a test of the program shows [v = 0], [w ≠ 0] is
+         assumed by that same test, so it becomes a condition of the path like the test itself.
+         A model uses it to relate the result of a call to some state without splitting at the
+         call. Post-only and not in summaries; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -454,6 +459,8 @@ module Attribute = struct
 
   let written_to_rank = Variants.writtento.rank
 
+  let zero_implies_non_zero_rank = Variants.zeroimpliesnonzero.rank
+
   let pp f attribute =
     let pp_string_if_debug string fmt =
       if Config.debug_level_analysis >= 3 then F.pp_print_string fmt string
@@ -471,6 +478,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | ZeroImpliesNonZero v ->
+        F.fprintf f "ZeroImpliesNonZero(%a)" AbstractValue.pp v
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -611,6 +620,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ZeroImpliesNonZero _
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +682,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ZeroImpliesNonZero _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -715,7 +726,7 @@ module Attribute = struct
 
   let make_suitable_for_summary attr =
     match attr with
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | SourceOriginOfCopy _ | ZeroImpliesNonZero _ ->
         None
     | Tainted tainted ->
         let tainted' =
@@ -801,6 +812,8 @@ module Attribute = struct
         CopiedReturn {source= subst source; is_const_ref; from; copied_location}
     | DerivedFrom base ->
         DerivedFrom (subst base)
+    | ZeroImpliesNonZero v ->
+        ZeroImpliesNonZero (subst v)
     | DictReadConstKeys const_keys ->
         DictReadConstKeys
           (ConstKeys.map
@@ -976,7 +989,10 @@ module Attribute = struct
       else Some (Hashtbl.to_seq_keys to_keep |> Stdlib.List.of_seq)
     in
     match attr with
-    | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
+    | ConfigUsage (StringParam {v= source})
+    | CopiedReturn {source}
+    | DerivedFrom source
+    | ZeroImpliesNonZero source ->
         Option.some_if (f_keep source) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
@@ -1322,6 +1338,11 @@ module Attributes = struct
   let get_last_lookup =
     get_by_rank Attribute.last_lookup_rank ~dest:(function[@warning "-partial-match"]
         | LastLookup value -> value )
+
+
+  let get_zero_implies_non_zero =
+    get_by_rank Attribute.zero_implies_non_zero_rank ~dest:(function[@warning "-partial-match"]
+        | ZeroImpliesNonZero v -> v )
 
 
   let get_last_lookup_value =

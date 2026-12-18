@@ -91,6 +91,8 @@ module type S = sig
 
   val get_returned_from_unknown : key -> t -> AbstractValue.t list option
 
+  val get_zero_implies_non_zero : key -> t -> AbstractValue.t option
+
   val get_must_be_initialized : key -> t -> (Timestamp.t * Trace.t) option
 
   val add_dict_contain_const_keys : key -> t -> t

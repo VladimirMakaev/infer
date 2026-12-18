@@ -213,6 +213,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | AbsentFromContainer
   | AddressOfAllocatedBlock
   | CopiedSomewhereUnseen
+  (* only one side would assume something of a test of the value: forget it *)
+  | ZeroImpliesNonZero _
   | AlwaysReachable
   (* maybe we want to be more forgiving, at least we get a closure to call even if it comes from
      just one branch? *)
@@ -423,6 +425,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       (* arbitrary, doesn't matter much which side *) Some attr1
   | FailureOutcome origins1, FailureOutcome origins2 ->
       Some (FailureOutcome (Attribute.FailureOriginSet.union_capped origins1 origins2))
+  | ZeroImpliesNonZero v1, ZeroImpliesNonZero v2 ->
+      mk_from_joined_values v1 v2 ~f:(fun v -> ZeroImpliesNonZero v)
   | WrittenTo (ts1, _), WrittenTo (ts2, _) ->
       (* pick the most recent event *)
       if Timestamp.compare ts1 ts2 >= 0 then Some attr1 else Some attr2

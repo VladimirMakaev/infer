@@ -781,6 +781,10 @@ module Internal = struct
       BaseAddressAttributes.get_config_usage addr (astate.post :> base_domain).attrs
 
 
+    let get_zero_implies_non_zero addr astate =
+      BaseAddressAttributes.get_zero_implies_non_zero addr (astate.post :> base_domain).attrs
+
+
     let get_valid_returned_from_unknown addr astate =
       let open IOption.Let_syntax in
       let+ returned_from =
@@ -3635,6 +3639,10 @@ module AddressAttributes = struct
 
   let get_config_usage v astate =
     SafeAttributes.get_config_usage (CanonValue.canon' astate v) astate
+
+
+  let get_zero_implies_non_zero v astate =
+    SafeAttributes.get_zero_implies_non_zero (CanonValue.canon' astate v) astate
 
 
   let get_valid_returned_from_unknown v astate =
