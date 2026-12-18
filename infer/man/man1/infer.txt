@@ -2011,7 +2011,9 @@ OPTIONS
            See also infer-analyze(1).
 
        --pulse-unsafe-malloc
-           Activates: Assume that malloc(3) and non-throwing C++
+           Activates: Assume that malloc(3), calloc(3), realloc(3), the
+           allocators matched by --pulse-model-malloc-pattern and
+           --pulse-model-realloc-pattern, and non-throwing C++
            new-expressions such as new (std::nothrow) T never return null.
            (Conversely: --no-pulse-unsafe-malloc)
            See also infer-analyze(1).

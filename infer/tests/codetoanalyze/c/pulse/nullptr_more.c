@@ -66,6 +66,12 @@ void no_check_for_null_after_realloc_bad() {
   free(q);
 }
 
+void no_check_for_null_after_calloc_bad() {
+  int* p = (int*)calloc(5, sizeof(int));
+  p[3] = 42; // NULL dereference
+  free(p);
+}
+
 void assign(int* p, int n) { *p = n; }
 
 void potentially_null_pointer_passed_as_argument_bad() {

@@ -674,7 +674,9 @@ include struct
     start_model
     @@ fun () ->
     let total_size_exp = Exp.BinOp (Mult None, nmemb, size) in
-    alloc_common_dsl ~null_case:(not x) ~initialize:true CMalloc (Some total_size_exp)
+    alloc_common_dsl
+      ~null_case:((not x) && not Config.pulse_unsafe_malloc)
+      ~initialize:true CMalloc (Some total_size_exp)
 
 
   let close_fd fd =
@@ -1687,9 +1689,10 @@ let matchers : matcher list =
     <>$ capt_arg_payload $+ capt_arg_payload $--> va_copy
   ; +BuiltinDecl.(match_builtin __builtin_va_arg) <>$ capt_arg_payload $--> va_arg
   ; +match_regexp_opt Config.pulse_model_free_pattern &::.*++> free_from_list
-  ; -"realloc" <>$ capt_arg $+ capt_exp $--> realloc ~null_case:true
+  ; -"realloc" <>$ capt_arg $+ capt_exp $--> realloc ~null_case:(not Config.pulse_unsafe_malloc)
   ; +match_regexp_opt Config.pulse_model_realloc_pattern
-    <>$ capt_arg $+ capt_exp $+...$--> custom_realloc ~null_case:true
+    <>$ capt_arg $+ capt_exp
+    $+...$--> custom_realloc ~null_case:(not Config.pulse_unsafe_malloc)
   ; +BuiltinDecl.(match_builtin __call_c_function_ptr) $ capt_arg $++$--> call_c_function_ptr
   ; ( -"accept" <>$ capt_arg_of_prim_typ StdTyp.int $+ capt_arg $+ capt_arg
     $--> fun sockfd addr addrlen -> accept sockfd [addr; addrlen] )

@@ -3107,8 +3107,9 @@ and pulse_transitive_access_config =
 and pulse_unsafe_malloc =
   CLOpt.mk_bool ~long:"pulse-unsafe-malloc"
     ~in_help:InferCommand.[(Analyze, manual_clang)]
-    "Assume that malloc(3) and non-throwing C++ new-expressions such as new (std::nothrow) T never \
-     return null."
+    "Assume that malloc(3), calloc(3), realloc(3), the allocators matched by \
+     $(b,--pulse-model-malloc-pattern) and $(b,--pulse-model-realloc-pattern), and non-throwing \
+     C++ new-expressions such as new (std::nothrow) T never return null."
 
 
 and pulse_widen_threshold =
