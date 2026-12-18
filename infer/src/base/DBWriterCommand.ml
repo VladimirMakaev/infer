@@ -13,36 +13,47 @@ let store_sql_time = ref ExecutionDuration.zero
 
 module Implementation : DBWriterS.S = struct
   let add_source_file =
+    (* One statement, so that procedure names kept ([KeepStored]) are the ones the row has when it
+       is written, not when the capture read it: another capture of the same file may have merged
+       its own into them meanwhile. *)
     let source_file_store_statement =
       Database.register_statement CaptureDatabase
         {|
-          INSERT OR REPLACE INTO source_files
-          VALUES (:source, :tenv, :integer_type_widths, :proc_names, :freshly_captured, :textual, :target)
+          INSERT INTO source_files
+          VALUES (:source, :tenv, :integer_type_widths, coalesce(:proc_names, :empty_proc_names),
+                  :freshly_captured, :textual, :target)
+          ON CONFLICT (source_file) DO UPDATE SET
+            type_environment = excluded.type_environment,
+            integer_type_widths = excluded.integer_type_widths,
+            procedure_names =
+              CASE WHEN :proc_names IS NULL AND freshly_captured = 1 THEN procedure_names
+                   ELSE excluded.procedure_names END,
+            freshly_captured = excluded.freshly_captured,
+            textual = excluded.textual,
+            target_v2 = excluded.target_v2
         |}
     in
     fun ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target ->
+      let proc_names, empty_proc_names =
+        match (proc_names : DBWriterS.proc_names) with
+        | Merged proc_names ->
+            (proc_names, Sqlite3.Data.NULL)
+        | KeepStored {empty} ->
+            (Sqlite3.Data.NULL, empty)
+      in
       Database.with_registered_statement source_file_store_statement ~f:(fun db store_stmt ->
-          Sqlite3.bind store_stmt 1 source_file
-          (* :source *)
-          |> SqliteUtils.check_result_code db ~log:"store bind source file" ;
-          Sqlite3.bind store_stmt 2 tenv
-          (* :tenv *)
-          |> SqliteUtils.check_result_code db ~log:"store bind type environment" ;
-          Sqlite3.bind store_stmt 3 integer_type_widths
-          (* :integer_type_widths *)
-          |> SqliteUtils.check_result_code db ~log:"store bind integer type widths" ;
-          Sqlite3.bind store_stmt 4 proc_names
-          (* :proc_names *)
-          |> SqliteUtils.check_result_code db ~log:"store bind proc names" ;
-          Sqlite3.bind store_stmt 5 (Sqlite3.Data.INT Int64.one)
-          (* :freshly_captured *)
-          |> SqliteUtils.check_result_code db ~log:"store freshness" ;
-          Sqlite3.bind store_stmt 6 textual
-          (* :textual *)
-          |> SqliteUtils.check_result_code db ~log:"store bind textual" ;
-          Sqlite3.bind store_stmt 7 target
-          (* :target *)
-          |> SqliteUtils.check_result_code db ~log:"store bind target" ;
+          let bind name value =
+            Sqlite3.bind_name store_stmt name value
+            |> SqliteUtils.check_result_code db ~log:("store bind " ^ name)
+          in
+          bind ":source" source_file ;
+          bind ":tenv" tenv ;
+          bind ":integer_type_widths" integer_type_widths ;
+          bind ":proc_names" proc_names ;
+          bind ":empty_proc_names" empty_proc_names ;
+          bind ":freshly_captured" (Sqlite3.Data.INT Int64.one) ;
+          bind ":textual" textual ;
+          bind ":target" target ;
           SqliteUtils.result_unit ~finalize:false ~log:"Cfg.store" db store_stmt )
 
 
@@ -496,7 +507,7 @@ type t =
       { source_file: Sqlite3.Data.t
       ; tenv: Sqlite3.Data.t
       ; integer_type_widths: Sqlite3.Data.t
-      ; proc_names: Sqlite3.Data.t
+      ; proc_names: DBWriterS.proc_names
       ; textual: Sqlite3.Data.t
       ; target: Sqlite3.Data.t }
   | Checkpoint

@@ -15,7 +15,7 @@ type t =
       { source_file: Sqlite3.Data.t
       ; tenv: Sqlite3.Data.t
       ; integer_type_widths: Sqlite3.Data.t
-      ; proc_names: Sqlite3.Data.t
+      ; proc_names: DBWriterS.proc_names
       ; textual: Sqlite3.Data.t
       ; target: Sqlite3.Data.t }
   | Checkpoint

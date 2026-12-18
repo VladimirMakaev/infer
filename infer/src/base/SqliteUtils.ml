@@ -10,7 +10,24 @@ module L = Logging
 
 exception Error of string
 
-exception DataTooBig of int
+let max_blob_size = ref Config.sqlite_max_blob_size
+
+let with_max_blob_size size ~f =
+  let saved = !max_blob_size in
+  max_blob_size := size ;
+  Exn.protect ~f ~finally:(fun () -> max_blob_size := saved)
+
+
+type too_big = Size of int | MarshallingFailed of exn
+
+let pp_too_big fmt = function
+  | Size size ->
+      F.fprintf fmt "needs %d bytes, over the %d byte limit" size !max_blob_size
+  | MarshallingFailed exn ->
+      F.fprintf fmt "failed: %s" (Exn.to_string exn)
+
+
+exception DataTooBig of too_big
 
 let error fmt = Format.kasprintf (fun err -> raise (Error err)) fmt
 
@@ -127,10 +144,36 @@ let with_attached_db ~db_file ~db_name ?(immutable = false) ~f db =
   result
 
 
+let roll_back db =
+  (* Left open, the transaction would make the next one on this connection fail to begin, and
+     whatever the caller does instead would fail with it. Nothing in here may raise, or it would
+     replace the exception the caller has to see: so not [exec], whose trace events write to a file
+     and can fail on a full disk, and the report of a failed rollback is guarded too. *)
+  let failed what =
+    try L.internal_error "Rolling back a transaction failed: %s@\n" what with _ -> ()
+  in
+  match Sqlite3.exec db "ROLLBACK" with
+  | OK ->
+      ()
+  | rc ->
+      let message = Sqlite3.errmsg db in
+      (* after some errors SQLite has rolled the transaction back already *)
+      if not (String.is_substring message ~substring:"no transaction is active") then
+        failed (Printf.sprintf "%s (%s)" (Sqlite3.Rc.to_string rc) message)
+  | exception exn ->
+      failed (Exn.to_string exn)
+
+
 let transaction ?(immediate = false) db ~f =
   exec db ~log:"begin transaction"
     ~stmt:(Printf.sprintf "BEGIN%s TRANSACTION" (if immediate then " IMMEDIATE" else "")) ;
-  let result = f () in
+  let result =
+    try f ()
+    with exn ->
+      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+      roll_back db ;
+      Stdlib.Printexc.raise_with_backtrace exn backtrace
+  in
   exec db ~log:"commit transaction" ~stmt:"COMMIT" ;
   result
 
@@ -147,6 +190,19 @@ module type T = sig
   type t
 end
 
+let blob_of_marshalled marshal =
+  (* [Marshal] raises [Out_of_memory] when it cannot allocate its output, or when the value is
+     nested too deeply for its traversal stack, and [Failure] when the value, or a custom block in
+     it, is too large for its format. The value is then too big to store as surely as one whose
+     marshalled size is over the limit, only found out before that size is known. *)
+  match marshal () with
+  | blob ->
+      let size = String.length blob in
+      if size < !max_blob_size then Sqlite3.Data.BLOB blob else raise (DataTooBig (Size size))
+  | exception ((Out_of_memory | Failure _) as exn) ->
+      raise (DataTooBig (MarshallingFailed exn))
+
+
 module MarshalledDataNOTForComparison (D : T) = struct
   type t = D.t
 
@@ -155,10 +211,7 @@ module MarshalledDataNOTForComparison (D : T) = struct
         Marshal.from_string b 0
 
 
-  let serialize x =
-    let s = Marshal.to_string x [] in
-    if String.length s < Config.sqlite_max_blob_size then Sqlite3.Data.BLOB s
-    else raise (DataTooBig (String.length s))
+  let serialize x = blob_of_marshalled (fun () -> Marshal.to_string x [])
 end
 
 module MarshalledNullableDataNOTForComparison (D : T) = struct
@@ -175,7 +228,5 @@ module MarshalledNullableDataNOTForComparison (D : T) = struct
     | None ->
         Sqlite3.Data.NULL
     | Some x ->
-        let s = Marshal.to_string x [] in
-        if String.length s < Config.sqlite_max_blob_size then Sqlite3.Data.BLOB s
-        else raise (DataTooBig (String.length s))
+        blob_of_marshalled (fun () -> Marshal.to_string x [])
 end

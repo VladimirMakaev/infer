@@ -11,9 +11,29 @@ open! IStd
     particular, they may raise if the [Sqlite3.Rc.t] result of certain operations is unexpected. *)
 exception Error of string
 
-(** Raised from serializers when the final size exceeds [Config.sqlite_max_blob_size]. Carries that
-    size in bytes, so that whoever handles it can report what did not fit. *)
-exception DataTooBig of int
+(** Why a value cannot be stored as a blob *)
+type too_big =
+  | Size of int
+      (** its serialization takes that many bytes, [Config.sqlite_max_blob_size] or more *)
+  | MarshallingFailed of exn  (** serializing it failed first, see {!blob_of_marshalled} *)
+
+val pp_too_big : Format.formatter -> too_big -> unit
+
+(** Raised from serializers when a value cannot be stored as a blob. Carries why, so that whoever
+    handles it can report what did not fit. *)
+exception DataTooBig of too_big
+
+val with_max_blob_size : int -> f:(unit -> 'a) -> 'a
+(** Run [f] with this limit on the size of a blob instead of [Config.sqlite_max_blob_size], which
+    unit tests cannot set. *)
+
+val blob_of_marshalled : (unit -> string) -> Sqlite3.Data.t
+(** [blob_of_marshalled marshal] is the string [marshal ()], a [Marshal.to_string] of the value to
+    store, as a blob. Raises {!DataTooBig} when that string is [Config.sqlite_max_blob_size] bytes
+    or more, and also when [marshal] raises [Out_of_memory] or [Failure], which is how [Marshal]
+    fails on a value too large for it, so that every caller that stores less in place of a value too
+    big to store does so for these values too. Any other exception propagates, among them the
+    [Invalid_argument] that [Marshal] raises on a closure. *)
 
 val check_result_code : Sqlite3.db -> log:string -> Sqlite3.Rc.t -> unit
 (** Assert that the result is either [Sqlite3.Rc.OK] or [Sqlite3.Rc.ROW]. If the result is not
@@ -71,7 +91,9 @@ val with_attached_db :
     info. *)
 
 val transaction : ?immediate:bool -> Sqlite3.db -> f:(unit -> 'a) -> 'a
-(** Run [f] as a transaction. *)
+(** Run [f] as a transaction. If [f] raises, the transaction is rolled back, then the exception
+    propagates with its backtrace, whatever happens to the rollback; a rollback that fails is logged
+    as an internal error. *)
 
 (** An API commonly needed to store and retrieve objects from the database *)
 module type Data = sig

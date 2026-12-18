@@ -8,12 +8,21 @@
 
 open! IStd
 
+(** The procedure names of a source file's row: those of all the captures of the file in the current
+    capture event *)
+type proc_names =
+  | Merged of Sqlite3.Data.t  (** all of them *)
+  | KeepStored of {empty: Sqlite3.Data.t}
+      (** They did not fit. Keep the names the row has when it is written, if a capture of the
+          current event wrote them, and [empty] otherwise: what another capture recorded since this
+          one read the row stays. *)
+
 module type S = sig
   val add_source_file :
        source_file:Sqlite3.Data.t
     -> tenv:Sqlite3.Data.t
     -> integer_type_widths:Sqlite3.Data.t
-    -> proc_names:Sqlite3.Data.t
+    -> proc_names:proc_names
     -> textual:Sqlite3.Data.t
     -> target:Sqlite3.Data.t
     -> unit

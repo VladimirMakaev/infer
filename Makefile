@@ -72,6 +72,7 @@ DIRECT_TESTS += \
   c_annotreach \
   c_bufferoverrun \
   c_capture-max-blob-size \
+  c_capture-max-blob-size-merge \
   c_capture-max-blob-size-recapture \
   c_performance \
   c_pulse \
@@ -114,6 +115,7 @@ DIRECT_TESTS += \
   cpp_pulse-unsafe-malloc \
   cpp_racerd \
   cpp_racerd-dedup \
+  cpp_racerd-max-blob-size \
   cpp_report-block-list \
   cpp_report-block-list-none \
   cpp_sil \

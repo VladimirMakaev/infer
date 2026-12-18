@@ -235,7 +235,7 @@ module OnDisk = struct
 
 
   (** Save summary for the procedure into the spec database *)
-  let rec store (analysis_req : AnalysisRequest.t)
+  let rec store_or_empty ~is_empty_fallback (analysis_req : AnalysisRequest.t)
       ({proc_name; dependencies; payloads} as summary : t) =
     summary.dependencies <- Dependencies.(Complete (freeze proc_name dependencies)) ;
     let report_summary = ReportSummary.of_full_summary summary in
@@ -259,17 +259,27 @@ module OnDisk = struct
       (* Make sure the summary in memory is identical to the saved one *)
       add_to_cache proc_name analysis_req summary ;
       summary
-    with SqliteUtils.DataTooBig _ ->
-      (* Serialization exceeded size limits, write and return an empty summary  *)
-      L.internal_error
-        "Summary for %a caused exceeds blob size limit, writing empty summary instead.@\n"
-        Procname.pp proc_name ;
-      let payloads = Payloads.empty in
-      let report_summary = ReportSummary.empty () in
-      let summary_metadata = SummaryMetadata.empty proc_name in
-      let new_summary = mk_full_summary payloads report_summary summary_metadata in
-      store analysis_req new_summary
+    with
+    | SqliteUtils.DataTooBig why when is_empty_fallback ->
+        (* the empty summary is merged with the stored one, and that is too big too: write nothing,
+           so that the stored summary and the one in memory stay as they were *)
+        L.internal_error
+          "Serialising the empty summary of %a merged with the stored one %a; keeping the stored \
+           one@\n"
+          Procname.pp proc_name SqliteUtils.pp_too_big why ;
+        summary
+    | SqliteUtils.DataTooBig why ->
+        (* the summary is too big to store, write and return an empty summary *)
+        L.internal_error "Serialising the summary of %a %a; writing an empty summary instead@\n"
+          Procname.pp proc_name SqliteUtils.pp_too_big why ;
+        let payloads = Payloads.empty in
+        let report_summary = ReportSummary.empty () in
+        let summary_metadata = SummaryMetadata.empty proc_name in
+        let new_summary = mk_full_summary payloads report_summary summary_metadata in
+        store_or_empty ~is_empty_fallback:true analysis_req new_summary
 
+
+  let store analysis_req summary = store_or_empty ~is_empty_fallback:false analysis_req summary
 
   let empty proc_name =
     { sessions= 0
@@ -370,14 +380,27 @@ module OnDisk = struct
 
 
   let add_errlog proc_name err_log =
-    (* Make sure the summary in memory gets the updated err_log *)
-    find_in_cache (proc_name, AnalysisRequest.all)
-    |> Option.iter ~f:(fun summary ->
-        (* side-effects galore! no need to do anything except run [Errlog.merge] to update all
+    let report_summary =
+      (* the stored report is merged into this one, which must leave [err_log] as it is *)
+      let new_err_log = Errlog.empty () in
+      Errlog.merge ~into:new_err_log err_log |> ignore ;
+      ReportSummary.of_err_log proc_name new_err_log
+    in
+    match
+      DBWriter.update_report_summary ~proc_uid:(Procname.to_unique_id proc_name)
+        ~merge_report_summary:(ReportSummary.SQLite.serialize report_summary)
+        ()
+    with
+    | () ->
+        (* Make sure the summary in memory gets the updated err_log, now that the stored one has it *)
+        find_in_cache (proc_name, AnalysisRequest.all)
+        |> Option.iter ~f:(fun summary ->
+            (* side-effects galore! no need to do anything except run [Errlog.merge] to update all
               existing copies of this summary's error log *)
-        Errlog.merge ~into:summary.err_log err_log |> ignore ) ;
-    let report_summary = ReportSummary.of_err_log proc_name err_log in
-    DBWriter.update_report_summary ~proc_uid:(Procname.to_unique_id proc_name)
-      ~merge_report_summary:(ReportSummary.SQLite.serialize report_summary)
-      ()
+            Errlog.merge ~into:summary.err_log err_log |> ignore )
+    | exception SqliteUtils.DataTooBig why ->
+        (* nothing was written: the stored report and the summary in memory stay as they were *)
+        L.internal_error
+          "Serialising the report of %a with the issues added to it %a; keeping the stored one@\n"
+          Procname.pp proc_name SqliteUtils.pp_too_big why
 end

@@ -1,0 +1,2 @@
+codetoanalyze/cpp/racerd-max-blob-size/many_races.cpp, null_dereference_bad, 2, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/racerd-max-blob-size/one_race.cpp, OneRace::read_bad, 26, LOCK_CONSISTENCY_VIOLATION, no_bucket, WARNING, [<Read trace>,access to `this->count_`,<Write trace>,access to `this->count_`]
