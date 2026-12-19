@@ -847,9 +847,27 @@ module Iterator = struct
 end
 
 module ArrObjCommon = struct
+  (** The field [fn] of the object [exp] designates. A C++ object is passed by address, and the
+      field is on the object whether it is reached through its address or through a pointer or a
+      reference to it, so a callee filling the object through a pointer and its caller holding it in
+      a local agree on where the field is. A class parameter passed by value holds the address of
+      the caller's copy, which is the object. A Java object is the value of its reference. *)
   let deref_of {integer_type_widths} exp ~fn ?fn_typ mem =
     let typ = Option.map fn_typ ~f:Typ.mk_ptr in
-    Dom.Val.get_all_locs (Sem.eval_arr integer_type_widths exp mem) |> PowLoc.append_field ?typ ~fn
+    let obj_locs =
+      if Language.curr_language_is Java then
+        Dom.Val.get_all_locs (Sem.eval_arr integer_type_widths exp mem)
+      else
+        match exp with
+        | Exp.Lvar pvar
+          when Option.is_some (Dom.Mem.typ_of_param_path (Symb.SymbolPath.of_pvar pvar) mem) ->
+            Dom.Mem.find (Loc.of_pvar pvar) mem |> Dom.Val.get_all_locs
+        | Exp.Const _ ->
+            PowLoc.bot
+        | _ ->
+            Sem.eval_locs exp mem
+    in
+    PowLoc.append_field ?typ ~fn obj_locs
 
 
   let eval_size model_env exp ~fn mem =
@@ -914,15 +932,6 @@ module ArrObjCommon = struct
 end
 
 module StdVector = struct
-  let append_field loc ~vec_typ ~elt_typ =
-    Loc.append_field ~typ:(Typ.mk_ptr elt_typ) loc (BufferOverrunField.cpp_vector_elem ~vec_typ)
-
-
-  let append_fields locs ~vec_typ ~elt_typ =
-    PowLoc.append_field ~typ:(Typ.mk_ptr elt_typ) locs
-      ~fn:(BufferOverrunField.cpp_vector_elem ~vec_typ)
-
-
   let deref_of model_env elt_typ {exp= vec_exp; typ= vec_typ} mem =
     let fn = BufferOverrunField.cpp_vector_elem ~vec_typ in
     ArrObjCommon.deref_of model_env vec_exp ~fn ~fn_typ:(Typ.mk_ptr elt_typ) mem
@@ -933,25 +942,44 @@ module StdVector = struct
         Dom.Val.set_array_length location ~length:new_size v )
 
 
-  (* The (3) constructor in https://en.cppreference.com/w/cpp/container/vector/vector *)
-  let constructor_size elt_typ {exp= vec_exp; typ= vec_typ} size_exp =
+  (** Write [v] to the elements [locs] of an object being constructed. When [locs] is one location
+      holding no vector, as nothing was constructed there yet or the vector there was destroyed, the
+      write replaces its value, also when the location stands for several objects, such as raw
+      storage that placement new constructs into again. Otherwise the location may stand for other
+      vectors that are still alive, such as the other elements of an array, and the write joins. *)
+  let write_constructed locs v mem =
+    match PowLoc.is_singleton_or_more locs with
+    | IContainer.Singleton loc when Option.for_all (Dom.Mem.find_opt loc mem) ~f:Dom.Val.is_bot ->
+        Dom.Mem.strong_update locs v mem
+    | _ ->
+        Dom.Mem.update_mem locs v mem
+
+
+  (** The destructor: the vector no longer has elements, which a vector constructed again in its
+      storage does not keep. *)
+  let destructor elt_typ vec_arg =
+    let exec model_env ~ret:_ mem =
+      let locs = deref_of model_env elt_typ vec_arg mem in
+      match PowLoc.is_singleton_or_more locs with
+      | IContainer.Singleton _ ->
+          Dom.Mem.strong_update locs Dom.Val.bot mem
+      | IContainer.(Empty | More) ->
+          mem
+    in
+    {exec; check= no_check}
+
+
+  (* The (3) constructor in https://en.cppreference.com/w/cpp/container/vector/vector. The elements
+     are a field of the vector itself, where [deref_of] finds them. *)
+  let constructor_size elt_typ ({exp= vec_exp} as vec_arg) size_exp =
     let {exec= malloc_exec; check} = malloc ~can_be_zero:true size_exp in
-    let exec ({pname; caller_pname; node_hash; integer_type_widths; location} as model_env)
-        ~ret:((id, _) as ret) mem =
+    let exec ({integer_type_widths; location} as model_env) ~ret:((id, _) as ret) mem =
       let mem = malloc_exec model_env ~ret mem in
-      let vec_locs = Sem.eval_locs vec_exp mem in
-      let deref_of_vec =
-        Allocsite.make pname ~caller_pname ~node_hash ~inst_num:1 ~dimension:1 ~path:None
-          ~represents_multiple_values:false
-        |> Loc.of_allocsite
-      in
       let array_v =
         Sem.eval integer_type_widths (Exp.Var id) mem
-        |> Dom.Val.add_assign_trace_elem location vec_locs
+        |> Dom.Val.add_assign_trace_elem location (Sem.eval_locs vec_exp mem)
       in
-      mem
-      |> Dom.Mem.update_mem vec_locs (Dom.Val.of_loc deref_of_vec)
-      |> Dom.Mem.add_heap (append_field deref_of_vec ~vec_typ ~elt_typ) array_v
+      write_constructed (deref_of model_env elt_typ vec_arg mem) array_v mem
     in
     {exec; check}
 
@@ -959,42 +987,29 @@ module StdVector = struct
   (* The (1) constructor in https://en.cppreference.com/w/cpp/container/vector/vector *)
   let constructor_empty elt_typ vec = constructor_size elt_typ vec Exp.zero
 
-  (* The (5) constructor in https://en.cppreference.com/w/cpp/container/vector/vector *)
-  let constructor_copy elt_typ {exp= vec_exp; typ= vec_typ} src_exp =
-    let exec ({integer_type_widths} as model_env) ~ret:_ mem =
-      let vec_locs, traces =
-        let v = Sem.eval integer_type_widths vec_exp mem in
-        (Dom.Val.get_all_locs v, Dom.Val.get_traces v)
-      in
-      let deref_of_vec = append_fields vec_locs ~vec_typ ~elt_typ in
-      let fn = BufferOverrunField.cpp_vector_elem ~vec_typ in
-      mem
-      |> Dom.Mem.update_mem vec_locs (Dom.Val.of_pow_loc ~traces deref_of_vec)
-      |> ArrObjCommon.copy_constructor model_env deref_of_vec ~fn ~fn_typ:(Typ.mk_ptr elt_typ)
-           src_exp
+  (** The copy and move constructors, (6) and (8) in
+      https://en.cppreference.com/w/cpp/container/vector/vector. The elements of the copy are left
+      unknown, as they were before the elements were kept on the vector: the size of the source may
+      no longer be current, since an unknown callee keeps the size of a vector it receives, and the
+      size of a string counts its terminator. Not sharing the source's elements, a member adding
+      elements to the copy does not change the source's. *)
+  let constructor_copy elt_typ vec_arg _src_exp =
+    let exec model_env ~ret:_ mem =
+      write_constructed (deref_of model_env elt_typ vec_arg mem) Dom.Val.Itv.top mem
     in
     {exec; check= no_check}
 
 
   (* The (10) constructor in https://en.cppreference.com/w/cpp/container/vector/vector *)
-  let constructor_initializer_list elt_typ {exp= vec_exp; typ= vec_typ} lst_exp =
-    let exec {pname; caller_pname; node_hash; location} ~ret:_ mem =
+  let constructor_initializer_list elt_typ vec_arg lst_exp =
+    let exec ({pname; caller_pname; node_hash; location} as model_env) ~ret:_ mem =
       let arr_blk =
         let internal_locs =
           Sem.eval_locs lst_exp mem |> PowLoc.append_field ~fn:BoField.cpp_collection_internal_array
         in
         Dom.Mem.find_set internal_locs mem |> Dom.Val.get_array_blk
       in
-      let deref_of_vec =
-        Allocsite.make pname ~caller_pname ~node_hash ~inst_num:1 ~dimension:1 ~path:None
-          ~represents_multiple_values:false
-        |> Loc.of_allocsite
-      in
-      let mem =
-        let vec_locs = Sem.eval_locs vec_exp mem in
-        Dom.Mem.update_mem vec_locs (Dom.Val.of_loc deref_of_vec) mem
-      in
-      let vec_arr_ploc = append_field deref_of_vec ~vec_typ ~elt_typ |> PowLoc.singleton in
+      let vec_arr_ploc = deref_of model_env elt_typ vec_arg mem in
       let traces = Trace.Set.singleton location ArrayDeclaration in
       let arr_as =
         Allocsite.make pname ~caller_pname ~node_hash ~inst_num:0 ~dimension:1 ~path:None
@@ -1006,7 +1021,7 @@ module StdVector = struct
       in
       let vec_elt_locs = arr_as |> Loc.of_allocsite |> PowLoc.singleton in
       let lst_elem_v = Dom.Mem.find_set (ArrayBlk.get_pow_loc arr_blk) mem in
-      mem |> Dom.Mem.strong_update vec_arr_ploc v |> Dom.Mem.update_mem vec_elt_locs lst_elem_v
+      mem |> write_constructed vec_arr_ploc v |> Dom.Mem.update_mem vec_elt_locs lst_elem_v
     in
     {exec; check= no_check}
 
@@ -1150,26 +1165,17 @@ module Folly = struct
 end
 
 module StdBasicString = struct
+  (** The characters are a field of the string itself, where [ArrObjCommon.deref_of] finds them *)
   let constructor_from_char_ptr char_typ {exp= tgt_exp; typ= tgt_typ} src ~len_opt =
-    let exec ({pname; caller_pname; node_hash} as model_env) ~ret mem =
+    let exec model_env ~ret mem =
       let mem =
         Option.value_map len_opt ~default:mem ~f:(fun len ->
             let {exec= malloc_exec} = malloc ~can_be_zero:true len in
             malloc_exec model_env ~ret mem )
       in
-      let tgt_locs = Sem.eval_locs tgt_exp mem in
-      let tgt_deref =
-        let allocsite =
-          Allocsite.make pname ~caller_pname ~node_hash ~inst_num:1 ~dimension:1 ~path:None
-            ~represents_multiple_values:false
-        in
-        PowLoc.singleton (Loc.of_allocsite allocsite)
-      in
-      let mem =
-        Dom.Mem.update_mem tgt_locs (Dom.Val.of_pow_loc ~traces:Trace.Set.bottom tgt_deref) mem
-      in
       let fn = BufferOverrunField.cpp_vector_elem ~vec_typ:tgt_typ in
-      ArrObjCommon.constructor_from_char_ptr model_env tgt_deref src ~fn ~char_typ mem
+      ArrObjCommon.constructor_from_char_ptr model_env (Sem.eval_locs tgt_exp mem) src ~fn ~char_typ
+        mem
     in
     let check ({location; integer_type_widths} as model_env) mem cond_set =
       Option.value_map len_opt ~default:cond_set ~f:(fun len ->
@@ -2533,6 +2539,9 @@ module Call = struct
         $ capt_arg_of_typ (-"std" &:: "vector")
         $+ capt_exp_of_typ (-"std" &:: "initializer_list")
         $+? any_arg $--> StdVector.constructor_initializer_list
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "~vector"
+        $ capt_arg_of_typ (-"std" &:: "vector")
+        $+...$--> StdVector.destructor
         (*             Models for std::vector <end>               *)
       ; -"google" &:: "StrLen" <>$ capt_exp $--> strlen
       ; (* Java models *)

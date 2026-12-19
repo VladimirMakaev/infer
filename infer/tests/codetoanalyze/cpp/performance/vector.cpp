@@ -155,9 +155,10 @@ void insert_new_vector_loop_constant(std::vector<int>& vec) {
   }
 }
 
-// Expected: O(vec1 x vec1);
-// got O(vec1 x vec2) incorrectly
-std::vector<int> remove_duplicates_quadratic(std::vector<int>& vec1) {
+// Expected: O(vec1 x vec1). vec2 grows in the outer loop, so its size widens
+// to +oo: the domain cannot relate it to the number of outer iterations, and
+// the inner loop over vec2 is reported unbounded.
+std::vector<int> remove_duplicates_quadratic_FP(std::vector<int>& vec1) {
   std::vector<int> vec2;
 
   for (int x : vec1) {
