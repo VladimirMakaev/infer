@@ -1,0 +1,12 @@
+{
+  "pulse-taint-policies": [
+    { "short_description": "Private value sent to a public sink",
+      "taint_flows": [{ "source_kinds": ["Private"], "sink_kinds": ["Public"] }] }
+  ],
+  "pulse-taint-sources": [
+    { "procedure": "force_continue_exceptions::private_value", "kinds": ["Private"] }
+  ],
+  "pulse-taint-sinks": [
+    { "procedure": "force_continue_exceptions::publish_then_throw", "kinds": ["Public"] }
+  ]
+}
