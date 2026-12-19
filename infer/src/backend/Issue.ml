@@ -8,10 +8,20 @@
 open! IStd
 module L = Logging
 
+type err_desc_ = Localise.error_desc
+
+(* compare the descs that stand for issues' own (see [Localise.identity_desc]), so that a reworded
+   message neither merges nor splits issues *)
+let compare_err_desc_ = Localise.compare_identity
+
+type err_key_ = Errlog.err_key = private
+  {severity: IssueType.severity; issue_type: IssueType.t; err_desc: err_desc_}
+[@@deriving compare]
+
 (* NOTE: field order determines how issues are sorted *)
 type t =
   { err_data: Errlog.err_data
-  ; err_key: Errlog.err_key
+  ; err_key: err_key_
   ; proc_location_opt: Location.t option
   ; proc_name: Procname.t }
 [@@deriving compare]
@@ -26,7 +36,7 @@ let compare_err_data_ (err_data1 : Errlog.err_data) (err_data2 : Errlog.err_data
 
 type t_ignore_duplicates = t =
   { err_data: err_data_
-  ; err_key: Errlog.err_key
+  ; err_key: err_key_
   ; proc_location_opt: Location.t option
   ; proc_name: Procname.t [@ignore] }
 [@@deriving compare]

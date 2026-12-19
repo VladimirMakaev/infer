@@ -16,7 +16,7 @@ module Decompiler = PulseDecompiler
 module PathContext = PulsePathContext
 module UninitBlocklist = PulseUninitBlocklist
 
-let pulse_model_type = Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_model"])
+let pulse_model_type = Fieldname.pulse_model_class
 
 let array_default_contents = Fieldname.make pulse_model_type "__infer_array_default_contents"
 

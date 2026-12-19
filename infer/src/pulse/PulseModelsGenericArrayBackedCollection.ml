@@ -15,7 +15,7 @@ let field = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_arr
 
 let last_field = Fieldname.make PulseOperations.pulse_model_type "__infer_past_the_end"
 
-let size_field = Fieldname.make PulseOperations.pulse_model_type "__infer_size"
+let size_field = Fieldname.pulse_model_size
 
 let size_access = Access.FieldAccess size_field
 
