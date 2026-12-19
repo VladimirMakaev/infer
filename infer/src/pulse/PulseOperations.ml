@@ -825,6 +825,77 @@ let unsigned_comparison_cases condition : Exp.t list list =
       [[condition]]
 
 
+(** Whether [lhs bop rhs], or its negation if [negated], holds for no value of [x] when one side is
+    [x & m] and the other side [c], for constants [m] and [c] in [[0, 256]], each possibly under
+    integer casts that keep its values. [x & m] is in [[0, m]], and comparing two values in
+    [[0, 256]] does not depend on the conversions to their common type. The conversions the frontend
+    leaves out keep the value, or convert to a floating type, which represents [[0, 256]] exactly,
+    or to [_Bool], whose 0 or 1 is in [[0, m]] too; a constant [c] converted to [_Bool] reads as its
+    own value, which this cannot see. The bound is used for this comparison only and is not
+    recorded: a later conversion or wrapping arithmetic on the value is evaluated as the identity
+    and could take it out of [[0, m]] unseen. *)
+let is_masked_comparison_unsat ~negated (bop : Binop.t) (lhs : Exp.t) (rhs : Exp.t) =
+  let keeps typ lower upper =
+    match integral_cast_range typ with
+    | Some (typ_lower, typ_upper) ->
+        Z.(geq lower typ_lower && leq upper typ_upper)
+    | None ->
+        false
+  in
+  let rec small_constant (exp : Exp.t) =
+    match exp with
+    | Const (Cint i) when IntLit.geq i IntLit.zero && IntLit.leq i (IntLit.of_int 256) ->
+        Some (IntLit.to_big_int i)
+    | Cast (typ, exp) ->
+        small_constant exp |> Option.filter ~f:(fun c -> keeps typ c c)
+    | _ ->
+        None
+  in
+  let rec mask_bound (exp : Exp.t) =
+    match exp with
+    | BinOp (BAnd, x, y) -> (
+      match small_constant y with Some _ as m -> m | None -> small_constant x )
+    | Cast (typ, exp) ->
+        mask_bound exp |> Option.filter ~f:(fun m -> keeps typ Z.zero m)
+    | _ ->
+        None
+  in
+  (* whether [v bop c] holds for some [v] in [[0, m]] *)
+  let holds_for_some (bop : Binop.t) ~m ~c =
+    match bop with
+    | Eq ->
+        Z.leq c m
+    | Ne ->
+        not (Z.equal m Z.zero && Z.equal c Z.zero)
+    | Lt ->
+        Z.gt c Z.zero
+    | Gt ->
+        Z.gt m c
+    | Ge ->
+        Z.geq m c
+    | _ ->
+        true
+  in
+  let negate (bop : Binop.t) : Binop.t =
+    match bop with Eq -> Ne | Ne -> Eq | Lt -> Ge | Ge -> Lt | Gt -> Le | Le -> Gt | bop -> bop
+  in
+  let swap (bop : Binop.t) : Binop.t =
+    match bop with Lt -> Gt | Gt -> Lt | Le -> Ge | Ge -> Le | bop -> bop
+  in
+  Language.curr_language_is Clang
+  &&
+  let bop = if negated then negate bop else bop in
+  match (mask_bound lhs, small_constant rhs) with
+  | Some m, Some c ->
+      not (holds_for_some bop ~m ~c)
+  | _ -> (
+    match (small_constant lhs, mask_bound rhs) with
+    | Some c, Some m ->
+        not (holds_for_some (swap bop) ~m ~c)
+    | _ ->
+        false )
+
+
 let prune pdesc path location ~condition astate =
   let rec prune_aux ~negated exp astate =
     match (exp : Exp.t) with
@@ -839,6 +910,13 @@ let prune pdesc path location ~condition astate =
                equal"
               Exp.pp exp_lhs pp_operand lhs_op Exp.pp exp_rhs pp_operand rhs_op Procname.pp
               (Procdesc.get_proc_name pdesc)
+          in
+          Unsat {reason; source= __POS__}
+        else if is_masked_comparison_unsat ~negated bop exp_lhs exp_rhs then
+          let reason () =
+            F.asprintf "%s(%a %a %a) holds for no value of a bitwise and with a constant mask"
+              (if negated then "!" else "")
+              Exp.pp exp_lhs Binop.pp bop Exp.pp exp_rhs
           in
           Unsat {reason; source= __POS__}
         else
