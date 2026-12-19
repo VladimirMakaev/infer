@@ -200,4 +200,157 @@ int unhandled_enumerator_bad(Triple triple) {
   return result;
 }
 
+// A check before the switch can rule out the enumerator of any case, whatever
+// its position: the fallback still needs a value that no enumerator names.
+enum class Mode : unsigned char { None, A, B };
+
+void log_failure();
+
+int guard_excludes_first_case_ok(Mode mode) {
+  if (mode != Mode::None) {
+    int result;
+    switch (mode) {
+      case Mode::None:
+        break;
+      case Mode::A:
+        result = 1;
+        break;
+      case Mode::B:
+        result = 2;
+        break;
+    }
+    return result;
+  }
+  return 0;
+}
+
+int guard_excludes_middle_case_ok(Mode mode) {
+  if (mode != Mode::A) {
+    int result;
+    switch (mode) {
+      case Mode::None:
+        result = 0;
+        break;
+      case Mode::A:
+        break;
+      case Mode::B:
+        result = 2;
+        break;
+    }
+    return result;
+  }
+  return 0;
+}
+
+int guard_excludes_last_case_ok(Mode mode) {
+  if (mode != Mode::None) {
+    int result;
+    switch (mode) {
+      case Mode::A:
+        result = 1;
+        break;
+      case Mode::B:
+        result = 2;
+        break;
+      case Mode::None:
+        break;
+    }
+    return result;
+  }
+  return 0;
+}
+
+int guard_excludes_last_case_every_case_assigns_ok(Mode mode) {
+  if (mode != Mode::B) {
+    int result;
+    switch (mode) {
+      case Mode::None:
+        result = 0;
+        break;
+      case Mode::A:
+        result = 1;
+        break;
+      case Mode::B:
+        result = 2;
+        break;
+    }
+    return result;
+  }
+  return 0;
+}
+
+int early_return_excludes_last_case_ok(Mode mode) {
+  if (mode == Mode::None) {
+    return 0;
+  }
+  int result;
+  switch (mode) {
+    case Mode::A:
+      result = 1;
+      break;
+    case Mode::B:
+      result = 2;
+      break;
+    case Mode::None:
+      log_failure();
+  }
+  return result;
+}
+
+// The guarded value can still reach a case that assigns nothing.
+int guard_excludes_last_case_unassigned_case_bad(Mode mode) {
+  if (mode != Mode::None) {
+    int result;
+    switch (mode) {
+      case Mode::A:
+        break;
+      case Mode::B:
+        result = 2;
+        break;
+      case Mode::None:
+        result = 0;
+        break;
+    }
+    return result;
+  }
+  return 0;
+}
+
+// Without the guard, the last case is reachable and assigns nothing.
+int unguarded_last_case_unassigned_bad(Mode mode) {
+  int result;
+  switch (mode) {
+    case Mode::A:
+      result = 1;
+      break;
+    case Mode::B:
+      result = 2;
+      break;
+    case Mode::None:
+      break;
+  }
+  return result;
+}
+
+// A value known to be outside the enumeration still takes the fallback.
+int guard_excludes_last_case_out_of_range_bad() {
+  Mode mode = static_cast<Mode>(7);
+  if (mode != Mode::B) {
+    int result;
+    switch (mode) {
+      case Mode::None:
+        result = 0;
+        break;
+      case Mode::A:
+        result = 1;
+        break;
+      case Mode::B:
+        result = 2;
+        break;
+    }
+    return result;
+  }
+  return 0;
+}
+
 } // namespace enum_switch

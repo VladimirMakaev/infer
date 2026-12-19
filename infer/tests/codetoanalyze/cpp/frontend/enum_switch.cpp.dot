@@ -199,6 +199,7 @@ digraph cfg {
 "fixed_implicit#533290486240849704.291618c523014140_5" [label="5:  SwitchStmt \n   n$1=*&code:int [line 43, column 11]\n " shape="box"]
 	
 
+	 "fixed_implicit#533290486240849704.291618c523014140_5" -> "fixed_implicit#533290486240849704.291618c523014140_9" ;
 	 "fixed_implicit#533290486240849704.291618c523014140_5" -> "fixed_implicit#533290486240849704.291618c523014140_10" ;
 	 "fixed_implicit#533290486240849704.291618c523014140_5" -> "fixed_implicit#533290486240849704.291618c523014140_11" ;
 "fixed_implicit#533290486240849704.291618c523014140_6" [label="6:  BinaryOperatorStmt: Assign \n   *&result:int=5 [line 48, column 7]\n " shape="box"]
@@ -213,19 +214,18 @@ digraph cfg {
 	
 
 	 "fixed_implicit#533290486240849704.291618c523014140_8" -> "fixed_implicit#533290486240849704.291618c523014140_6" ;
-"fixed_implicit#533290486240849704.291618c523014140_9" [label="9: Prune (false branch, exhaustive switch fallback) \n   PRUNE(!(n$1 == 1), false); [line 47, column 5]\n " shape="invhouse"]
+"fixed_implicit#533290486240849704.291618c523014140_9" [label="9: Prune (true branch, switch) \n   PRUNE((n$1 == 0), true); [line 44, column 5]\n " shape="invhouse"]
 	
 
-	 "fixed_implicit#533290486240849704.291618c523014140_9" -> "fixed_implicit#533290486240849704.291618c523014140_3" ;
-"fixed_implicit#533290486240849704.291618c523014140_10" [label="10: Prune (true branch, switch) \n   PRUNE((n$1 == 0), true); [line 44, column 5]\n " shape="invhouse"]
+	 "fixed_implicit#533290486240849704.291618c523014140_9" -> "fixed_implicit#533290486240849704.291618c523014140_7" ;
+"fixed_implicit#533290486240849704.291618c523014140_10" [label="10: Prune (false branch, switch) \n   PRUNE(!(n$1 == 0), false); [line 44, column 5]\n " shape="invhouse"]
 	
 
-	 "fixed_implicit#533290486240849704.291618c523014140_10" -> "fixed_implicit#533290486240849704.291618c523014140_7" ;
-"fixed_implicit#533290486240849704.291618c523014140_11" [label="11: Prune (false branch, switch) \n   PRUNE(!(n$1 == 0), false); [line 44, column 5]\n " shape="invhouse"]
+	 "fixed_implicit#533290486240849704.291618c523014140_10" -> "fixed_implicit#533290486240849704.291618c523014140_8" ;
+"fixed_implicit#533290486240849704.291618c523014140_11" [label="11: Prune (false branch, exhaustive switch fallback) \n   PRUNE(!(n$1 == 0), false); [line 44, column 5]\n  PRUNE(!(n$1 == 1), false); [line 47, column 5]\n " shape="invhouse"]
 	
 
-	 "fixed_implicit#533290486240849704.291618c523014140_11" -> "fixed_implicit#533290486240849704.291618c523014140_8" ;
-	 "fixed_implicit#533290486240849704.291618c523014140_11" -> "fixed_implicit#533290486240849704.291618c523014140_9" ;
+	 "fixed_implicit#533290486240849704.291618c523014140_11" -> "fixed_implicit#533290486240849704.291618c523014140_3" ;
 "fixed_implicit#533290486240849704.291618c523014140_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(result:int); [line 42, column 3]\n  *&result:int=-1 [line 42, column 3]\n " shape="box"]
 	
 
@@ -350,6 +350,7 @@ digraph cfg {
 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_5" [label="5:  SwitchStmt \n   n$1=*&code:int [line 15, column 11]\n " shape="box"]
 	
 
+	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_5" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_9" ;
 	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_5" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_10" ;
 	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_5" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_11" ;
 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_6" [label="6:  BinaryOperatorStmt: Assign \n   *&result:int=5 [line 20, column 7]\n " shape="box"]
@@ -364,19 +365,18 @@ digraph cfg {
 	
 
 	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_8" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_6" ;
-"scoped_implicit#62077020453441753.47260c3cdce1a8d4_9" [label="9: Prune (false branch, exhaustive switch fallback) \n   PRUNE(!(n$1 == 1), false); [line 19, column 5]\n " shape="invhouse"]
+"scoped_implicit#62077020453441753.47260c3cdce1a8d4_9" [label="9: Prune (true branch, switch) \n   PRUNE((n$1 == 0), true); [line 16, column 5]\n " shape="invhouse"]
 	
 
-	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_9" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_3" ;
-"scoped_implicit#62077020453441753.47260c3cdce1a8d4_10" [label="10: Prune (true branch, switch) \n   PRUNE((n$1 == 0), true); [line 16, column 5]\n " shape="invhouse"]
+	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_9" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_7" ;
+"scoped_implicit#62077020453441753.47260c3cdce1a8d4_10" [label="10: Prune (false branch, switch) \n   PRUNE(!(n$1 == 0), false); [line 16, column 5]\n " shape="invhouse"]
 	
 
-	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_10" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_7" ;
-"scoped_implicit#62077020453441753.47260c3cdce1a8d4_11" [label="11: Prune (false branch, switch) \n   PRUNE(!(n$1 == 0), false); [line 16, column 5]\n " shape="invhouse"]
+	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_10" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_8" ;
+"scoped_implicit#62077020453441753.47260c3cdce1a8d4_11" [label="11: Prune (false branch, exhaustive switch fallback) \n   PRUNE(!(n$1 == 0), false); [line 16, column 5]\n  PRUNE(!(n$1 == 1), false); [line 19, column 5]\n " shape="invhouse"]
 	
 
-	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_11" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_8" ;
-	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_11" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_9" ;
+	 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_11" -> "scoped_implicit#62077020453441753.47260c3cdce1a8d4_3" ;
 "scoped_implicit#62077020453441753.47260c3cdce1a8d4_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(result:int); [line 14, column 3]\n  *&result:int=-1 [line 14, column 3]\n " shape="box"]
 	
 
@@ -562,6 +562,7 @@ digraph cfg {
 "sparse_implicit#27697611093924942.15d6157bbf875cd5_5" [label="5:  SwitchStmt \n   n$1=*&code:int [line 71, column 11]\n " shape="box"]
 	
 
+	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_5" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_9" ;
 	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_5" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_10" ;
 	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_5" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_11" ;
 "sparse_implicit#27697611093924942.15d6157bbf875cd5_6" [label="6:  BinaryOperatorStmt: Assign \n   *&result:int=5 [line 76, column 7]\n " shape="box"]
@@ -576,19 +577,18 @@ digraph cfg {
 	
 
 	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_8" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_6" ;
-"sparse_implicit#27697611093924942.15d6157bbf875cd5_9" [label="9: Prune (false branch, exhaustive switch fallback) \n   PRUNE(!(n$1 == 2), false); [line 75, column 5]\n " shape="invhouse"]
+"sparse_implicit#27697611093924942.15d6157bbf875cd5_9" [label="9: Prune (true branch, switch) \n   PRUNE((n$1 == 0), true); [line 72, column 5]\n " shape="invhouse"]
 	
 
-	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_9" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_3" ;
-"sparse_implicit#27697611093924942.15d6157bbf875cd5_10" [label="10: Prune (true branch, switch) \n   PRUNE((n$1 == 0), true); [line 72, column 5]\n " shape="invhouse"]
+	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_9" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_7" ;
+"sparse_implicit#27697611093924942.15d6157bbf875cd5_10" [label="10: Prune (false branch, switch) \n   PRUNE(!(n$1 == 0), false); [line 72, column 5]\n " shape="invhouse"]
 	
 
-	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_10" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_7" ;
-"sparse_implicit#27697611093924942.15d6157bbf875cd5_11" [label="11: Prune (false branch, switch) \n   PRUNE(!(n$1 == 0), false); [line 72, column 5]\n " shape="invhouse"]
+	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_10" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_8" ;
+"sparse_implicit#27697611093924942.15d6157bbf875cd5_11" [label="11: Prune (false branch, exhaustive switch fallback) \n   PRUNE(!(n$1 == 0), false); [line 72, column 5]\n  PRUNE(!(n$1 == 2), false); [line 75, column 5]\n " shape="invhouse"]
 	
 
-	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_11" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_8" ;
-	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_11" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_9" ;
+	 "sparse_implicit#27697611093924942.15d6157bbf875cd5_11" -> "sparse_implicit#27697611093924942.15d6157bbf875cd5_3" ;
 "sparse_implicit#27697611093924942.15d6157bbf875cd5_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(result:int); [line 70, column 3]\n  *&result:int=-1 [line 70, column 3]\n " shape="box"]
 	
 

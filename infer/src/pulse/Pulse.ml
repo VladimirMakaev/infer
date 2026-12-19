@@ -2768,7 +2768,10 @@ module PulseTransferFunctions = struct
           (* The switch names every enumerator, so this edge needs a value the enumeration does not
              name. Such a value is legal, but nothing here shows the program produces one, and
              inventing one makes every variable the switch assigns look untouched. Keep the edge
-             only once the scrutinee is known to match no enumerator. *)
+             only once the scrutinee is known to match no enumerator. The frontend tests the edge
+             from the head of the switch, one case after another: a test that is kept tells the
+             state nothing it did not know, so each one is decided on the scrutinee as it entered
+             the switch, whatever a guard before the switch has already ruled out. *)
           ([], path, astate_n)
       | Prune (condition, loc, _is_then_branch, _if_kind) ->
           let results =

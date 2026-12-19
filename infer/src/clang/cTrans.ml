@@ -3343,11 +3343,25 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     (* The exporter proves coverage of the value domain, not just the named enumerators. *)
     let is_all_enum_values_covered = switch_stmt_info.Clang_ast_t.ssi_is_all_enum_values_covered in
     let is_all_enum_cases_covered = switch_stmt_info.Clang_ast_t.ssi_is_all_enum_cases_covered in
-    let link_up_switch_cases (curr_succ_nodes, is_last_case) case =
+    let default, cases =
+      List.partition_tf switch_cases ~f:(function
+        | {SwitchCase.condition= Default} ->
+            true
+        | {SwitchCase.condition= Case _} ->
+            false )
+    in
+    (* The program named every enumerator and wrote no edge out of the switch itself, yet a value
+       the enumeration does not name can still leave it. That edge is the frontend's: it is tested
+       from the head of the switch, before any case, so that it is decided on the scrutinee as it
+       enters the switch and not on what the earlier cases have already ruled out. *)
+    let has_exhaustive_fallback =
+      is_all_enum_cases_covered && (not is_all_enum_values_covered) && List.is_empty default
+    in
+    let link_up_switch_cases (curr_succ_nodes, is_last_case, fallback_tests) case =
       L.debug Capture Verbose "switch: curr_succ_nodes=[%a], linking case %a@\n"
         (Pp.semicolon_seq Procdesc.Node.pp)
         curr_succ_nodes SwitchCase.pp case ;
-      let curr_succ_nodes =
+      let curr_succ_nodes, fallback_tests =
         match (case : SwitchCase.t) with
         | {SwitchCase.condition= Case case_condition; stmt_info; root_nodes} ->
             (* create case prune nodes, link the then branch to [root_nodes], the else branch to
@@ -3366,51 +3380,67 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
                 res_trans_case_const.control.instrs sil_loc Sil.Ik_switch
             in
             Procdesc.node_set_succs context.procdesc true_prune_node ~normal:root_nodes ~exn:[] ;
-            if is_last_case && is_all_enum_values_covered then
-              (* return only the true branch as next roots because the false branch is infeasible *)
-              [true_prune_node]
+            let fallback_tests =
+              (sil_eq_cond, res_trans_case_const.control.instrs, sil_loc) :: fallback_tests
+            in
+            if is_last_case && (is_all_enum_values_covered || has_exhaustive_fallback) then
+              (* return only the true branch as next roots because the false branch is infeasible,
+                 or is the fallback tested from the head of the switch *)
+              ([true_prune_node], fallback_tests)
             else
-              let if_kind =
-                if is_last_case && is_all_enum_cases_covered then
-                  (* a default would have come first and cleared [is_last_case], so the program
-                     named every enumerator and wrote no edge out of the switch itself: this one is
-                     the frontend's, taken only by a value outside the enumeration *)
-                  Sil.Ik_switch_exhaustive_fallback
-                else Sil.Ik_switch
-              in
               let false_prune_node =
                 create_prune_node context.procdesc ~branch:false ~negate_cond:true sil_eq_cond
-                  res_trans_case_const.control.instrs sil_loc if_kind
+                  res_trans_case_const.control.instrs sil_loc Sil.Ik_switch
               in
               Procdesc.node_set_succs context.procdesc false_prune_node ~normal:curr_succ_nodes
                 ~exn:[] ;
               (* return prune nodes as next roots *)
-              [true_prune_node; false_prune_node]
+              ([true_prune_node; false_prune_node], fallback_tests)
         | {SwitchCase.condition= Default; root_nodes} ->
             (* just return the [root_nodes] to be linked to the previous case's fallthrough *)
-            root_nodes
+            (root_nodes, fallback_tests)
       in
-      (curr_succ_nodes, false)
+      (curr_succ_nodes, false, fallback_tests)
     in
     let switch_cases =
       (* move the default case to the last in the list of cases, which is the first in
          [switch_cases] since the list is reversed by default *)
-      let default, cases =
-        List.partition_tf switch_cases ~f:(function
-          | {SwitchCase.condition= Default} ->
-              true
-          | {SwitchCase.condition= Case _} ->
-              false )
-      in
       if is_all_enum_values_covered then
         (* when all enum cases covered, the default case is infeasible *)
         cases
       else default @ cases
     in
-    let cases_root_nodes, _ =
-      List.fold switch_cases ~init:(trans_state.succ_nodes, true) ~f:link_up_switch_cases
+    let cases_root_nodes, _, fallback_tests =
+      (* [switch_cases] lists the last case first, so [fallback_tests] ends up in source order *)
+      List.fold switch_cases ~init:(trans_state.succ_nodes, true, []) ~f:link_up_switch_cases
     in
-    Procdesc.node_set_succs context.procdesc switch_node ~normal:cases_root_nodes ~exn:[] ;
+    let fallback_root_nodes =
+      if has_exhaustive_fallback && not (List.is_empty fallback_tests) then (
+        (* one test per case, in the order the cases test the scrutinee, all in one node that
+           leaves the switch *)
+        let instrs =
+          List.concat_map fallback_tests ~f:(fun (sil_eq_cond, instrs, sil_loc) ->
+              instrs
+              @ [ Sil.Prune
+                    ( Exp.UnOp (Unop.LNot, sil_eq_cond, None)
+                    , sil_loc
+                    , false
+                    , Sil.Ik_switch_exhaustive_fallback ) ] )
+        in
+        let fallback_node =
+          Procdesc.create_node context.procdesc sil_loc
+            (Procdesc.Node.Prune_node
+               (false, Sil.Ik_switch_exhaustive_fallback, PruneNodeKind_FalseBranch) )
+            instrs
+        in
+        Procdesc.node_set_succs context.procdesc fallback_node ~normal:trans_state.succ_nodes
+          ~exn:[] ;
+        [fallback_node] )
+      else []
+    in
+    Procdesc.node_set_succs context.procdesc switch_node
+      ~normal:(cases_root_nodes @ fallback_root_nodes)
+      ~exn:[] ;
     let top_nodes =
       init_stmt_trans trans_state stmt_info.Clang_ast_t.si_source_range
         switch_stmt_info.Clang_ast_t.ssi_init variable_result.control.root_nodes

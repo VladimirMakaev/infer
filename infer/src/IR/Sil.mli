@@ -25,7 +25,8 @@ type if_kind =
   | Ik_switch
   | Ik_switch_exhaustive_fallback
       (** the edge leaving a switch whose labels name every enumerator of the scrutinee's
-          enumeration; the language still allows values outside that set *)
+          enumeration; the language still allows values outside that set. The edge goes from the
+          head of the switch to its end, with one such test per label. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp_if_kind : F.formatter -> if_kind -> unit
