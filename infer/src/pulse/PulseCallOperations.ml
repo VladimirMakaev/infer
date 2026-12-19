@@ -1532,6 +1532,60 @@ let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~re
   (res, non_disj, contradiction, `UnknownCall)
 
 
+let may_catch_exceptions proc_desc =
+  let is_objc_translation_unit =
+    let translation_unit = (Procdesc.get_attributes proc_desc).ProcAttributes.translation_unit in
+    (not (SourceFile.is_invalid translation_unit))
+    && List.exists [".m"; ".mm"] ~f:(fun ext -> SourceFile.has_extension ~ext translation_unit)
+  in
+  is_objc_translation_unit
+  || List.exists (Procdesc.get_nodes proc_desc) ~f:(fun node ->
+      Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node) (Stmt_node CXXTry) )
+
+
+(** Would the end of the caller report something about what it did before the call: a leak, a copy
+    or a by-value parameter that was not needed, a property or an access that it tracks? *)
+let has_pending_end_of_procedure_reports astate non_disj =
+  Topl.is_active () || Config.pulse_transitive_access_enabled
+  || AbductiveDomain.has_allocated_not_freed astate
+  || NonDisjDomain.has_unmodified_copy_or_parameter non_disj
+
+
+(** May the procedure under analysis resume after an exception, or run code while one unwinds it? A
+    handler is only connected from the end of its try block, and the frontend calls destructors on
+    the normal edges only. Computed once per procedure. *)
+let may_resume_or_clean_up =
+  let cache = AnalysisGlobalState.make_dls ~init:(fun () -> None) in
+  fun proc_desc ->
+    match DLS.get cache with
+    | Some answer ->
+        answer
+    | None ->
+        let answer =
+          may_catch_exceptions proc_desc
+          || Procdesc.fold_instrs proc_desc ~init:false ~f:(fun found _node instr ->
+              found
+              ||
+              match (instr : Sil.instr) with
+              | Call (_, Const (Cfun callee), _, _, _) ->
+                  Procname.is_destructor callee
+              | _ ->
+                  false )
+        in
+        DLS.set cache (Some answer) ;
+        answer
+
+
+type raise_like_callee = {enabled: bool; raised: bool}
+
+let raise_like_callee =
+  AnalysisGlobalState.make_dls ~init:(fun () -> {enabled= true; raised= false})
+
+
+let raised_like_callee () = (DLS.get raise_like_callee).raised
+
+let never_raise_like_callee () = DLS.set raise_like_callee {enabled= false; raised= false}
+
 let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analysis_data) path
     call_loc ?unresolved_reason ?(tb_arg_exps : Exp.t list = []) callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
@@ -1894,6 +1948,38 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
             callee_pname ;
           let unknown_results, non_disj = call_as_unknown SummaryNotApplicable in
           (unknown_results @ res, non_disj) )
+        else if
+          Config.pulse_force_continue
+          && NonDisjDomain.Summary.every_path_raises summary_used.non_disj
+          && (DLS.get raise_like_callee).enabled
+          && (not call_flags.CallFlags.cf_virtual)
+          && NonDisjDomain.astate_is_bottom non_disj
+          && (not (may_resume_or_clean_up analysis_data.InterproceduralAnalysis.proc_desc))
+          && (not
+                (PulseTaintOperations.procedure_may_be_sink
+                   analysis_data.InterproceduralAnalysis.tenv callee_pname ) )
+          && not (has_pending_end_of_procedure_reports astate non_disj_caller)
+        then (
+          (* Each path of the callee raises an exception that nothing in it handles, so does the
+             call. Its posts, if any, come from carrying on after calls that raise, and are not
+             followed. The exception is dropped at the next normal edge, so that the path ends
+             there. That is only right when the target of the call is the callee (a virtual call may
+             reach an override that returns) and when nothing at the call or after it still had to
+             be checked: a handler, which the CFG connects from the end of its try block only, a
+             destructor run on unwinding, a taint sink, what the end of the procedure reports. *)
+          L.d_printfln_escaped ~color:Orange "Every path of %a raises, so does the call" Procname.pp
+            callee_pname ;
+          DLS.set raise_like_callee {enabled= true; raised= true} ;
+          let res =
+            List.map res
+              ~f:
+                (PulseResult.map ~f:(function
+                  | ContinueProgram astate ->
+                      ExceptionRaised astate
+                  | exec_state ->
+                      exec_state ))
+          in
+          ((if has_continue_program then res else Ok (ExceptionRaised astate) :: res), non_disj) )
         else if
           Config.pulse_force_continue
           && ( PulseNonDisjunctiveDomain.Summary.has_dropped_disjuncts summary_used.non_disj

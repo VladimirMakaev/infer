@@ -19,6 +19,18 @@ val fnptr_model_log_message : Procname.t -> string
 val log_fnptr_model : Location.t -> Procname.t -> unit
 (** Uses the existing full/sampled unknown-call log settings; formatting is lazy when disabled. *)
 
+val may_catch_exceptions : Procdesc.t -> bool
+(** The procedure has a handler, which the CFG does not connect from the calls that may raise in its
+    try block: a C++ [try] statement, or any code of an Objective-C translation unit, whose [@catch]
+    blocks are not translated at all. *)
+
+val raised_like_callee : unit -> bool
+(** the analysis of the current procedure turned a call into a raise, because every path of its
+    callee raises *)
+
+val never_raise_like_callee : unit -> unit
+(** for the rest of the analysis of the current procedure, analyse such a call as any other *)
+
 val call :
      ?disjunct_limit:int
   -> PulseSummary.t InterproceduralAnalysis.t

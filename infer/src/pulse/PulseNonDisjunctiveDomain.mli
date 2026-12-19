@@ -83,6 +83,13 @@ module Summary : sig
 
   val move_operation_copies : t -> bool
   (** the procedure is a move operation whose body copies rather than moves *)
+
+  val set_every_path_raises : t -> t
+  (** unless some disjuncts were dropped *)
+
+  val every_path_raises : t -> bool
+  (** the procedure has no pre/post because each of its paths raised an exception that nothing in it
+      can handle *)
 end
 
 val add_var :
@@ -96,6 +103,10 @@ val add_var :
 val remove_var : Var.t -> t -> t
 
 val has_intermediate_copies : t -> bool
+
+val has_unmodified_copy_or_parameter : t -> bool
+(** a copy or a by-value parameter that has not been modified yet, so that the end of the procedure
+    may still report it as unnecessary; [true] when that is not known *)
 
 val mark_intermediates_with_shared_source :
   (Exp.t * AbstractValue.t option) list -> AbductiveDomain.t -> t -> t

@@ -67,6 +67,9 @@ val dedup_reports :
 
 val procedure_matches_source : Tenv.t -> Procname.t -> bool
 
+val procedure_may_be_sink : Tenv.t -> Procname.t -> bool
+(** some call of the procedure may be a taint sink, whatever its actuals *)
+
 val propagate_to :
      PathContext.t
   -> Location.t

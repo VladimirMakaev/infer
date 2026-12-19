@@ -18,9 +18,9 @@ int deref_after_virtual_call_bad(Receiver& receiver, const AlwaysThrows& a) {
   return *p;
 }
 
-// Limitation: every path of the qualified target raises, which leaves it without a summary, and
-// force-continue then treats the call as unknown
-int FP_deref_after_qualified_call_ok(Receiver& receiver, const AlwaysThrows& a) {
+// the qualified call reaches the method, which raises on every path: the dereference is never
+// reached
+int deref_after_qualified_call_ok(Receiver& receiver, const AlwaysThrows& a) {
   receiver.Receiver::run(a);
   int* p = nullptr;
   return *p;

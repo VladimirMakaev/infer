@@ -26,3 +26,6 @@ val complete :
   Procname.t -> outcomes:string list -> dropped_disjuncts:int -> interrupted_loops:int -> unit
 
 val incomplete : Procname.t -> reason:string -> unit
+
+val quietly : (unit -> 'a) -> 'a
+(** run without observations from the procedure under analysis *)

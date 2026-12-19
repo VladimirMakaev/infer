@@ -3248,6 +3248,51 @@ let mk_is_node_unexplored proc_desc invariant_map =
       (not (has_continue_program disjs)) && significant_node node
 
 
+(** Did each path of a C++ procedure raise an exception that nothing in it can handle?
+
+    Such an exception only travels along exceptional edges and is dropped at the first normal one,
+    so the procedure ends up without any pre/post, which looks to its callers like a procedure the
+    analysis gave up on. The test is on the CFG, so that a path lost for any other reason (an
+    infeasible branch, a call that could not be applied) keeps the answer negative: once the nodes
+    whose every disjunct raised and that have no exceptional successor are taken out, neither the
+    exit node nor the exceptions sink may be reachable from the start node. A handler is not
+    connected from the calls that raise in its try block, so a procedure that has one is left out,
+    and so is a coroutine, whose exception is only raised in its caller once it is awaited. *)
+let every_path_raises proc_desc invariant_map =
+  Language.curr_language_is Clang
+  && (not (Procdesc.get_attributes proc_desc).ProcAttributes.is_cpp_coroutine)
+  && (not (PulseCallOperations.may_catch_exceptions proc_desc))
+  &&
+  let raises_only node =
+    List.is_empty (Procdesc.Node.get_exn node)
+    &&
+    match DisjunctiveAnalyzer.extract_post (Procdesc.Node.get_id node) invariant_map with
+    | Some ((_ :: _ as disjs), _) ->
+        List.for_all disjs ~f:(function ExceptionRaised _, _ -> true | _ -> false)
+    | _ ->
+        false
+  in
+  let is_end node =
+    Procdesc.Node.equal node (Procdesc.get_exit_node proc_desc)
+    || Option.exists (Procdesc.get_exn_sink proc_desc) ~f:(Procdesc.Node.equal node)
+  in
+  let visited = Procdesc.NodeHashSet.create 32 in
+  let raised = ref false in
+  let rec reaches_end node =
+    if Procdesc.NodeHashSet.mem visited node then false
+    else (
+      Procdesc.NodeHashSet.add node visited ;
+      if raises_only node then (
+        raised := true ;
+        false )
+      else
+        is_end node
+        || List.exists ~f:reaches_end (Procdesc.Node.get_succs node)
+        || List.exists ~f:reaches_end (Procdesc.Node.get_exn node) )
+  in
+  (not (reaches_end (Procdesc.get_start_node proc_desc))) && !raised
+
+
 let log_number_of_unreachable_nodes proc_desc ~is_node_unexplored =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let node_is_a_return node =
@@ -3408,6 +3453,23 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
       log_summary_count proc_name summary.PulseSummary.pre_post_list ;
     (* needed to record the stats corresponding to the metadata *)
     let metadata = DisjunctiveAnalyzer.get_cfg_metadata () in
+    let summary =
+      (* tell callers that the missing pre/post is an exception and not a gap in the analysis, so
+         that --pulse-force-continue does not carry on after the call *)
+      if
+        Config.pulse_force_continue
+        && List.is_empty summary.PulseSummary.pre_post_list
+        && Int.equal (AbstractInterpreter.DisjunctiveMetadata.dropped_disjuncts metadata) 0
+        && Int.equal (AbstractInterpreter.DisjunctiveMetadata.interrupted_loops metadata) 0
+        && (not
+              (PulseNonDisjunctiveDomain.Summary.has_dropped_disjuncts summary.PulseSummary.non_disj) )
+        && every_path_raises proc_desc invariant_map
+      then
+        { summary with
+          PulseSummary.non_disj=
+            PulseNonDisjunctiveDomain.Summary.set_every_path_raises summary.PulseSummary.non_disj }
+      else summary
+    in
     ( if Config.pulse_test_observability then
         let outcome = function
           | ContinueProgram _ ->
@@ -3451,10 +3513,37 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
       report_on_and_return_summaries exit_esink_summaries )
 
 
-let analyze specialization ({InterproceduralAnalysis.proc_desc} as analysis_data) =
-  let run () =
+let analyze specialization ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) =
+  let run analysis_data =
     PulseReport.with_specialization analysis_data specialization ~f:(fun () ->
         analyze_body specialization analysis_data )
+  in
+  let run () =
+    let summary = run analysis_data in
+    if not (PulseCallOperations.raised_like_callee ()) then summary
+    else
+      (* Some calls raised because every path of their callee raises, so that the code after them,
+         which cannot run, was neither analysed nor reported. The summary still needs those paths,
+         as they were before: a caller can catch the exception and go on with what this procedure
+         did before raising, which the analysis had approximated by carrying on after the call as
+         after an unknown one. Analyse the procedure again without these raises to get its
+         summary, keeping the mark of the first run and dropping the reports of the second. *)
+      let specialization_for_printing = DLS.get current_specialization in
+      AnalysisGlobalState.initialize proc_desc tenv ;
+      DLS.set current_specialization specialization_for_printing ;
+      PulseCallOperations.never_raise_like_callee () ;
+      let unreported = {analysis_data with err_log= Errlog.empty (); add_errlog= (fun _ _ -> ())} in
+      let summary_without_raises = PulseTestObservability.quietly (fun () -> run unreported) in
+      match (summary, summary_without_raises) with
+      | Some summary, Some summary_without_raises
+        when PulseNonDisjunctiveDomain.Summary.every_path_raises summary.PulseSummary.non_disj ->
+          Some
+            { summary_without_raises with
+              PulseSummary.non_disj=
+                PulseNonDisjunctiveDomain.Summary.set_every_path_raises
+                  summary_without_raises.PulseSummary.non_disj }
+      | _, summary_without_raises ->
+          summary_without_raises
   in
   if Config.pulse_test_observability then (
     PulseTestObservability.start proc_desc ;

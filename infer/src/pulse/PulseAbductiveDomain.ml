@@ -2308,6 +2308,13 @@ let get_unreachable_attributes astate =
     :> AbstractValue.t list )
 
 
+let has_allocated_not_freed astate =
+  BaseAddressAttributes.fold
+    (fun _ attributes found ->
+      found || Option.is_some (Attributes.get_allocated_not_freed attributes) )
+    (astate.post :> base_domain).attrs false
+
+
 let finalize_all_hack_builders = SafeAttributes.finalize_all_hack_builders
 
 exception NoLeak

@@ -711,6 +711,17 @@ module IntraDomElt = struct
       copy_map
 
 
+  let has_unmodified_copy_or_parameter {copy_map; parameter_map} =
+    CopyMap.exists
+      (fun _ (copy_spec : copy_spec_t) ->
+        match copy_spec with Copied _ -> true | Modified _ -> false )
+      copy_map
+    || ParameterMap.exists
+         (fun _ (parameter_spec : parameter_spec_t) ->
+           match parameter_spec with Unmodified _ -> true | Modified -> false )
+         parameter_map
+
+
   (* The order of evaluation of the arguments of a call is unspecified, so a variable that is copied
      into an intermediate for one argument and also used by another argument cannot be moved. *)
   let mark_intermediates_with_shared_source actuals astate ({copy_map} as astate_n) =
@@ -1066,6 +1077,10 @@ module IntraDom = struct
 
   let has_intermediate_copies = get ~default:false IntraDomElt.has_intermediate_copies
 
+  let has_unmodified_copy_or_parameter =
+    get ~default:true IntraDomElt.has_unmodified_copy_or_parameter
+
+
   let mark_intermediates_with_shared_source actuals astate =
     map (IntraDomElt.mark_intermediates_with_shared_source actuals astate)
 
@@ -1305,6 +1320,8 @@ let remove_var var = map_intra (IntraDom.remove_var var)
 
 let has_intermediate_copies {intra} = IntraDom.has_intermediate_copies intra
 
+let has_unmodified_copy_or_parameter {intra} = IntraDom.has_unmodified_copy_or_parameter intra
+
 let mark_intermediates_with_shared_source actuals astate =
   map_intra (IntraDom.mark_intermediates_with_shared_source actuals astate)
 
@@ -1420,9 +1437,31 @@ let join_to_astate astate non_disj =
 
 let astate_is_bottom {astate} = OverApproxDomain.is_bottom astate
 
+(** Why paths of the procedure may have no pre/post, as far as its callers need to know.
+
+    Summaries are stored with [Marshal], and this type replaced a boolean [has_dropped_disjuncts]:
+    the first two constructors are represented as [false] and [true] are, so a summary stored by an
+    older build reads with the meaning it was written with. They must stay first, in this order. *)
+type missing_posts =
+  | NoDroppedDisjuncts
+  | DroppedDisjuncts  (** the analysis abandoned some disjuncts *)
+  | EveryPathRaises
+      (** no disjunct was abandoned, and the procedure has no pre/post because each of its paths
+          raised an exception that nothing in it can handle *)
+
+let join_missing_posts missing_posts1 missing_posts2 =
+  match (missing_posts1, missing_posts2) with
+  | DroppedDisjuncts, _ | _, DroppedDisjuncts ->
+      DroppedDisjuncts
+  | EveryPathRaises, _ | _, EveryPathRaises ->
+      EveryPathRaises
+  | NoDroppedDisjuncts, NoDroppedDisjuncts ->
+      NoDroppedDisjuncts
+
+
 type summary =
   { transitive_info: InterDom.t
-  ; has_dropped_disjuncts: AbstractDomain.BooleanOr.t
+  ; missing_posts: missing_posts
   ; astate: AbductiveDomain.Summary.t AbstractDomain.Types.bottom_lifted
   ; move_operation_copies: AbstractDomain.BooleanOr.t
         (** the procedure is a move operation and copies rather than moves, so [std::move] into it
@@ -1441,15 +1480,26 @@ let make_summary proc_attributes location
       | _ ->
           (* TODO(join): we should be more lenient here *) Bottom )
   in
-  {transitive_info; has_dropped_disjuncts; astate; move_operation_copies= false}
+  { transitive_info
+  ; missing_posts= (if has_dropped_disjuncts then DroppedDisjuncts else NoDroppedDisjuncts)
+  ; astate
+  ; move_operation_copies= false }
+
+
+let summary_has_dropped_disjuncts {missing_posts} =
+  match missing_posts with
+  | DroppedDisjuncts ->
+      true
+  | NoDroppedDisjuncts | EveryPathRaises ->
+      false
 
 
 let apply_summary ~callee_pname ~call_loc ~skip_transitive_accesses (non_disj : t) summary =
   let non_disj =
     { non_disj with
       has_dropped_disjuncts=
-        AbstractDomain.BooleanOr.join non_disj.has_dropped_disjuncts summary.has_dropped_disjuncts
-    }
+        AbstractDomain.BooleanOr.join non_disj.has_dropped_disjuncts
+          (summary_has_dropped_disjuncts summary) }
   in
   map_inter
     (InterDom.apply_summary ~callee_pname ~call_loc ~skip_transitive_accesses
@@ -1462,33 +1512,38 @@ module Summary = struct
 
   let yojson_of_t {transitive_info} = InterDom.yojson_of_t transitive_info
 
-  let pp fmt {transitive_info; has_dropped_disjuncts; astate; move_operation_copies} =
+  let pp fmt {transitive_info; missing_posts; astate; move_operation_copies} =
     F.fprintf fmt "over-approx:@[%a@]@\n%a%s%s"
       (AbstractDomain.BottomLiftedUtils.pp AbductiveDomain.Summary.pp)
       astate InterDom.pp transitive_info
-      (if has_dropped_disjuncts then " (some disjuncts dropped)" else "")
+      ( match missing_posts with
+      | NoDroppedDisjuncts ->
+          ""
+      | DroppedDisjuncts ->
+          " (some disjuncts dropped)"
+      | EveryPathRaises ->
+          " (every path raises)" )
       (if move_operation_copies then " (move operation copies)" else "")
 
 
   let bottom =
     { transitive_info= InterDom.bottom
-    ; has_dropped_disjuncts= AbstractDomain.BooleanOr.bottom
+    ; missing_posts= NoDroppedDisjuncts
     ; astate= Bottom
     ; move_operation_copies= AbstractDomain.BooleanOr.bottom }
 
 
   let join
       { transitive_info= transitive_info1
-      ; has_dropped_disjuncts= has_dropped_disjuncts1
+      ; missing_posts= missing_posts1
       ; astate= astate1
       ; move_operation_copies= move_operation_copies1 }
       { transitive_info= transitive_info2
-      ; has_dropped_disjuncts= has_dropped_disjuncts2
+      ; missing_posts= missing_posts2
       ; astate= astate2
       ; move_operation_copies= move_operation_copies2 } =
     { transitive_info= InterDom.join transitive_info1 transitive_info2
-    ; has_dropped_disjuncts=
-        AbstractDomain.BooleanOr.join has_dropped_disjuncts1 has_dropped_disjuncts2
+    ; missing_posts= join_missing_posts missing_posts1 missing_posts2
     ; astate= AbstractDomain.BottomLiftedUtils.join PulseJoin.join_summaries astate1 astate2
     ; move_operation_copies=
         AbstractDomain.BooleanOr.join move_operation_copies1 move_operation_copies2 }
@@ -1498,11 +1553,26 @@ module Summary = struct
     match transitive_info with Top -> None | NonTop transitive_info -> Some transitive_info
 
 
-  let has_dropped_disjuncts {has_dropped_disjuncts} = has_dropped_disjuncts
+  let has_dropped_disjuncts = summary_has_dropped_disjuncts
 
   let get_pre_post {astate} = astate
 
   let set_move_operation_copies move_operation_copies summary = {summary with move_operation_copies}
 
   let move_operation_copies {move_operation_copies} = move_operation_copies
+
+  let set_every_path_raises ({missing_posts} as summary) =
+    match missing_posts with
+    | NoDroppedDisjuncts ->
+        {summary with missing_posts= EveryPathRaises}
+    | DroppedDisjuncts | EveryPathRaises ->
+        summary
+
+
+  let every_path_raises {missing_posts} =
+    match missing_posts with
+    | EveryPathRaises ->
+        true
+    | NoDroppedDisjuncts | DroppedDisjuncts ->
+        false
 end

@@ -19,8 +19,17 @@ let proc_fields proc_name =
   ; ("procedure", `String (Procname.to_string proc_name)) ]
 
 
+(* not for the procedures analysed on demand meanwhile, which start with [false] *)
+let quiet = AnalysisGlobalState.make_dls ~init:(fun () -> false)
+
+let quietly f =
+  let saved = DLS.get quiet in
+  DLS.set quiet true ;
+  Fun.protect ~finally:(fun () -> DLS.set quiet saved) f
+
+
 let emit proc_name event fields =
-  if Config.pulse_test_observability then
+  if Config.pulse_test_observability && not (DLS.get quiet) then
     StatsLogging.log_message ~label:"pulse_test_observation"
       ~message:
         (Yojson.Basic.to_string

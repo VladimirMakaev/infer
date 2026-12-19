@@ -464,6 +464,10 @@ val reachable_addresses_from :
 val get_unreachable_attributes : t -> AbstractValue.t list
 (** collect the addresses that have attributes but are unreachable in the current post-condition *)
 
+val has_allocated_not_freed : t -> bool
+(** some address of the current post-condition was allocated and not freed, so that a leak may still
+    be reported for it *)
+
 val finalize_all_hack_builders : t -> t
 
 val mark_potential_leaks : Location.t -> dead_roots:Var.t list -> t -> t

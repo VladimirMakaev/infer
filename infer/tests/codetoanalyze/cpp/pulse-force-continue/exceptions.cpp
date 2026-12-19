@@ -51,33 +51,33 @@ void copy_may_throw(const MayThrow& m) { MayThrow copy(m); }
 
 void substr_past_end() { (void)std::string_view("ab").substr(5); }
 
-// Limitation: every path of the helper raises, which leaves it without a summary, and
-// force-continue then treats the call as unknown
-int FP_deref_after_helper_throws_ok(const AlwaysThrows& a) {
+// every path of the helper raises, so the code after the call is never reached: force-continue
+// must not treat the call as unknown
+int deref_after_helper_throws_ok(const AlwaysThrows& a) {
   copy_always_throws(a);
   int* p = nullptr;
   return *p;
 }
 
-int FP_deref_after_helper_of_helper_throws_ok(const AlwaysThrows& a) {
+int deref_after_helper_of_helper_throws_ok(const AlwaysThrows& a) {
   call_copy_always_throws(a);
   int* p = nullptr;
   return *p;
 }
 
-int FP_deref_after_member_copy_throws_ok(const Holder& h) {
+int deref_after_member_copy_throws_ok(const Holder& h) {
   Holder copy(h);
   int* p = nullptr;
   return *p;
 }
 
-int FP_deref_after_implicit_member_copy_throws_ok(const ImplicitHolder& h) {
+int deref_after_implicit_member_copy_throws_ok(const ImplicitHolder& h) {
   ImplicitHolder copy(h);
   int* p = nullptr;
   return *p;
 }
 
-int FP_deref_after_substr_helper_throws_ok() {
+int deref_after_substr_helper_throws_ok() {
   substr_past_end();
   int* p = nullptr;
   return *p;
@@ -297,8 +297,8 @@ int deref_after_call_null_out_caught_bad(const AlwaysThrows& a) {
   return *p;
 }
 
-// Limitation: the helper raises on every path, and force-continue carries on after the call
-int FP_deref_after_null_out_throws_ok(const AlwaysThrows& a) {
+// the helper raises on every path, so the dereference is never reached
+int deref_after_null_out_throws_ok(const AlwaysThrows& a) {
   int x = 0;
   int* p = &x;
   null_out_then_throw(&p, a);

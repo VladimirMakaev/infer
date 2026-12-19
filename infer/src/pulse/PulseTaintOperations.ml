@@ -942,3 +942,17 @@ let taint_initial tenv (proc_attrs : ProcAttributes.t) astate0 =
 let procedure_matches_source tenv procname =
   TaintItemMatcher.procedure_matches tenv source_procedure_matchers procname []
   |> List.is_empty |> not
+
+
+let procedure_may_be_sink tenv procname =
+  (not (List.is_empty sink_procedure_matchers))
+  &&
+  (* the actuals are not known here: drop the constraints on them, so as to answer yes whenever
+     some call of [procname] could match *)
+  let matchers =
+    List.map sink_procedure_matchers ~f:(fun (matcher : Unit.procedure_unit) ->
+        {matcher with arguments= []} )
+  in
+  TaintItemMatcher.procedure_matches tenv matchers ?proc_attributes:(IRAttributes.load procname)
+    procname []
+  |> List.is_empty |> not
