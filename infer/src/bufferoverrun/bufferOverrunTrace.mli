@@ -31,6 +31,9 @@ module Set : sig
 
   val call : Location.t -> traces_caller:t -> traces_callee:t -> t
   (** Merge traces of [traces_caller] and [traces_callee] *)
+
+  val exists_elem : f:(elem -> bool) -> t -> bool
+  (** Check if a trace of the set has an element that satisfies [f] *)
 end
 
 (** Trace set with issue information *)

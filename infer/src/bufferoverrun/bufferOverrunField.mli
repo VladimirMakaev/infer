@@ -48,6 +48,11 @@ val cpp_collection_internal_array : Fieldname.t
 val is_cpp_vector_elem : Fieldname.t -> bool
 (** Check if the field is for C++ vector's elements *)
 
+val cpp_vector_iterator_origin : Fieldname.t
+(** Virtual field under the elements field of a C++ vector. An iterator that [begin] or [end] of the
+    vector returns points to it, which records the vector the iterator comes from; it holds no
+    value. *)
+
 val is_java_collection_internal_array : Fieldname.t -> bool
 (** Check if the field is for Java collection's elements *)
 

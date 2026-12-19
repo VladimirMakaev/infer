@@ -860,9 +860,27 @@ module Prune = struct
           else
             let prune_target val_prune astate =
               let lhs' = val_prune lhs rhs in
-              let array_v' =
-                Val.set_array_length location ~length:(Val.minus_a lhs' (Val.of_int_lit i)) array_v
+              let length =
+                let length = Val.minus_a lhs' (Val.of_int_lit i) in
+                let traces = Val.get_traces array_v in
+                (* a C++ container size that an unknown callee may have changed stays known as
+                   such: [BoUtils.Exec.forget_container_emptiness] traces it [Through], and the
+                   models do not give it to another container *)
+                if
+                  Language.curr_language_is Clang
+                  && TraceSet.exists_elem traces ~f:(function
+                    | BufferOverrunTrace.Through ->
+                        true
+                    | _ ->
+                        false )
+                then
+                  Val.of_itv
+                    ~traces:
+                      (TraceSet.add_elem location BufferOverrunTrace.Through (Val.get_traces length))
+                    (Val.get_itv length)
+                else length
               in
+              let array_v' = Val.set_array_length location ~length array_v in
               let pruning_exp = make_pruning_exp ~lhs:lhs' ~rhs in
               (update_mem_in_prune lv array_v' ~pruning_exp astate, lhs', pruning_exp)
             in

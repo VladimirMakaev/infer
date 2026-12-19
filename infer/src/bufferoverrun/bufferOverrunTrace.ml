@@ -100,6 +100,15 @@ module BoTrace = struct
 
   let has_unknown = final_exists ~f:(function UnknownFrom _ -> true)
 
+  let rec elem_exists ~f = function
+    | Empty | Final _ ->
+        false
+    | Elem {kind= elem; from} ->
+        f elem || elem_exists ~f from
+    | Call {caller; callee} ->
+        elem_exists ~f caller || elem_exists ~f callee
+
+
   let exists_str ~f =
     let rec helper = function
       | Empty | Final _ ->
@@ -191,6 +200,8 @@ module Set = struct
 
 
   let has_unknown t = exists BoTrace.has_unknown t
+
+  let exists_elem ~f t = exists (BoTrace.elem_exists ~f) t
 
   let exists_str ~f t = exists (BoTrace.exists_str ~f) t
 

@@ -450,12 +450,15 @@ module Val = struct
   let is_pointer_to_non_array x = (not (PowLoc.is_bot x.powloc)) && ArrayBlk.is_bot x.arrayblk
 
   (* In the pointer arithmetics, it returns top, if we cannot
-     precisely follow the physical memory model, e.g., (&x + 1). *)
+     precisely follow the physical memory model, e.g., (&x + 1). A pointer that may also point to a
+     non-array, e.g., (b ? &x : a) + 1, keeps that alternative as top. *)
   let lift_pi : (ArrayBlk.t -> Itv.t -> ArrayBlk.t) -> t -> t -> t =
    fun f x y ->
     let traces = TraceSet.join x.traces y.traces in
     if is_pointer_to_non_array x then {bot with itv= Itv.top; traces}
-    else {bot with arrayblk= f x.arrayblk y.itv; traces}
+    else
+      let itv = if PowLoc.is_bot x.powloc || PowLoc.is_unknown x.powloc then Itv.bot else Itv.top in
+      {bot with itv; arrayblk= f x.arrayblk y.itv; traces}
 
 
   let plus_pi : t -> t -> t = fun x y -> lift_pi ArrayBlk.plus_offset x y
