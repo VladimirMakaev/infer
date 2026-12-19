@@ -974,6 +974,15 @@ module MemPure = struct
   let fold f m init = fold (fun k range acc -> f k (MVal.get_val range) acc) m init
 end
 
+(** [l] is a member of a union, directly or through the fields it is in *)
+let rec in_union (l : Loc.t) =
+  match l with
+  | BoField.Prim _ ->
+      false
+  | BoField.Field {prefix; fn= f} | BoField.StarField {prefix; last_field= f} ->
+      Typ.Name.is_union (Fieldname.get_class_name f) || in_union prefix
+
+
 module AliasTarget = struct
   (* [Eq]: The value of alias target is exactly the same to the alias key.
 
@@ -988,11 +997,16 @@ module AliasTarget = struct
         F.pp_print_string fmt ">="
 
 
+  (** the integer in [[lb, ub]] that [callee] writes when it succeeds *)
+  type success_output = {callee: Procname.t; lb: IntLit.t; ub: IntLit.t} [@@deriving compare, equal]
+
   type t =
     | Simple of {i: IntLit.t; java_tmp: Loc.t option}
     | Empty
     | Size of {alias_typ: alias_typ; i: IntLit.t; java_tmp: Loc.t option}
     | Fgets
+    | WrittenOnSuccess of success_output
+    | SuccessOutput of success_output
     | IteratorSimple of {i: IntLit.t; java_tmp: Loc.t option}
     | IteratorOffset of {alias_typ: alias_typ; i: IntLit.t; java_tmp: Loc.t option}
     | IteratorHasNext of {java_tmp: Loc.t option}
@@ -1021,6 +1035,12 @@ module AliasTarget = struct
             pp_intlit i
       | Fgets ->
           F.fprintf fmt "%t=fgets(%t)" pp_lhs pp_rhs
+      | WrittenOnSuccess {callee; lb; ub} ->
+          F.fprintf fmt "%t=%a(..., %t in [%a, %a])" pp_lhs Procname.pp callee pp_rhs IntLit.pp lb
+            IntLit.pp ub
+      | SuccessOutput {callee; lb; ub} ->
+          F.fprintf fmt "%t=output of %a(%t) in [%a, %a]" pp_lhs Procname.pp callee pp_rhs IntLit.pp
+            lb IntLit.pp ub
       | IteratorSimple {i; java_tmp} ->
           F.fprintf fmt "iterator offset(%t%a)=%t%a" pp_lhs pp_java_tmp java_tmp pp_rhs pp_intlit i
       | IteratorOffset {alias_typ; i; java_tmp} ->
@@ -1051,6 +1071,8 @@ module AliasTarget = struct
     | Size {java_tmp= None}
     | Empty
     | Fgets
+    | WrittenOnSuccess _
+    | SuccessOutput _
     | IteratorSimple {java_tmp= None}
     | IteratorOffset {java_tmp= None}
     | IteratorHasNext {java_tmp= None}
@@ -1071,6 +1093,8 @@ module AliasTarget = struct
         Size {alias_typ; i; java_tmp= Option.bind java_tmp ~f}
     | Fgets ->
         Fgets
+    | WrittenOnSuccess _ | SuccessOutput _ ->
+        x
     | IteratorSimple {i; java_tmp} ->
         IteratorSimple {i; java_tmp= Option.bind java_tmp ~f}
     | IteratorOffset {alias_typ; i; java_tmp} ->
@@ -1141,6 +1165,8 @@ module AliasTarget = struct
 
   let is_size = function Size _ | IteratorOffset _ -> true | _ -> false
 
+  let is_success_effect = function WrittenOnSuccess _ | SuccessOutput _ -> true | _ -> false
+
   let incr_size_alias x =
     match x with
     | Size {alias_typ; i} ->
@@ -1206,6 +1232,22 @@ module AliasTargets = struct
   let forget l x =
     let not_use_l k v = not (KeyRhs.equal l k || AliasTarget.use_loc l v) in
     filter not_use_l x
+
+
+  let forget_all_success_effects x =
+    if exists (fun _ -> AliasTarget.is_success_effect) x then
+      filter (fun _ v -> not (AliasTarget.is_success_effect v)) x
+    else x
+
+
+  (** a write to one of [locs] overwrites [k] or a field it is in *)
+  let overwrites locs k =
+    PowLoc.exists (fun loc -> Loc.equal loc k || Loc.is_trans_field_of ~loc ~field_loc:k) locs
+
+
+  let forget_success_effects locs x =
+    let overlaps k v = AliasTarget.is_success_effect v && overwrites locs k in
+    if exists overlaps x then filter (fun k v -> not (overlaps k v)) x else x
 
 
   let forget_size_alias arr_locs x =
@@ -1318,6 +1360,58 @@ module AliasMap = struct
     M.mapi forget1 x
 
 
+  let forget_all_success_effects : t -> t = M.map AliasTargets.forget_all_success_effects
+
+  (** Forget the success effects on what a write to one of [locs] overwrites: the effects on these
+      locations and their fields, and those tied to a result stored there *)
+  let forget_success_effects : PowLoc.t -> t -> t =
+   fun locs x ->
+    let forget1 k tgts =
+      match (k : KeyLhs.t) with
+      | LocKey l when AliasTargets.overwrites locs l ->
+          AliasTargets.forget_all_success_effects tgts
+      | _ ->
+          AliasTargets.forget_success_effects locs tgts
+    in
+    M.mapi forget1 x
+
+
+  let written_on_success_targets tgts =
+    AliasTargets.fold
+      (fun rhs tgt acc ->
+        match tgt with AliasTarget.WrittenOnSuccess out -> (rhs, out) :: acc | _ -> acc )
+      tgts []
+
+
+  (** The locations written only on success by the call whose result [id] holds *)
+  let find_written_on_success : Ident.t -> t -> (Loc.t * AliasTarget.success_output) list =
+   fun id x -> written_on_success_targets (find_id id x)
+
+
+  (** [id] is loaded from [loc]: it holds the result stored there *)
+  let load_written_on_success : Ident.t -> Loc.t -> t -> t =
+   fun id loc x ->
+    List.fold
+      (written_on_success_targets (find (KeyLhs.LocKey loc) x))
+      ~init:x
+      ~f:(fun acc (rhs, out) ->
+        add_alias ~lhs:(KeyLhs.of_id id) ~rhs (AliasTarget.WrittenOnSuccess out) acc )
+
+
+  let mark_success_output : Loc.t -> AliasTarget.success_output -> t -> t =
+   fun loc out x ->
+    forget loc x |> add_alias ~lhs:(KeyLhs.LocKey loc) ~rhs:loc (AliasTarget.SuccessOutput out)
+
+
+  let find_success_output : Loc.t -> t -> AliasTarget.success_output option =
+   fun loc x ->
+    match AliasTargets.find_opt loc (find (KeyLhs.LocKey loc) x) with
+    | Some (AliasTarget.SuccessOutput out) ->
+        Some out
+    | _ ->
+        None
+
+
   let store : Loc.t -> Ident.t -> t -> t =
    fun l id x ->
     let tgts = find_id id x in
@@ -1329,6 +1423,9 @@ module AliasMap = struct
             add_alias ~lhs:(KeyLhs.of_id id) ~rhs:l (AliasTarget.Simple {i; java_tmp= Some rhs}) acc
             |> add_alias ~lhs:(KeyLhs.of_loc rhs) ~rhs:l (AliasTarget.Simple {i; java_tmp= None})
         | AliasTarget.IteratorNextObject _ | AliasTarget.IteratorSimple _ ->
+            add_alias ~lhs:(KeyLhs.of_loc l) ~rhs tgt acc
+        | AliasTarget.WrittenOnSuccess _ when not (in_union l) ->
+            (* a store to another member of a union would change the result *)
             add_alias ~lhs:(KeyLhs.of_loc l) ~rhs tgt acc
         | _ ->
             acc
@@ -1551,7 +1648,10 @@ module Alias = struct
           (** The list of addresses that were assigned to a return variable of a function. All
               locations reachable from these addresses need to be kept in the abstract state. *)
     ; cpp_iterator_cmp: CppIteratorCmp.t
-    ; cpp_iter_begin_or_end: CppIterBeginOrEnd.t }
+    ; cpp_iter_begin_or_end: CppIterBeginOrEnd.t
+    ; success_effects: AbstractDomain.BooleanOr.t
+          (** [map] may hold [WrittenOnSuccess] or [SuccessOutput] aliases: when false, transfer
+              functions need not look for them *) }
   [@@deriving abstract_domain]
 
   let pp fmt x =
@@ -1565,7 +1665,8 @@ module Alias = struct
     { map= AliasMap.empty
     ; ret= AliasRet.empty
     ; cpp_iterator_cmp= CppIteratorCmp.empty
-    ; cpp_iter_begin_or_end= CppIterBeginOrEnd.empty }
+    ; cpp_iter_begin_or_end= CppIterBeginOrEnd.empty
+    ; success_effects= false }
 
 
   let lift_map : (AliasMap.t -> AliasMap.t) -> t -> t = fun f a -> {a with map= f a.map}
@@ -1582,9 +1683,14 @@ module Alias = struct
    fun id loc tgt -> lift_map (AliasMap.load id loc tgt)
 
 
+  let forget_success_effects : PowLoc.t -> t -> t =
+   fun locs a -> if a.success_effects then lift_map (AliasMap.forget_success_effects locs) a else a
+
+
   let store_simple : Loc.t -> Exp.t -> t -> t =
    fun loc e prev ->
     let a = lift_map (AliasMap.forget loc) prev in
+    let a = if a.success_effects then forget_success_effects (PowLoc.singleton loc) a else a in
     match e with
     | Exp.Var l ->
         let a = lift_map (AliasMap.store loc l) a in
@@ -1609,6 +1715,37 @@ module Alias = struct
     | _ ->
         a
 
+
+  let written_on_success : Ident.t -> AliasTarget.success_output -> Loc.t -> t -> t =
+   fun id out loc a ->
+    {(load id loc (AliasTarget.WrittenOnSuccess out) a) with success_effects= true}
+
+
+  let forget_all_success_effects : t -> t =
+   fun a ->
+    if a.success_effects then
+      {a with map= AliasMap.forget_all_success_effects a.map; success_effects= false}
+    else a
+
+
+  let find_written_on_success : Ident.t -> t -> (Loc.t * AliasTarget.success_output) list =
+   fun id a -> if a.success_effects then AliasMap.find_written_on_success id a.map else []
+
+
+  let load_written_on_success : Ident.t -> Loc.t -> t -> t =
+   fun id loc a ->
+    if a.success_effects then lift_map (AliasMap.load_written_on_success id loc) a else a
+
+
+  let mark_success_output : Loc.t -> AliasTarget.success_output -> t -> t =
+   fun loc out a -> {(lift_map (AliasMap.mark_success_output loc out) a) with success_effects= true}
+
+
+  let find_success_output : Loc.t -> t -> AliasTarget.success_output option =
+   fun loc a -> if a.success_effects then AliasMap.find_success_output loc a.map else None
+
+
+  let remove_id : Ident.t -> t -> t = fun id -> lift_map (AliasMap.remove (KeyLhs.of_id id))
 
   let update_size_alias locs a ~f = PowLoc.fold f locs a
 
@@ -2322,6 +2459,22 @@ module MemReach = struct
    fun id locs m -> {m with alias= Alias.fgets id locs m.alias}
 
 
+  let written_on_success_alias : Ident.t -> AliasTarget.success_output -> Loc.t -> t -> t =
+   fun id out loc m -> {m with alias= Alias.written_on_success id out loc m.alias}
+
+
+  let find_written_on_success : Ident.t -> _ t0 -> (Loc.t * AliasTarget.success_output) list =
+   fun id m -> Alias.find_written_on_success id m.alias
+
+
+  let forget_all_success_effects : t -> t =
+   fun m -> {m with alias= Alias.forget_all_success_effects m.alias}
+
+
+  let forget_success_effects : PowLoc.t -> t -> t =
+   fun locs m -> {m with alias= Alias.forget_success_effects locs m.alias}
+
+
   let incr_size_alias locs m = {m with alias= Alias.incr_size_alias locs m.alias}
 
   let incr_or_not_size_alias locs m = {m with alias= Alias.incr_or_not_size_alias locs m.alias}
@@ -2534,6 +2687,42 @@ module MemReach = struct
    fun formals locs m ->
     let is_formal pvar = List.exists formals ~f:(fun (formal, _) -> Pvar.equal pvar formal) in
     get_reachable_locs_from_aux ~f:is_formal locs m
+
+
+  (** [callee] succeeded, so [loc] holds the integer it wrote. [loc] keeps its old value in the
+      memory, which a join with a path where [callee] failed keeps; only loads on paths where it
+      succeeded see the written value (see [load_success_effects]). *)
+  let mark_success_output : Loc.t -> AliasTarget.success_output -> t -> t =
+   fun loc out m ->
+    let v = find loc m in
+    if
+      AbsLoc.can_strong_update (PowLoc.singleton loc)
+      && PowLoc.is_bot (Val.get_pow_loc v)
+      && ArrayBlk.is_bot (Val.get_array_blk v)
+    then {m with alias= Alias.mark_success_output loc out m.alias}
+    else m
+
+
+  let load_success_effects : Ident.t -> keeps_int:bool -> location:Location.t -> PowLoc.t -> t -> t
+      =
+   fun id ~keeps_int ~location locs m ->
+    match PowLoc.is_singleton_or_more locs with
+    | IContainer.Singleton loc -> (
+      match Alias.find_success_output loc m.alias with
+      | Some {callee; lb; ub} ->
+          (* without the alias from [id] to [loc], pruning [id] does not prune the old value that a
+             join with a failure path reads *)
+          let traces = Trace.(Set.singleton_final location (UnknownFrom (Some callee))) in
+          let itv = Itv.join (Itv.of_int_lit lb) (Itv.of_int_lit ub) in
+          let m = add_stack (Loc.of_id id) (Val.of_itv ~traces itv) m in
+          {m with alias= Alias.remove_id id m.alias}
+      | None when keeps_int ->
+          (* [id] holds the result stored in [loc] *)
+          {m with alias= Alias.load_written_on_success id loc m.alias}
+      | None ->
+          m )
+    | _ ->
+        m
 
 
   let range :
@@ -2792,6 +2981,30 @@ module Mem = struct
 
   let fgets_alias : Ident.t -> PowLoc.t -> t -> t =
    fun id locs -> map ~f:(MemReach.fgets_alias id locs)
+
+
+  let written_on_success_alias : Ident.t -> AliasTarget.success_output -> Loc.t -> t -> t =
+   fun id out loc -> map ~f:(MemReach.written_on_success_alias id out loc)
+
+
+  let find_written_on_success : Ident.t -> _ t0 -> (Loc.t * AliasTarget.success_output) list =
+   fun id -> f_lift_default ~default:[] (MemReach.find_written_on_success id)
+
+
+  let forget_success_effects : PowLoc.t -> t -> t =
+   fun locs -> map ~f:(MemReach.forget_success_effects locs)
+
+
+  let forget_all_success_effects : t -> t = map ~f:MemReach.forget_all_success_effects
+
+  let mark_success_output : Loc.t -> AliasTarget.success_output -> t -> t =
+   fun loc out -> map ~f:(MemReach.mark_success_output loc out)
+
+
+  let load_success_effects : Ident.t -> keeps_int:bool -> location:Location.t -> PowLoc.t -> t -> t
+      =
+   fun id ~keeps_int ~location locs ->
+    map ~f:(MemReach.load_success_effects id ~keeps_int ~location locs)
 
 
   let incr_size_alias locs = map ~f:(MemReach.incr_size_alias locs)

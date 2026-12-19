@@ -317,6 +317,9 @@ module AliasTarget : sig
             is an alias between [%r] and [size(x)+i] with the [Le] type, it means [size(x)+i <= %r].
         *)
 
+  (** the integer in [[lb, ub]] that [callee] writes when it succeeds *)
+  type success_output = {callee: Procname.t; lb: IntLit.t; ub: IntLit.t}
+
   (** Relations between values of logical variables(registers) and program variables *)
   type t =
     | Simple of {i: IntLit.t; java_tmp: AbsLoc.Loc.t option}
@@ -340,6 +343,17 @@ module AliasTarget : sig
     | Fgets
         (** This is for pruning return values of [fgets]. If the result of [fgets] is not null, the
             length of return value will be pruned to greater than or equal to 1. *)
+    | WrittenOnSuccess of success_output
+        (** [%r=callee(..., &l)] where [callee] fails with -1 and writes the integer [l] only when
+            it succeeds, as [ioctl] does for some requests. [l] keeps its value at the call. A
+            branch whose condition on [%r], or on an [int] it was stored in and loaded from,
+            excludes -1 marks [l] with [SuccessOutput]. Writes to [l] or to the stored result drop
+            the alias, and so does any call. *)
+    | SuccessOutput of success_output
+        (** [l -> {l: SuccessOutput}]: on every path here [callee] succeeded and wrote [l], so a
+            load of [l] gets a value in [[lb, ub]]. The memory keeps the old value of [l], so a join
+            with a path where [callee] failed, which drops this alias, reads the old value. Writes
+            to [l] and calls drop the alias. *)
     | IteratorSimple of {i: IntLit.t; java_tmp: AbsLoc.Loc.t option}
         (** This is for tracking a relation between an iterator offset and an integer value. If [%r]
             has an alias to [IteratorSimple {l; i}], which means that [%r's iterator offset] is same
@@ -595,6 +609,30 @@ module Mem : sig
 
   val fgets_alias : Ident.t -> AbsLoc.PowLoc.t -> t -> t
   (** Set [fgets] alias between an ident and an abstract location *)
+
+  val written_on_success_alias : Ident.t -> AliasTarget.success_output -> AbsLoc.Loc.t -> t -> t
+  (** Set a [WrittenOnSuccess] alias between the result of a call and the location it writes only
+      when it succeeds *)
+
+  val find_written_on_success : Ident.t -> _ t0 -> (AbsLoc.Loc.t * AliasTarget.success_output) list
+  (** The [WrittenOnSuccess] targets of an ident *)
+
+  val forget_all_success_effects : t -> t
+  (** Forget every [WrittenOnSuccess] and [SuccessOutput] alias *)
+
+  val forget_success_effects : AbsLoc.PowLoc.t -> t -> t
+  (** Forget the [WrittenOnSuccess] and [SuccessOutput] aliases that a write to the given locations
+      invalidates *)
+
+  val mark_success_output : AbsLoc.Loc.t -> AliasTarget.success_output -> t -> t
+  (** The call succeeded: mark the location, if it holds an integer and can be strongly updated *)
+
+  val load_success_effects :
+    Ident.t -> keeps_int:bool -> location:Location.t -> AbsLoc.PowLoc.t -> t -> t
+  (** After loading the ident from the locations, if they are one location: if it is marked
+      [SuccessOutput], the ident gets the written value; otherwise, if [keeps_int] (the load does
+      not convert the value), the ident gets the [WrittenOnSuccess] aliases of a result stored there
+  *)
 
   val apply_latest_prune : Exp.t -> t -> t * PrunePairs.t
   (** Apply latest_prunes when given [e : Exp.t] is true. It returns pruned memory and pairs of

@@ -428,10 +428,125 @@ module TransferFunctions = struct
     else mem
 
 
+  (* Linux [BLKSSZGET] is [_IO(0x12, 104)], 0x1268 where [_IO] sets no direction bits (arm, arm64,
+     riscv, x86). On success the kernel writes the logical block size of the device as an [int] and
+     returns 0: a power of two from 512 to at most 64 KiB on these architectures. On failure it
+     returns -1 and writes nothing. *)
+  let ioctl_blksszget = Z.of_int 0x1268
+
+  let int_max = Z.of_int32 Int32.max_value
+
+  let in_range c = Option.some_if (Z.geq c Z.zero && Z.leq c int_max) c
+
+  (* The request is a constant, usually built by the [_IO] macros out of shifts and ors, which the
+     interval domain does not fold. Values stay in [\[0, INT_MAX\]] and a cast must keep its
+     operand, so the result is the one of the C expression in any integer type of 32 bits or more. *)
+  let rec ioctl_request_of_exp (e : Exp.t) : Z.t option =
+    let open IOption.Let_syntax in
+    match e with
+    | Exp.Const (Cint i) ->
+        in_range (IntLit.to_big_int i)
+    | Exp.Cast ({desc= Tint ikind}, e) ->
+        let* c = ioctl_request_of_exp e in
+        let max_of_kind =
+          match (ikind : Typ.ikind) with
+          | IBool ->
+              Z.one
+          | IChar | ISChar | IUChar ->
+              Z.of_int 127
+          | IShort | IUShort ->
+              Z.of_int 32767
+          | IInt | IUInt | ILong | IULong | ILongLong | IULongLong | I128 | IU128 ->
+              int_max
+        in
+        Option.some_if (Z.leq c max_of_kind) c
+    | Exp.BinOp (op, e1, e2) -> (
+        let* a = ioctl_request_of_exp e1 in
+        let* b = ioctl_request_of_exp e2 in
+        let shift f = if Z.lt b (Z.of_int 31) then in_range (f a (Z.to_int b)) else None in
+        match op with
+        | Shiftlt ->
+            shift Z.shift_left
+        | Shiftrt ->
+            shift Z.shift_right
+        | BOr ->
+            Some (Z.logor a b)
+        | BAnd ->
+            Some (Z.logand a b)
+        | PlusA _ ->
+            in_range (Z.add a b)
+        | MinusA _ ->
+            in_range (Z.sub a b)
+        | Mult _ ->
+            in_range (Z.mul a b)
+        | _ ->
+            None )
+    | _ ->
+        None
+
+
+  (* [loc] is an [int] or [unsigned int] that only this procedure can name: a local, or a field of
+     a local that is not in a union *)
+  let is_local_int_object pdesc tenv (loc : Loc.t) =
+    let open IOption.Let_syntax in
+    let local_typ pvar =
+      if Pvar.is_global pvar then None
+      else
+        List.find_map (Procdesc.get_locals pdesc) ~f:(fun {ProcAttributes.name; typ} ->
+            Option.some_if (Mangled.equal name (Pvar.get_name pvar)) typ )
+    in
+    let field_typ fn =
+      let class_name = Fieldname.get_class_name fn in
+      if Typ.Name.is_union class_name then None
+      else
+        let* {Struct.fields} = Tenv.lookup tenv class_name in
+        List.find_map fields ~f:(fun {Struct.name; typ} ->
+            Option.some_if (Fieldname.equal name fn) typ )
+    in
+    let rec object_typ : Loc.t -> Typ.t option = function
+      | BufferOverrunField.Prim (Loc.Var (Var.ProgramVar pvar)) ->
+          local_typ pvar
+      | BufferOverrunField.Field {prefix; fn} ->
+          let* _ = object_typ prefix in
+          field_typ fn
+      | _ ->
+          None
+    in
+    match object_typ loc with Some {desc= Tint (IInt | IUInt)} -> true | _ -> false
+
+
+  (* Such an [ioctl] call ties its result to the integer it writes on success: the integer keeps
+     its value at the call, and a prune of the result that excludes -1 marks it as written (see
+     [Sem.Prune]). Code reading it where [ioctl] failed, or without checking, still reads the old
+     value. *)
+  let ioctl_written_on_success pdesc tenv callee_pname (id, _) args mem =
+    match args with
+    | [_; (request, _); (out, _)]
+      when Procname.is_c callee_pname
+           && String.equal
+                (QualifiedCppName.to_qual_string (Procname.get_qualifiers callee_pname))
+                "ioctl"
+           && Option.exists (ioctl_request_of_exp request) ~f:(Z.equal ioctl_blksszget) -> (
+        let locs = Sem.eval_locs out mem in
+        match PowLoc.is_singleton_or_more locs with
+        | IContainer.Singleton loc
+          when AbsLoc.can_strong_update locs && is_local_int_object pdesc tenv loc ->
+            let out =
+              {Dom.AliasTarget.callee= callee_pname; lb= IntLit.of_int 512; ub= IntLit.of_int 65536}
+            in
+            Dom.Mem.written_on_success_alias id out loc mem
+        | _ ->
+            mem )
+    | _ ->
+        mem
+
+
   let call
       {interproc= {proc_desc= pdesc; tenv}; get_summary; get_formals; oenv= {integer_type_widths}}
       node location ((id, _) as ret) callee_pname args captured_vars mem =
-    let mem = Dom.Mem.add_stack_loc (Loc.of_id id) mem in
+    (* a callee can overwrite what [ioctl] wrote: through its arguments, globals or pointers they
+       reach *)
+    let mem = Dom.Mem.add_stack_loc (Loc.of_id id) mem |> Dom.Mem.forget_all_success_effects in
     let fun_arg_list = List.map args ~f:(fun (exp, typ) -> {FuncArg.exp; typ; arg_payload= ()}) in
     match Models.Call.dispatch tenv callee_pname fun_arg_list with
     | Some {Models.exec} ->
@@ -459,11 +574,12 @@ module TransferFunctions = struct
                      callee_pname ) ;
             let formals = Option.value_map callee_formals ~default:[] ~f:(List.map ~f:snd) in
             Dom.Mem.add_unknown_from ret ~callee_pname ~location mem
-            |> forget_c_strlen_of_args ~formals ~location args )
+            |> forget_c_strlen_of_args ~formals ~location args
+            |> ioctl_written_on_success pdesc tenv callee_pname ret args )
 
 
   let unknown_call location ((id, _) as ret) args mem =
-    let mem = Dom.Mem.add_stack_loc (Loc.of_id id) mem in
+    let mem = Dom.Mem.add_stack_loc (Loc.of_id id) mem |> Dom.Mem.forget_all_success_effects in
     Dom.Mem.add_unknown ret ~location mem |> forget_c_strlen_of_args ~location args
 
 
@@ -511,8 +627,10 @@ module TransferFunctions = struct
               in
               let represents_multiple_values = is_array_access_exp exp in
               let modeled_range = modeled_range_of_exp location exp mem in
-              BoUtils.Exec.load_locs ~represents_multiple_values ~modeled_range id typ
-                (Sem.eval_locs exp mem) mem )
+              let locs = Sem.eval_locs exp mem in
+              BoUtils.Exec.load_locs ~represents_multiple_values ~modeled_range id typ locs mem
+              |> Dom.Mem.load_success_effects id ~keeps_int:(Sem.keeps_int_values typ) ~location
+                   locs )
       | Store {e2= Exn _} when Language.curr_language_is Java ->
           Dom.Mem.exc_raised
       | Store {e1= tgt_exp; e2= Const (Const.Cstr _) as src; loc= location}
@@ -566,9 +684,13 @@ module TransferFunctions = struct
             let mem =
               match PowLoc.is_singleton_or_more locs with
               | IContainer.Singleton loc_v ->
-                  Dom.Mem.store_simple_alias loc_v exp2 mem
+                  let mem = Dom.Mem.store_simple_alias loc_v exp2 mem in
+                  (* a conversion of an [ioctl] result can map -1 to a value a check takes for
+                     success *)
+                  if Sem.keeps_int_values typ then mem else Dom.Mem.forget_success_effects locs mem
               | _ ->
-                  mem
+                  (* a weak store may overwrite what [ioctl] wrote *)
+                  Dom.Mem.forget_success_effects locs mem
             in
             let mem = Dom.Mem.update_latest_prune ~updated_locs:locs exp1 exp2 mem in
             mem )

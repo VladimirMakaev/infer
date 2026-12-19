@@ -91,6 +91,9 @@ val mk_eval_sym_cost :
   -> BufferOverrunDomain.eval_sym_trace
 (** Make [eval_sym] function of [EvalCost] mode for on-demand symbol evaluation *)
 
+val keeps_int_values : Typ.t -> bool
+(** The type holds every [int] value, so a conversion of an [int] to it keeps the value *)
+
 module Prune : sig
   val prune :
     Location.t -> IntegerWidths.t -> Exp.t -> BufferOverrunDomain.Mem.t -> BufferOverrunDomain.Mem.t

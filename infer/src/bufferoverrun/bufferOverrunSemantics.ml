@@ -632,6 +632,19 @@ let eval_array_locs_length arr_locs mem =
 
 let eval_string_len exp mem = Mem.get_c_strlen (eval_arg_locs exp mem) mem
 
+(* A conversion to a type that cannot hold every [int] can map -1 to another value, e.g.
+   [(unsigned)r == UINT_MAX] holds when [r == -1]. *)
+let keeps_int_ikind : Typ.ikind -> bool = function
+  | IInt | ILong | ILongLong | I128 ->
+      true
+  | _ ->
+      false
+
+
+let keeps_int_values typ =
+  match typ.Typ.desc with Tint ikind -> keeps_int_ikind ikind | _ -> false
+
+
 module Prune = struct
   type t = {prune_pairs: PrunePairs.t; mem: Mem.t}
 
@@ -720,6 +733,13 @@ module Prune = struct
     (pruned_val, {astate with mem})
 
 
+  (* The callee of a [WrittenOnSuccess] alias of [x] fails with -1, so it succeeded on a branch
+     whose condition on [x] excludes -1: there the aliased locations hold what it wrote. *)
+  let mark_success_outputs x ({mem} as astate) =
+    List.fold (Mem.find_written_on_success x mem) ~init:astate ~f:(fun acc (loc, out) ->
+        {acc with mem= Mem.mark_success_output loc out acc.mem} )
+
+
   let prune_unop : Exp.t -> t -> t =
    fun e ({mem} as astate) ->
     match e with
@@ -781,6 +801,7 @@ module Prune = struct
               acc
         in
         AliasTargets.fold accum_prune_not_var (Mem.find_alias_id x mem) astate
+        |> mark_success_outputs x
     | _ ->
         astate
 
@@ -884,17 +905,40 @@ module Prune = struct
     gen_prune_alias_functions ~prune_alias_core
 
 
-  let rec prune_binop_left : Location.t -> IntegerWidths.t -> Exp.t -> t -> t =
-   fun location integer_type_widths e astate ->
+  let prune_written_on_success =
+    let prune_alias_core ~val_prune_eq ~val_prune_le:_ ~make_pruning_exp:_ _location
+        integer_type_widths x e ({mem} as astate) =
+      if
+        List.is_empty (Mem.find_written_on_success x mem)
+        || not (Val.is_bot (val_prune_eq (Val.of_int (-1)) (eval integer_type_widths e mem)))
+      then astate
+      else mark_success_outputs x astate
+    in
+    gen_prune_alias_functions ~prune_alias_core
+
+
+  (* arithmetic in a type that cannot hold every [int], or an unknown type, may wrap *)
+  let converts_int = function Some ikind -> not (keeps_int_ikind ikind) | None -> true
+
+  let rec prune_binop_left : ?converted:bool -> Location.t -> IntegerWidths.t -> Exp.t -> t -> t =
+   fun ?(converted = false) location integer_type_widths e astate ->
     match e with
-    | Exp.BinOp (comp, Exp.Cast (_, e1), e2) ->
-        prune_binop_left location integer_type_widths (Exp.BinOp (comp, e1, e2)) astate
+    | Exp.BinOp (comp, Exp.Cast (typ, e1), e2) ->
+        prune_binop_left
+          ~converted:(converted || not (keeps_int_values typ))
+          location integer_type_widths
+          (Exp.BinOp (comp, e1, e2))
+          astate
     | Exp.BinOp
         (((Binop.Lt | Binop.Gt | Binop.Le | Binop.Ge | Binop.Eq | Binop.Ne) as comp), Exp.Var x, e')
       ->
-        astate
-        |> prune_simple_alias location integer_type_widths comp x e'
-        |> prune_size_alias location integer_type_widths comp x e'
+        let astate =
+          astate
+          |> prune_simple_alias location integer_type_widths comp x e'
+          |> prune_size_alias location integer_type_widths comp x e'
+        in
+        if converted then astate
+        else prune_written_on_success location integer_type_widths comp x e' astate
     | Exp.BinOp
         ( ((Binop.Lt | Binop.Gt | Binop.Le | Binop.Ge | Binop.Eq | Binop.Ne) as comp)
         , Exp.BinOp (Binop.PlusA t, e1, e2)
@@ -902,19 +946,21 @@ module Prune = struct
         (* NOTE: The transposition may introduce a new integer overflow or hide an existing one.
            Be careful when you take into account integer overflows in the abstract semantics [eval]
            in the future. *)
+        let converted = converted || converts_int t in
         astate
-        |> prune_binop_left location integer_type_widths
+        |> prune_binop_left ~converted location integer_type_widths
              (Exp.BinOp (comp, e1, Exp.BinOp (Binop.MinusA t, e3, e2)))
-        |> prune_binop_left location integer_type_widths
+        |> prune_binop_left ~converted location integer_type_widths
              (Exp.BinOp (comp, e2, Exp.BinOp (Binop.MinusA t, e3, e1)))
     | Exp.BinOp
         ( ((Binop.Lt | Binop.Gt | Binop.Le | Binop.Ge | Binop.Eq | Binop.Ne) as comp)
         , Exp.BinOp (Binop.MinusA t, e1, e2)
         , e3 ) ->
+        let converted = converted || converts_int t in
         astate
-        |> prune_binop_left location integer_type_widths
+        |> prune_binop_left ~converted location integer_type_widths
              (Exp.BinOp (comp, e1, Exp.BinOp (Binop.PlusA t, e3, e2)))
-        |> prune_binop_left location integer_type_widths
+        |> prune_binop_left ~converted location integer_type_widths
              (Exp.BinOp (comp_rev comp, e2, Exp.BinOp (Binop.MinusA t, e1, e3)))
     | _ ->
         astate
