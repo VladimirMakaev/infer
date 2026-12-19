@@ -1042,7 +1042,9 @@ module PulseTransferFunctions = struct
   type overrides =
     { overridden_methods: unit Procname.Hash.t  (** the C++ methods that some subclass overrides *)
     ; classes_with_overridden_methods: unit Typ.Name.Hash.t
-          (** the classes that have or inherit such a method with a body *) }
+          (** the classes that have or inherit such a method, pure virtual or not *)
+    ; local_object_types: bool Typ.Name.Hash.t
+          (** whether the type of a local object of a class is recorded, filled on demand *) }
 
   (** the overrides of C++ methods in [tenv], the type environment of a file *)
   let cpp_overrides =
@@ -1076,11 +1078,8 @@ module PulseTransferFunctions = struct
           add_to_supers (Typ.Name.Set.singleton class_name) proc_name class_name |> ignore ) ;
       let has_overridden_method = Typ.Name.Hash.create 64 in
       List.iter cpp_methods ~f:(fun (class_name, proc_name) ->
-          if
-            Procname.Hash.mem overridden_methods proc_name
-            && IRAttributes.load proc_name
-               |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined)
-          then Typ.Name.Hash.replace has_overridden_method class_name true ) ;
+          if Procname.Hash.mem overridden_methods proc_name then
+            Typ.Name.Hash.replace has_overridden_method class_name true ) ;
       let rec inherits_overridden_method visited class_name =
         match Typ.Name.Hash.find_opt has_overridden_method class_name with
         | Some result ->
@@ -1101,7 +1100,9 @@ module PulseTransferFunctions = struct
           if inherits_overridden_method Typ.Name.Set.empty class_name then
             Typ.Name.Hash.replace classes_with_overridden_methods class_name () )
         supers ;
-      {overridden_methods; classes_with_overridden_methods}
+      { overridden_methods
+      ; classes_with_overridden_methods
+      ; local_object_types= Typ.Name.Hash.create 16 }
     in
     fun tenv source_file ->
       match SourceFile.Cache.lookup cache source_file with
@@ -1541,8 +1542,102 @@ module PulseTransferFunctions = struct
     |> Option.value ~default:(astate, callee_procname, func_args)
 
 
-  (** like [new], record the dynamic type of a local object when its constructor runs, if its class
-      has a method with a body that a subclass overrides *)
+  let get_methods_and_supers tenv class_name =
+    match Tenv.lookup tenv class_name with
+    | Some {Struct.methods; supers} ->
+        (List.map methods ~f:Struct.name_of_tenv_method, supers)
+    | None ->
+        ([], [])
+
+
+  (** whether every method of [class_name] other than its constructors and destructors is known not
+      to be virtual *)
+  let has_no_virtual_method tenv class_name =
+    match Tenv.lookup tenv class_name with
+    | None | Some {dummy= true} ->
+        false
+    | Some {Struct.methods} ->
+        List.for_all methods ~f:(fun method_ ->
+            let proc_name = Struct.name_of_tenv_method method_ in
+            Procname.is_constructor proc_name || Procname.is_destructor proc_name
+            || IRAttributes.load proc_name
+               |> Option.exists ~f:(fun {ProcAttributes.is_cpp_virtual} -> not is_cpp_virtual) )
+
+
+  (** whether the bases of [class_name] form one chain of polymorphic classes: from [class_name],
+      each class has at most one base with or inheriting a method that a subclass overrides, its
+      other bases and their ancestors have no virtual methods, and no class occurs twice. An object
+      of class [class_name] then has one subobject of each class, each virtual method has one slot,
+      and its final overrider is the first one found along the chain. *)
+  let is_single_polymorphic_chain tenv {classes_with_overridden_methods} class_name =
+    let visited = Typ.Name.Hash.create 8 in
+    let first_visit class_name =
+      (not (Typ.Name.Hash.mem visited class_name))
+      &&
+      ( Typ.Name.Hash.add visited class_name () ;
+        true )
+    in
+    let rec is_plain class_name =
+      first_visit class_name
+      && has_no_virtual_method tenv class_name
+      && List.for_all (snd (get_methods_and_supers tenv class_name)) ~f:is_plain
+    in
+    let rec is_chain class_name =
+      first_visit class_name
+      &&
+      let polymorphic, plain =
+        List.partition_tf
+          (snd (get_methods_and_supers tenv class_name))
+          ~f:(Typ.Name.Hash.mem classes_with_overridden_methods)
+      in
+      List.for_all plain ~f:is_plain
+      && match polymorphic with [] -> true | [super] -> is_chain super | _ :: _ :: _ -> false
+    in
+    is_chain class_name
+
+
+  (** whether [class_name] has or inherits a method with a body that a subclass overrides *)
+  let has_overridden_method_with_body tenv {overridden_methods} class_name =
+    let visited = Typ.Name.Hash.create 8 in
+    let rec has_method class_name =
+      (not (Typ.Name.Hash.mem visited class_name))
+      &&
+      ( Typ.Name.Hash.add visited class_name () ;
+        let methods, supers = get_methods_and_supers tenv class_name in
+        List.exists methods ~f:(fun proc_name ->
+            Procname.Hash.mem overridden_methods proc_name
+            && IRAttributes.load proc_name
+               |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined) )
+        || List.exists supers ~f:has_method )
+    in
+    has_method class_name
+
+
+  (** whether to record the type of a local object of class [class_name]: if the class has or
+      inherits a method that a subclass overrides, with or without a body in the capture (pure
+      virtual, or defined elsewhere), and its bases form a single chain of polymorphic classes.
+      Pulse does not tell base subobjects apart, and the name of an override records only one of the
+      methods it overrides, so other classes keep the older rule: they are recorded only if an
+      overridden method has a body. *)
+  let records_local_object_type tenv proc_desc class_name =
+    let overrides = cpp_overrides tenv (Procdesc.get_attributes proc_desc).translation_unit in
+    Typ.Name.Hash.mem overrides.classes_with_overridden_methods class_name
+    &&
+    match Typ.Name.Hash.find_opt overrides.local_object_types class_name with
+    | Some records ->
+        records
+    | None ->
+        let records =
+          is_single_polymorphic_chain tenv overrides class_name
+          || has_overridden_method_with_body tenv overrides class_name
+        in
+        Typ.Name.Hash.replace overrides.local_object_types class_name records ;
+        records
+
+
+  (** like [new], record the dynamic type of a local object when its constructor runs, so that
+      virtual calls on it through a base, in this procedure or in a callee given its address,
+      resolve to its overrides, including those of pure virtual methods *)
   let record_dynamic_type_of_constructed_local tenv proc_desc callee_pname func_args call_loc astate
       =
     match (callee_pname, func_args) with
@@ -1553,9 +1648,7 @@ module PulseTransferFunctions = struct
         :: _ )
       when Procname.is_constructor callee_pname
            && Pvar.is_local pvar
-           && Typ.Name.Hash.mem
-                (cpp_overrides tenv (Procdesc.get_attributes proc_desc).translation_unit)
-                  .classes_with_overridden_methods class_name ->
+           && records_local_object_type tenv proc_desc class_name ->
         let addr = ValueOrigin.value arg_payload in
         if Option.is_some (PulseArithmetic.get_dynamic_type addr astate) then astate
         else

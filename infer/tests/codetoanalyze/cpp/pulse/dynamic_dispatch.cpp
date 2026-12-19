@@ -203,13 +203,387 @@ struct NullVisitor : Visitor {
   Shape* visit() override { return nullptr; }
 };
 
+struct ShapeVisitor : Visitor {
+  Shape shape;
+  Shape* visit() override { return &shape; }
+};
+
 bool visits_shape(Visitor* visitor) { return visitor->visit() != nullptr; }
 
-// the type of a local object is only recorded when a method with a body is overridden, so the call
-// to the pure virtual [visit()] in [visits_shape] is unknown
-int FP_visits_shape_stack_object_ok() {
+// the type of a local object is recorded also when the overridden method is pure virtual, so
+// [visits_shape] is specialized for it
+int visits_shape_stack_object_ok() {
   NullVisitor visitor;
   if (visits_shape(&visitor)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int visits_shape_stack_object_bad() {
+  ShapeVisitor visitor;
+  if (visits_shape(&visitor)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int visit_stack_object_reference_ok() {
+  NullVisitor visitor;
+  Visitor& base = visitor;
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int visit_stack_object_reference_bad() {
+  ShapeVisitor visitor;
+  Visitor& base = visitor;
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int visit_stack_object_pointer_ok() {
+  NullVisitor visitor;
+  Visitor* base = &visitor;
+  if (base->visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// each path calls the override of the object [base] refers to on it
+int visit_chosen_stack_object_bad(bool shape) {
+  NullVisitor null_visitor;
+  ShapeVisitor shape_visitor;
+  Visitor& base = shape ? static_cast<Visitor&>(shape_visitor)
+                        : static_cast<Visitor&>(null_visitor);
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int visit_stack_object_copy_ok() {
+  NullVisitor visitor;
+  NullVisitor copy = visitor;
+  Visitor& base = copy;
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+struct ConstVisitor {
+  virtual Shape* visit() const = 0;
+};
+
+struct NullConstVisitor : ConstVisitor {
+  Shape* visit() const override { return nullptr; }
+};
+
+int visit_const_temporary_ok() {
+  const ConstVisitor& base = NullConstVisitor();
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+struct DepthVisitor : Visitor {
+  explicit DepthVisitor(int depth) : depth(depth) {}
+  int depth;
+};
+
+// the frontend calls the inheriting constructor of [NullDepthVisitor] on the local object
+struct NullDepthVisitor : DepthVisitor {
+  using DepthVisitor::DepthVisitor;
+  Shape* visit() override { return nullptr; }
+};
+
+int visit_inherited_constructor_ok() {
+  NullDepthVisitor visitor(3);
+  Visitor& base = visitor;
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+struct Counter {
+  virtual ~Counter() {}
+  int count = 0;
+};
+
+struct CountingNullVisitor : Counter, Visitor {
+  Shape* visit() override { return nullptr; }
+};
+
+int visit_second_base_ok() {
+  CountingNullVisitor visitor;
+  Visitor& base = visitor;
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// Pulse does not tell the two [Interface] subobjects of [Both] apart, so the type of a local
+// object is not recorded when its class has two polymorphic bases and the calls stay unknown
+namespace repeated_base {
+
+struct Interface {
+  virtual int value() = 0;
+  virtual int* pointer() = 0;
+};
+
+struct Left : Interface {
+  int value() override { return 0; }
+  int* pointer() override { return nullptr; }
+};
+
+struct Right : Interface {
+  int payload = 42;
+  int value() override { return 1; }
+  int* pointer() override { return &payload; }
+};
+
+struct Both : Left, Right {};
+
+int calls_right_bad() {
+  Both object;
+  Interface& receiver = static_cast<Right&>(object);
+  if (receiver.value() == 1) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int calls_left_bad() {
+  Both object;
+  Interface& receiver = static_cast<Left&>(object);
+  if (receiver.value() == 0) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int dereferences_right_ok() {
+  Both object;
+  Interface& receiver = static_cast<Right&>(object);
+  return *receiver.pointer();
+}
+
+struct LeftPart : Interface {
+  int left = 0;
+};
+
+struct RightPart : Interface {
+  int right = 0;
+};
+
+// [Unique] overrides the methods of both subobjects, but it has two polymorphic bases, so the type
+// of the local object is not recorded and the call is unknown
+// Revisit if Pulse tells base subobjects of the same class apart.
+struct Unique : LeftPart, RightPart {
+  int value() override { return 2; }
+  int* pointer() override { return &right; }
+};
+
+int FP_calls_unique_override_ok() {
+  Unique object;
+  Interface& receiver = static_cast<RightPart&>(object);
+  if (receiver.value() != 2) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+} // namespace repeated_base
+
+// the two subobjects of [Part] in [Both] hold different payloads
+namespace repeated_state {
+
+struct Interface {
+  virtual int value() = 0;
+};
+
+struct Part : Interface {
+  explicit Part(int n) : payload(n) {}
+  int payload;
+  int value() override { return payload; }
+};
+
+struct Left : Part {
+  Left() : Part(0) {}
+};
+
+struct Right : Part {
+  Right() : Part(1) {}
+};
+
+struct Both : Left, Right {};
+
+int left_value_bad() {
+  Both object;
+  Interface& receiver = static_cast<Left&>(object);
+  if (receiver.value() == 0) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int right_value_bad() {
+  Both object;
+  Interface& receiver = static_cast<Right&>(object);
+  if (receiver.value() == 1) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+} // namespace repeated_state
+
+// the overrides in [Both] override the methods of [First] and those of [Second], but their names
+// only record those of [First]
+namespace two_slots {
+
+struct First {
+  virtual int value() = 0;
+  virtual int* pointer() = 0;
+};
+
+struct Second {
+  virtual int value() = 0;
+  virtual int* pointer() = 0;
+};
+
+struct Middle : Second {
+  int value() override { return 0; }
+  int* pointer() override { return nullptr; }
+};
+
+struct Both : First, Middle {
+  int payload = 42;
+  int value() override { return 1; }
+  int* pointer() override { return &payload; }
+};
+
+int second_value_bad() {
+  Both object;
+  Second& receiver = object;
+  if (receiver.value() == 1) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int second_pointer_ok() {
+  Both object;
+  Second& receiver = object;
+  return *receiver.pointer();
+}
+
+} // namespace two_slots
+
+// as [two_slots], with the overridden methods of the second base in its own base
+namespace two_roots {
+
+struct RootX {
+  virtual int* pointer() = 0;
+  virtual int value() = 0;
+};
+
+struct RootY {
+  virtual int* pointer() = 0;
+  virtual int value() = 0;
+};
+
+struct Y : RootY {
+  int* pointer() override { return nullptr; }
+  int value() override { return 0; }
+};
+
+struct XY : RootX, Y {
+  int payload = 9;
+  int* pointer() override { return &payload; }
+  int value() override { return 1; }
+};
+
+int through_second_root_ok() {
+  XY object;
+  RootY& receiver = object;
+  return *receiver.pointer();
+}
+
+int through_second_root_bad() {
+  XY object;
+  RootY& receiver = object;
+  if (receiver.value() == 1) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+} // namespace two_roots
+
+struct LeafNullVisitor : NullVisitor {};
+
+// [LeafNullVisitor] inherits [visit()] from [NullVisitor]
+int visit_leaf_object_ok() {
+  LeafNullVisitor visitor;
+  Visitor& base = visitor;
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+struct VisitorHolder {
+  NullVisitor visitor;
+};
+
+// the constructor of a member object runs on a field, not on a local object, so its type is not
+// recorded and the call to the pure virtual [visit()] is unknown
+// Revisit if Pulse records the type of a member object when its constructor runs.
+int FP_visit_member_object_ok() {
+  VisitorHolder holder;
+  Visitor& base = holder.visitor;
+  if (base.visit() != nullptr) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// the constructor of an array element runs on the element, not on a local object, so its type is
+// not recorded and the call to the pure virtual [visit()] is unknown
+// Revisit if Pulse records the type of an array element when its constructor runs.
+int FP_visit_array_element_ok() {
+  NullVisitor visitors[2];
+  Visitor& base = visitors[1];
+  if (base.visit() != nullptr) {
     int* p = nullptr;
     return *p;
   }
