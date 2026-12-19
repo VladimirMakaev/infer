@@ -255,6 +255,14 @@ let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
   let ( let<**> ) x f = bind_sat_result non_disj x f in
   match (get_template_arg typ, IRAttributes.load_formal_types callee_procname |> List.last) with
   | Some ({desc= Tstruct class_name} as typ), Some actual ->
+      (* A payload constructor initialises only a new or an empty optional. Over an engaged one C++
+         assigns the payload, which releases what it held: no constructor model stands for that. *)
+      let model_fallback =
+        Procname.is_constructor callee_procname
+        || Option.exists
+             (post_fields (ValueOrigin.addr_hist this_payload) astate)
+             ~f:(fun (_, (flag, _)) -> PulseArithmetic.is_known_zero astate flag)
+      in
       (* assign the value pointer to the field of the shared_ptr *)
       let saved = saved_storage (ValueOrigin.addr_hist this_payload) astate in
       let<**> astate, value_address =
@@ -283,7 +291,8 @@ let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
       in
       (* create the list of types of the actual arguments of the constructor *)
       let actuals = [typ; actual] in
-      Basic.call_constructor class_name actuals args fake_exp model_data astate non_disj
+      Basic.call_constructor ~model_fallback class_name actuals args fake_exp model_data astate
+        non_disj
   | Some _, Some _ ->
       L.d_printfln "Class not found" ;
       let<**> astate, address =
@@ -564,6 +573,8 @@ let can_construct_contained (model_data : model_data) (FuncArg.{typ} as arg) arg
           List.exists (Tenv.find_cpp_constructor model_data.analysis_data.tenv class_name)
             ~f:(fun constructor ->
               List.equal comparator (IRAttributes.load_formal_types constructor) (arg.typ :: formals) ) )
+      || Option.is_some
+           (Basic.modelled_constructor model_data class_name (arg.typ :: formals) (arg :: args))
   | Some _ ->
       true
 
