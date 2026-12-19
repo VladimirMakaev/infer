@@ -1065,6 +1065,55 @@ let load_uid ?capture_only proc_uid = load_uid_ ?capture_only proc_uid |> Option
 
 let load_exn proc_name = load proc_name |> Option.value_exn
 
+let find_captured_callers =
+  (* The answer for a procedure cannot change during an analysis, and finding it reads the whole
+     table, so each answer is kept for the rest of the process. *)
+  let cache : Procname.Set.t Procname.Cache.t = Procname.Cache.create ~name:"captured_callers" in
+  let scan callees =
+    let db = Database.get_database CaptureDatabase in
+    let stmt =
+      Sqlite3.prepare db "SELECT proc_attributes, callees FROM procedures WHERE cfg IS NOT NULL"
+    in
+    SqliteUtils.result_fold_rows db ~log:"finding captured callers" stmt ~init:Procname.Map.empty
+      ~f:(fun found stmt ->
+        let called =
+          Sqlite3.column stmt 1 |> Procname.SQLiteList.deserialize
+          |> List.filter ~f:(fun callee -> Procname.Set.mem callee callees)
+        in
+        if List.is_empty called then found
+        else
+          let caller =
+            Sqlite3.column stmt 0 |> ProcAttributes.SQLite.deserialize
+            |> ProcAttributes.get_proc_name
+          in
+          List.fold called ~init:found ~f:(fun found callee ->
+              Procname.Map.update callee
+                (fun callers ->
+                  Some (Procname.Set.add caller (Option.value callers ~default:Procname.Set.empty)) )
+                found ) )
+  in
+  fun callees ->
+    let unknown =
+      Procname.Set.filter
+        (fun callee -> Option.is_none (Procname.Cache.lookup cache callee))
+        callees
+    in
+    ( if not (Procname.Set.is_empty unknown) then
+        let found = scan unknown in
+        Procname.Set.iter
+          (fun callee ->
+            Procname.Map.find_opt callee found
+            |> Option.value ~default:Procname.Set.empty
+            |> Procname.Cache.add cache callee )
+          unknown ) ;
+    Procname.Set.fold
+      (fun callee callers ->
+        Procname.Cache.lookup cache callee
+        |> Option.value ~default:Procname.Set.empty
+        |> fun found -> Procname.Map.add callee found callers )
+      callees Procname.Map.empty
+
+
 let mark_if_unchanged ~old_pdesc ~new_pdesc =
   (* map from exp names in [old_pdesc] to exp names in [new_pdesc] *)
   let exp_map = ref Exp.Map.empty in

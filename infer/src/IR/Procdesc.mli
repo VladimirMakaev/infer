@@ -408,6 +408,12 @@ val load_uid : ?capture_only:bool -> string -> t option
 (** like [load] but takes a database key for the procedure directly (generated from
     [Procname.to_unique_id]) and optionally only looks inside the capture database *)
 
+val find_captured_callers : Procname.Set.t -> Procname.Set.t Procname.Map.t
+(** For each of the given procedures, the captured procedures that call it directly, according to
+    the callees recorded at capture time (see {!get_static_callees}). A call through a function
+    pointer, a virtual call to an override, or a body too large to store is not seen. Reads the
+    whole capture database the first time a procedure is asked about. *)
+
 val mark_if_unchanged : old_pdesc:t -> new_pdesc:t -> unit
 (** Record the [changed] attribute in-place on [new_pdesc] if it is unchanged wrt [old_pdsec] *)
 

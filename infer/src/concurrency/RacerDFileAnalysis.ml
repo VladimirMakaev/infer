@@ -198,6 +198,9 @@ module ReportMap : sig
   val fold : (reported_access list -> 'a -> 'a) -> t -> 'a -> 'a
 
   val filter_container_accesses : (PathModuloThis.t -> bool) -> t -> t
+
+  val same_location : RacerDDomain.Access.t -> RacerDDomain.Access.t -> bool
+  (** whether the two accesses are grouped together, and so checked against the same accesses *)
 end = struct
   module Key = struct
     type t = Location of PathModuloThis.t | Container of PathModuloThis.t | Call of Procname.t
@@ -227,6 +230,10 @@ end = struct
 
   let filter_container_accesses f map =
     M.filter (fun k _ -> match k with Container p -> f p | _ -> true) map
+
+
+  let same_location access1 access2 =
+    Int.equal 0 (Key.compare (Key.of_access access1) (Key.of_access access2))
 
 
   let fold f map a =
@@ -629,16 +636,18 @@ let report_unsafe_access_java_csharp accesses acc
       report_on_protected_read_java_csharp accesses acc reported_access
 
 
+let receiver_index procname =
+  (* the clang frontend names a C++ instance method's receiver [this] and passes it first *)
+  Attributes.load procname
+  |> Option.bind ~f:(fun {ProcAttributes.formals} -> List.hd formals)
+  |> Option.bind ~f:(fun (name, _, _) ->
+      if String.equal (Mangled.to_string name) "this" then Some 0 else None )
+
+
 (** main reporting hook for C langs *)
 let report_unsafe_access_objc_cpp accesses acc ({snapshot; procname} as reported_access) =
   let open RacerDDomain in
-  let receiver_index =
-    (* the clang frontend names a C++ instance method's receiver [this] and passes it first *)
-    Attributes.load procname
-    |> Option.bind ~f:(fun {ProcAttributes.formals} -> List.hd formals)
-    |> Option.bind ~f:(fun (name, _, _) ->
-        if String.equal (Mangled.to_string name) "this" then Some 0 else None )
-  in
+  let receiver_index = receiver_index procname in
   if AccessSnapshot.is_conditionally_owned_excluding ~receiver_index snapshot then
     (* the access is to a formal the caller owns unless it shares it: in C++ this covers both a
        by-value class parameter, which the frontend passes by reference so it is indistinguishable
@@ -993,6 +1002,153 @@ let protected_methods_with_locked_callers ~analyze summaries =
       else close_under_locked_callers ~undermined:!undermined Procname.Set.empty
 
 
+let is_public_cpp_method proc_name =
+  match (proc_name : Procname.t) with
+  | ObjC_Cpp {kind= CPPMethod _} when not (Procname.is_cpp_lambda proc_name) ->
+      Attributes.load proc_name
+      |> Option.exists ~f:(fun attrs -> ProcAttributes.(equal_access (get_access attrs) Public))
+  | _ ->
+      false
+
+
+(** The protected C++ methods of the class that are part of the one method calling them. Such a
+    helper is called by one method of the class and by no other captured procedure, and that caller
+    has, unprotected, an access to the same location for every access the helper can be reported on,
+    in a context at least as concurrent. The helper's rows then repeat, at the helper's line, races
+    its caller reports. The caller may itself be such a helper; the chain has to end at a public
+    method, whose rows are kept. [locked] are the helpers credited with their callers' lock, whose
+    unprotected accesses are dropped already. *)
+let protected_methods_with_sole_caller ~locked summaries =
+  let open RacerDDomain in
+  let may_be_overridden procname =
+    Attributes.load procname
+    |> Option.for_all ~f:(fun {ProcAttributes.is_cpp_virtual; is_override} ->
+        is_cpp_virtual || is_override )
+  in
+  let helpers =
+    List.filter_map summaries ~f:(fun (procname, _) ->
+        Option.some_if
+          ( is_protected_cpp_method procname
+          && (not (Procname.Set.mem procname locked))
+          && not (may_be_overridden procname) )
+          procname )
+    |> Procname.Set.of_list
+  in
+  if Procname.Set.is_empty helpers then Procname.Set.empty
+  else
+    (* the methods of the class with an access that starts with a call to the helper *)
+    let callers =
+      List.fold summaries ~init:Procname.Map.empty ~f:(fun acc (caller, {accesses}) ->
+          AccessDomain.fold
+            (fun ({trace} : AccessSnapshot.t) acc ->
+              match trace with
+              | call_site :: _
+                when Procname.Set.mem (CallSite.pname call_site) helpers
+                     && not (Procname.equal (CallSite.pname call_site) caller) ->
+                  Procname.Map.update (CallSite.pname call_site)
+                    (fun callers ->
+                      Some
+                        (Procname.Set.add caller (Option.value callers ~default:Procname.Set.empty)) )
+                    acc
+              | _ ->
+                  acc )
+            accesses acc )
+    in
+    let summaries =
+      List.fold summaries ~init:Procname.Map.empty ~f:(fun acc (procname, summary) ->
+          Procname.Map.add procname summary acc )
+    in
+    (* the thread context of the method and the accesses that can be reported on it, as
+       [make_results_table] and [report_unsafe_access_objc_cpp] see them *)
+    let reportable procname {threads; accesses; touches_locks} =
+      let locks_held_on_entry = RacerDModels.num_required_capabilities ~touches_locks procname in
+      let threads =
+        if locks_held_on_entry > 0 then ThreadsDomain.update_for_lock_use threads else threads
+      in
+      let receiver_index = receiver_index procname in
+      let accesses =
+        AccessDomain.fold
+          (fun snapshot accesses ->
+            let snapshot = AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot in
+            if
+              AccessSnapshot.is_unprotected snapshot
+              && not (AccessSnapshot.is_conditionally_owned_excluding ~receiver_index snapshot)
+            then snapshot :: accesses
+            else accesses )
+          accesses []
+      in
+      (threads, accesses)
+    in
+    (* Checked, not assumed. A caller that calls the helper on another object, or with a lock
+       held, or on an object it owns, has no unprotected access to the helper's location. And if
+       the helper is a concurrent context but its caller is not, the helper's access may be the
+       only one making the location concurrent, and without it [report_unsafe_accesses] reports
+       nothing there. *)
+    let caller_repeats ~caller helper =
+      match (Procname.Map.find_opt helper summaries, Procname.Map.find_opt caller summaries) with
+      | Some helper_summary, Some caller_summary ->
+          let helper_threads, helper_accesses = reportable helper helper_summary in
+          let caller_threads, caller_accesses = reportable caller caller_summary in
+          (not (List.is_empty helper_accesses))
+          && ((not (ThreadsDomain.is_any helper_threads)) || ThreadsDomain.is_any caller_threads)
+          && List.for_all helper_accesses ~f:(fun (access : AccessSnapshot.t) ->
+              List.exists caller_accesses ~f:(fun (other : AccessSnapshot.t) ->
+                  Bool.equal (AccessSnapshot.is_write access) (AccessSnapshot.is_write other)
+                  && ReportMap.same_location access.elem.access other.elem.access ) )
+      | _ ->
+          false
+    in
+    let sole_caller =
+      Procname.Map.filter_map
+        (fun helper callers ->
+          match Procname.Set.elements callers with
+          | [caller] when caller_repeats ~caller helper ->
+              Some caller
+          | _ ->
+              None )
+        callers
+    in
+    if Procname.Map.is_empty sole_caller then Procname.Set.empty
+    else
+      (* Any other caller -- a derived class, a friend, a lambda, a method of the class defined in
+         another file, a constructor -- may call the helper in a context of its own, which only the
+         helper's rows report. Accesses alone do not show them all: a constructor owns its object,
+         and the other classes are aggregated separately. *)
+      let captured_callers =
+        Procname.Map.fold
+          (fun helper _ helpers -> Procname.Set.add helper helpers)
+          sole_caller Procname.Set.empty
+        |> Procdesc.find_captured_callers
+      in
+      let sole_caller =
+        Procname.Map.filter
+          (fun helper caller ->
+            Procname.Map.find_opt helper captured_callers
+            |> Option.for_all ~f:(Procname.Set.for_all (Procname.equal caller)) )
+          sole_caller
+      in
+      let is_kept_entry procname =
+        (not (Procname.Map.mem procname sole_caller))
+        && (not (Procname.Set.mem procname locked))
+        && is_public_cpp_method procname
+      in
+      (* Least fixpoint, as for the lock credit: helpers whose callers form a cycle never reach a
+         public method, so none of them is dropped. *)
+      let rec close covered =
+        let covered' =
+          Procname.Map.fold
+            (fun helper caller covered ->
+              if Procname.Set.mem caller covered || is_kept_entry caller then
+                Procname.Set.add helper covered
+              else covered )
+            sole_caller covered
+        in
+        if Int.equal (Procname.Set.cardinal covered') (Procname.Set.cardinal covered) then covered
+        else close covered'
+      in
+      close Procname.Set.empty
+
+
 (* create a map from [abstraction of a memory loc] -> accesses that
    may touch that memory loc. the abstraction of a location is an access
    path like x.f.g whose concretization is the set of memory cells
@@ -1000,6 +1156,9 @@ let protected_methods_with_locked_callers ~analyze summaries =
 let make_results_table ~analyze summaries =
   let open RacerDDomain in
   let locked_protected_methods = protected_methods_with_locked_callers ~analyze summaries in
+  let sole_caller_methods =
+    protected_methods_with_sole_caller ~locked:locked_protected_methods summaries
+  in
   let aggregate_post tenv procname acc {threads; accesses; touches_locks} =
     (* report on the procedure as if its callers held the locks it requires, but leave its summary
        alone so that callers that do not hold them are reported *)
@@ -1009,8 +1168,12 @@ let make_results_table ~analyze summaries =
     let threads =
       if locks_held_on_entry > 0 then ThreadsDomain.update_for_lock_use threads else threads
     in
-    (* like a private method, since its callers carry its accesses with their lock held *)
-    let drop_unprotected = Procname.Set.mem procname locked_protected_methods in
+    (* like a private method, since its callers carry its accesses, with their lock held or
+       reported on their own rows *)
+    let drop_unprotected =
+      Procname.Set.mem procname locked_protected_methods
+      || Procname.Set.mem procname sole_caller_methods
+    in
     AccessDomain.fold
       (fun snapshot acc ->
         let snapshot = AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot in
