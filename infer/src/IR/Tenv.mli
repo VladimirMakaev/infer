@@ -42,6 +42,10 @@ module Global : sig
   val store : normalize:bool -> t -> unit
   (** Save and cache the global type environment *)
 
+  val store_into : DB.filename -> normalize:bool -> t -> unit
+  (** [store_into filename] is {!store}, but saves into [filename] instead of the results
+      directory's global type environment, e.g. to publish it later *)
+
   val set : t option -> unit
   (** Set the global type environment *)
 end

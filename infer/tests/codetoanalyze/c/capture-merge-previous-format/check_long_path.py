@@ -13,7 +13,8 @@ The capture is copied to a directory whose capture.db path is 659 characters lon
 
 1. --merge-capture of it exits 0 and merges all its rows;
 2. debug --extract-capture-from it, for its one source file, exits 0 and extracts all its rows;
-3. --merge-capture of such a copy in a format this infer refuses exits non-zero and merges no row.
+3. --merge-capture of such a copy in a format this infer refuses (the previous columns, or no
+   recorded format version) exits non-zero and merges no row.
 
 After each, the copy still holds its capture.db with all its rows, and the results directory
 holds no symbolic link.
@@ -144,6 +145,7 @@ def main():
 
     refused = [
         ("previous-columns", "ALTER TABLE source_files RENAME COLUMN target_v2 TO target"),
+        ("no-format-version", "PRAGMA user_version = 0"),
     ]
     return sum(
         check_refused(args, name, change, f"merge of a {length}-character capture.db path, {name}")

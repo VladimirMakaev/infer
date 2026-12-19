@@ -31,56 +31,61 @@ module TenvMerger = struct
     output
 
 
+  (** the merged global type environment is stored here, then published by renaming it to the
+      results directory's global type environment once the procedures are merged too: a merge that
+      fails leaves no global type environment *)
+  let staged () = ResultsDir.get_path Temporary ^/ "merged.global.tenv"
+
   let merge_into_global ~normalize paths =
     let time0 = Mtime_clock.counter () in
     let global_tenv = merge paths in
     let time1 = Mtime_clock.counter () in
-    Tenv.Global.store ~normalize global_tenv ;
+    Tenv.Global.store_into (DB.filename_from_string (staged ())) ~normalize global_tenv ;
     L.progress "Merging type environments took %a, of which %a were spent storing the global tenv@."
       Mtime.Span.pp (Mtime_clock.count time0) Mtime.Span.pp (Mtime_clock.count time1)
 
 
-  let merge_global_tenvs ~normalize infer_deps_file =
+  let merge_global_tenvs ~normalize ~root infer_deps_file =
     let dep_tenv_path infer_out_src =
       ResultsDirEntryName.get_path ~results_dir:infer_out_src GlobalTypeEnvironment
       |> DB.filename_from_string
     in
-    let fold_dep_paths =
-      Utils.fold_infer_deps ~root:Config.project_root |> IContainer.map ~f:dep_tenv_path
-    in
+    let fold_dep_paths = Utils.fold_infer_deps ~root |> IContainer.map ~f:dep_tenv_path in
     let paths = Container.to_list ~fold:fold_dep_paths infer_deps_file in
     merge_into_global ~normalize paths
 
 
-  let merge_global_tenvs ~normalize infer_deps_file =
+  let merge_global_tenvs ~normalize ~root infer_deps_file =
     StatsLogging.execute_with_time_logging "merge_captured_tenvs" (fun () ->
         GCStats.log_f ~name:"tenv_merge" MergeCapture (fun () ->
-            merge_global_tenvs ~normalize infer_deps_file ) )
+            merge_global_tenvs ~normalize ~root infer_deps_file ) )
 
 
-  let start infer_deps_file =
+  let start ~root infer_deps_file =
+    Utils.create_dir (ResultsDir.get_path Temporary) ;
     if Config.multicore then
       `DomainWorker
         (Domain.spawn (fun () ->
              Database.new_database_connections Primary ;
-             merge_global_tenvs ~normalize:true infer_deps_file ) )
+             merge_global_tenvs ~normalize:true ~root infer_deps_file ) )
     else if not Config.unix_fork then
       (* [fork(2)] without [exec] is unsafe on macOS and Windows (the same condition as
          [Config.unix_fork]) and crashes the child with SIGBUS. Run the merge in-process there: it is
          a single sequential task, so no parallelism is lost. *)
-      `SequentialWorker (merge_global_tenvs ~normalize:true infer_deps_file)
+      `SequentialWorker (merge_global_tenvs ~normalize:true ~root infer_deps_file)
     else
       match IUnix.fork () with
       | `In_the_child ->
-          ForkUtils.protect ~f:(merge_global_tenvs ~normalize:true) infer_deps_file ;
+          ForkUtils.protect ~f:(merge_global_tenvs ~normalize:true ~root) infer_deps_file ;
           L.exit 0
       | `In_the_parent child_pid ->
           `ForkWorker child_pid
 
 
-  let wait = function
+  let wait worker =
+    match worker with
     | `SequentialWorker () ->
-        Tenv.Global.force_load () |> ignore
+        ()
     | `DomainWorker domain ->
         Domain.join domain
     | `ForkWorker child_pid -> (
@@ -89,7 +94,16 @@ module TenvMerger = struct
           L.die InternalError "Worker terminated abnormally: %s.@\n"
             (IUnix.Exit_or_signal.to_string_hum err)
       | Ok () ->
-          Tenv.Global.force_load () |> ignore )
+          () )
+
+
+  let publish worker =
+    Unix.rename ~src:(staged ()) ~dst:(ResultsDir.get_path GlobalTypeEnvironment) ;
+    match worker with
+    | `SequentialWorker () | `ForkWorker _ ->
+        Tenv.Global.force_load () |> ignore
+    | `DomainWorker _ ->
+        ()
 end
 
 let merge_captured_stats infer_deps_file =
@@ -138,9 +152,21 @@ let merge_captured_targets ~root =
   let time0 = Mtime_clock.counter () in
   L.progress "Merging captured targets...@\n%!" ;
   let infer_deps_file = ResultsDir.get_path CaptureDependencies in
-  let tenv_merger_child = TenvMerger.start infer_deps_file in
-  DBWriter.merge_captures ~root ~infer_deps_file ;
+  (* the merge of the rows checks each capture before copying from it, and copies nothing into the
+     capture database until all are merged; the type environments, merged at the same time, are
+     read only after this check, and published only after the rows are merged: when that fails,
+     the merge of the type environments is waited for, so that it no longer writes *)
+  Utils.fold_infer_deps ~root infer_deps_file ~init:[] ~f:(fun dirs dir ->
+      if ISys.file_exists (ResultsDirEntryName.get_path ~results_dir:dir GlobalTypeEnvironment) then
+        dir :: dirs
+      else dirs )
+  |> Database.check_format CaptureDatabase ;
+  let tenv_merger_child = TenvMerger.start ~root infer_deps_file in
+  ( try DBWriter.merge_captures ~root ~infer_deps_file
+    with exn ->
+      IExn.reraise_after exn ~f:(fun () -> try TenvMerger.wait tenv_merger_child with _ -> ()) ) ;
   TenvMerger.wait tenv_merger_child ;
+  TenvMerger.publish tenv_merger_child ;
   (* wait until forked process is done to avoid racing on the stats file *)
   merge_captured_stats infer_deps_file ;
   let targets_num =

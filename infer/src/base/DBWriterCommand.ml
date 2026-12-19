@@ -161,10 +161,7 @@ module Implementation : DBWriterS.S = struct
     in
     let merge_db infer_out_src =
       let db_file = ResultsDirEntryName.get_path ~results_dir:infer_out_src CaptureDB in
-      if not (ISys.file_exists db_file) then
-        L.die InternalError "Tried to merge in DB at %s but path does not exist.@\n" db_file ;
-      let main_db = Database.get_database CaptureDatabase in
-      SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+      Database.with_attached_db CaptureDatabase ~results_dir:infer_out_src ~f:(fun () ->
           if records_no_source_file ~db_file then
             L.user_error
               "The capture in %s holds procedures but records no source file, so its capture did \
@@ -239,10 +236,9 @@ module Implementation : DBWriterS.S = struct
                   main.issue_log >= sub.issue_log
               |}
     in
-    let main_db = Database.get_database AnalysisDatabase in
     List.iter infer_outs ~f:(fun results_dir ->
         let db_file = ResultsDirEntryName.get_path ~results_dir AnalysisDB in
-        SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+        Database.with_attached_db AnalysisDatabase ~results_dir ~f:(fun () ->
             merge_procedures_table ~db:AnalysisDatabase ~to_db:"main" ~db_file ;
             merge_specs_table ~db_file ;
             merge_issues_table ~db_file ) )

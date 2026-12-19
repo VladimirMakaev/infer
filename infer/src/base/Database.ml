@@ -79,8 +79,12 @@ let issues_schema prefix =
 (** The procedures table holds procedure descriptions written with [Marshal], which cannot tell that
     a value was written with another layout: reading one is undefined behaviour. Change this when
     the layout of a stored procedure description changes, so that a results directory captured
-    before is rejected by the run-state check instead of being misread. *)
-let cfg_format_version = 1
+    before is rejected by the run-state check instead of being misread. Each database also records
+    it (SQLite [user_version], 0 before), checked by every copy from another results directory
+    ({!with_attached_db}): build systems cache captures without their run state. Change it too when
+    the names of stored procedures change, so that they are not mixed with differently named ones: 2
+    named the C functions with internal linkage per translation unit. *)
+let cfg_format_version = 2
 
 let schema_hum =
   String.concat ~sep:";\n"
@@ -149,6 +153,8 @@ let create_db location id =
   SqliteUtils.exec db ~log:"sqlite page size"
     ~stmt:(Printf.sprintf "PRAGMA page_size=%d" Config.sqlite_page_size) ;
   create_tables db id ;
+  SqliteUtils.exec db ~log:"recording the format version"
+    ~stmt:(Printf.sprintf "PRAGMA user_version=%d" cfg_format_version) ;
   (* This should be the default but better be sure, otherwise we cannot access the database concurrently. This has to happen before setting WAL mode. *)
   SqliteUtils.exec db ~log:"locking mode=NORMAL" ~stmt:"PRAGMA locking_mode=NORMAL" ;
   ( match Config.sqlite_vfs with
@@ -311,3 +317,63 @@ end
 include UnsafeDatabaseRef
 
 let () = Epilogues.register ~f:db_close ~description:"closing database connection"
+
+let with_attached_db ?immutable id ~results_dir ~f =
+  let db_file = ResultsDirEntryName.get_path ~results_dir (get_db_entry id) in
+  let cannot_use fmt =
+    L.die UserError ("Cannot use the results directory '%s': " ^^ fmt ^^ ".@\n") results_dir
+  in
+  (* attaching a missing file would create it *)
+  if not (ISys.file_exists db_file) then cannot_use "'%s' does not exist" db_file ;
+  let db = get_database id in
+  SqliteUtils.with_attached_db db ~db_file ~db_name:"attached" ?immutable ~f:(fun () ->
+      ( match
+          SqliteUtils.result_single_column_option db
+            ~log:(Printf.sprintf "reading the format version of '%s'" db_file)
+            (Sqlite3.prepare db "PRAGMA attached.user_version")
+        with
+      | Some (Sqlite3.Data.INT version) when Int64.equal version (Int64.of_int cfg_format_version)
+        ->
+          ()
+      | version ->
+          cannot_use
+            "'%s' records format version %s and this infer reads version %d, produce it again with \
+             this infer"
+            db_file
+            ( match version with
+            | Some (Sqlite3.Data.INT version) when not (Int64.equal version 0L) ->
+                Int64.to_string version
+            | _ ->
+                "none" )
+            cfg_format_version ) ;
+      f () )
+
+
+(** the format version that the header of an SQLite database file records (4 bytes, big-endian, at
+    offset 60 of the SQLite file format), or [None] when the file does not start with one *)
+let header_format_version db_file =
+  let header_size = 64 in
+  match
+    In_channel.with_file ~binary:true db_file ~f:(fun ic ->
+        let header = Bytes.create header_size in
+        In_channel.really_input_exn ic ~buf:header ~pos:0 ~len:header_size ;
+        header )
+  with
+  | header when String.equal (Bytes.To_string.sub header ~pos:0 ~len:16) "SQLite format 3\000" ->
+      Some (Int32.to_int_exn (Stdlib.Bytes.get_int32_be header 60))
+  | _ ->
+      None
+  | exception _ ->
+      None
+
+
+let check_format id results_dirs =
+  List.iter results_dirs ~f:(fun results_dir ->
+      let db_file = ResultsDirEntryName.get_path ~results_dir (get_db_entry id) in
+      (* reading the header is cheaper than attaching; a database never changes its version, so a
+         header recording this one is enough, and attaching explains any other case *)
+      match header_format_version db_file with
+      | Some version when Int.equal version cfg_format_version ->
+          ()
+      | _ ->
+          with_attached_db ~immutable:true id ~results_dir ~f:Fn.id )

@@ -308,6 +308,8 @@ module Global : sig
 
   val store : normalize:bool -> t -> unit
 
+  val store_into : DB.filename -> normalize:bool -> t -> unit
+
   val set : t option -> unit
 end = struct
   let global_tenv : t option Atomic.t = Atomic.make None
@@ -333,7 +335,7 @@ end = struct
     if Option.is_some tenv then tenv else force_load ()
 
 
-  let store ~normalize tenv =
+  let store_into filename ~normalize tenv =
     (* update in-memory global tenv for later uses by this process, e.g. in single-core mode the
        frontend and backend run in the same process *)
     if Config.debug_level_capture > 0 then
@@ -345,7 +347,10 @@ end = struct
       L.debug Capture Quiet "Tenv.store: canonicalized tenv has size %d bytes.@."
         (Obj.(reachable_words (repr tenv)) * (Sys.word_size_in_bits / 8)) ;
     set (Some tenv) ;
-    write tenv global_tenv_path
+    write tenv filename
+
+
+  let store ~normalize tenv = store_into global_tenv_path ~normalize tenv
 end
 
 let load =

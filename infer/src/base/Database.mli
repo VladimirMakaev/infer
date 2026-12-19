@@ -54,3 +54,16 @@ val register_statement : id -> ('a, unit, string, registered_stmt) Base.format4 
     handled internally. *)
 
 val with_registered_statement : registered_stmt -> f:(Sqlite3.db -> Sqlite3.stmt -> 'a) -> 'a
+
+val with_attached_db : ?immutable:bool -> id -> results_dir:string -> f:(unit -> 'a) -> 'a
+(** [with_attached_db id ~results_dir ~f] attaches the database [id] of the results directory
+    [results_dir] to this one's as [attached] and runs [f], which copies rows from it. Every copy
+    from another results directory goes through it: it dies before running [f] when that database is
+    missing or does not record {!cfg_format_version}, as its rows cannot be mixed with this build's.
+*)
+
+val check_format : id -> string list -> unit
+(** [check_format id results_dirs] checks the database [id] of each of [results_dirs] like
+    {!with_attached_db}, copying nothing, from the database file's header when it records
+    {!cfg_format_version}: before a merge of several that copies into this database as it goes, or
+    reads other files of theirs. *)

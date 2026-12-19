@@ -327,6 +327,7 @@ let merge_reports () =
 
 
 let merge_summaries () =
+  Database.check_format AnalysisDatabase Config.merge_summaries ;
   let (), duration =
     Utils.timeit ~f:(fun () -> DBWriter.merge_summaries ~infer_outs:Config.merge_summaries)
   in
