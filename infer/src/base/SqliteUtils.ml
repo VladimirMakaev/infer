@@ -95,36 +95,58 @@ let db_close db =
       )
 
 
-(* an underapproximation of the maximum path length allowed in sqlite *)
+(* an underapproximation of the maximum path length in bytes allowed in sqlite *)
 let sqlite_max_path_length = 500
 
 let with_attached_db ~db_file ~db_name ?(immutable = false) ~f db =
-  let db_file, remove_after_use =
-    if
-      (* If [db_file]'s length exceeds Sqlite's limit then use a symlink trampoline.
-         Do not bother if [db_file] is a special Sqlite path like [:memory:] *)
-      String.length db_file < sqlite_max_path_length || String.is_prefix db_file ~prefix:":"
-    then (db_file, false)
+  let db_file, trampoline =
+    (* Do not bother with the special Sqlite database [:memory:] *)
+    if String.equal db_file ":memory:" then (db_file, None)
     else
-      let in_dir = ResultsDirEntryName.get_path ~results_dir:Config.results_dir Temporary in
-      let link_name = IFilename.temp_file ~in_dir "infer-merge-sqlite-trampoline-out" "" in
-      Unix.unlink link_name ;
-      IUnix.symlink ~target:(Filename.dirname db_file) ~link_name () ;
-      (Filename.concat link_name (Filename.basename db_file), true)
+      (* Sqlite appends a relative path to the working directory before checking its length; so
+         does the link, which is not in that directory *)
+      let full_path =
+        if Filename.is_relative db_file then Stdlib.Sys.getcwd () ^/ db_file else db_file
+      in
+      (* If [db_file]'s length exceeds Sqlite's limit then use a symlink trampoline. *)
+      if String.length full_path < sqlite_max_path_length then (db_file, None)
+      else
+        let in_dir = ResultsDirEntryName.get_path ~results_dir:Config.results_dir Temporary in
+        let link_name = IFilename.temp_file ~in_dir "infer-merge-sqlite-trampoline-out" "" in
+        Unix.unlink link_name ;
+        IUnix.symlink ~target:(Filename.dirname full_path) ~link_name () ;
+        (Filename.concat link_name (Filename.basename full_path), Some link_name)
   in
-  let attach_stmt =
-    Printf.sprintf "ATTACH '%s%s%s' AS %s"
-      (if immutable then "file:" else "")
-      (if immutable then Escape.escape_url db_file else db_file)
-      (if immutable then "?immutable=1" else "")
-      db_name
+  let detach () =
+    exec db ~stmt:("DETACH " ^ db_name) ~log:(Printf.sprintf "detaching database '%s'" db_file)
   in
-  L.debug Capture Verbose "Attach: %s@\n" attach_stmt ;
-  exec db ~stmt:attach_stmt ~log:(Printf.sprintf "attaching database '%s'" db_file) ;
-  let result = f () in
-  exec db ~stmt:("DETACH " ^ db_name) ~log:(Printf.sprintf "detaching database '%s'" db_file) ;
-  if remove_after_use then Unix.unlink db_file ;
-  result
+  (* remove the link, not [db_file]: that path goes through the link to the attached database *)
+  let remove_trampoline () = Option.iter trampoline ~f:Unix.unlink in
+  (* on an error, clean up as far as possible, then raise that error rather than a cleanup one *)
+  let on_error ~cleanup exn = IExn.reraise_after exn ~f:(fun () -> try cleanup () with _ -> ()) in
+  let attach_and_run () =
+    let attach_stmt =
+      Printf.sprintf "ATTACH '%s%s%s' AS %s"
+        (if immutable then "file:" else "")
+        (if immutable then Escape.escape_url db_file else db_file)
+        (if immutable then "?immutable=1" else "")
+        db_name
+    in
+    L.debug Capture Verbose "Attach: %s@\n" attach_stmt ;
+    exec db ~stmt:attach_stmt ~log:(Printf.sprintf "attaching database '%s'" db_file) ;
+    match f () with
+    | result ->
+        detach () ;
+        result
+    | exception exn ->
+        on_error ~cleanup:detach exn
+  in
+  match attach_and_run () with
+  | result ->
+      remove_trampoline () ;
+      result
+  | exception exn ->
+      on_error ~cleanup:remove_trampoline exn
 
 
 let transaction ?(immediate = false) db ~f =
