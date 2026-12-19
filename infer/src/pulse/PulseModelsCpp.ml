@@ -2274,7 +2274,7 @@ module Vector = struct
     PulseOperations.write_id ret_id (pointer_addr, Hist.add_event event pointer_hist) astate
 
 
-  let vector_begin ~desc vector iter : model_no_non_disj =
+  let vector_begin_with ~begin_index ~desc vector iter : model_no_non_disj =
    fun {path; location; callee_procname} astate ->
     let event = Hist.call_event path location desc in
     let index_zero = AbstractValue.mk_fresh () in
@@ -2285,11 +2285,26 @@ module Vector = struct
     in
     let astate =
       if has_standard_allocator callee_procname then
-        GenericArrayBackedCollection.Iterator.record_search_index iter (index_zero, snd iter) astate
+        let astate =
+          GenericArrayBackedCollection.Iterator.record_search_index iter
+            (index_zero, snd iter)
+            astate
+        in
+        if begin_index then
+          GenericArrayBackedCollection.Iterator.record_begin_index iter
+            (index_zero, snd iter)
+            astate
+        else astate
       else GenericArrayBackedCollection.Iterator.forget_search_index iter astate
     in
     Basic.ok_continue astate
 
+
+  let vector_begin ~desc vector iter = vector_begin_with ~begin_index:false ~desc vector iter
+
+  (** [begin()] and [cbegin()]: with [std::allocator] the iterator also gets its element number, see
+      [GenericArrayBackedCollection.Iterator.record_begin_index] *)
+  let vector_begin_indexed ~desc vector iter = vector_begin_with ~begin_index:true ~desc vector iter
 
   let vector_end ~desc vector iter : model_no_non_disj =
    fun {path; location; callee_procname} astate ->
@@ -5700,11 +5715,11 @@ let simple_matchers =
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.back.1"
     ; -"std" &:: "vector" &:: "begin" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.vector_begin ~desc:"std::vector::begin()"
+      $--> Vector.vector_begin_indexed ~desc:"std::vector::begin()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.begin.1"
     ; -"std" &:: "vector" &:: "cbegin" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.vector_begin ~desc:"std::vector::cbegin()"
+      $--> Vector.vector_begin_indexed ~desc:"std::vector::cbegin()"
       |> with_non_disj
     ; -"std" &:: "vector" &:: "end" <>$ capt_arg_payload $+ capt_arg_payload
       $--> Vector.vector_end ~desc:"std::vector::end()"

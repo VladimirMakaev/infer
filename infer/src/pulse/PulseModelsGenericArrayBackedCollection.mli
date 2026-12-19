@@ -115,6 +115,15 @@ module Iterator : sig
   val forget_search_index :
     AbstractValue.t * ValueHistory.t -> AbductiveDomain.t -> AbductiveDomain.t
 
+  val record_begin_index :
+       AbstractValue.t * ValueHistory.t
+    -> AbstractValue.t * ValueHistory.t
+    -> AbductiveDomain.t
+    -> AbductiveDomain.t
+  (** [record_begin_index iter index]: [iter] is derived from [begin()] of a [std::vector] and
+      designates the element at [index], so dereferencing it reads the cell [operator[]] reads.
+      Recorded on [iter]'s current internal pointer, which a step or a reassignment replaces. *)
+
   val vector_positions_field : Fieldname.t
 
   val vector_positions :
