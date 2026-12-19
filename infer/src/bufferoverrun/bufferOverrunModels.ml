@@ -776,14 +776,66 @@ module StdArray = struct
     {exec; check= no_check}
 end
 
+(** The vector an iterator comes from. The [begin] and [end] models of a vector make the iterator
+    point to [cpp_vector_iterator_origin] under the elements field of the vector, and the position
+    they give the iterator is then a position in those elements. *)
+module VectorIteratorOrigin = struct
+  let fn = BufferOverrunField.cpp_vector_iterator_origin
+
+  let of_elements elements_locs = PowLoc.append_field elements_locs ~fn
+
+  let is_origin = function BoField.Field {fn= fn'} -> Fieldname.equal fn fn' | _ -> false
+
+  (** The origins an iterator value carries *)
+  let of_iterator v =
+    PowLoc.fold
+      (fun loc origins -> if is_origin loc then PowLoc.add loc origins else origins)
+      (Dom.Val.get_pow_loc v) PowLoc.bot
+
+
+  let add_to locs origins mem =
+    if PowLoc.is_bot origins then mem
+    else
+      let origins_v = Dom.Val.of_pow_loc ~traces:Trace.Set.bottom origins in
+      Dom.Mem.transform_mem locs mem ~f:(fun v -> Dom.Val.join v origins_v)
+
+
+  (** The elements fields of the vectors the iterator value [v] comes from, if all it points to are
+      origins *)
+  let elements_of_iterator v =
+    let ploc = Dom.Val.get_pow_loc v in
+    if PowLoc.is_bot ploc then None
+    else
+      PowLoc.fold
+        (fun loc acc ->
+          match (acc, loc) with
+          | Some acc, BoField.Field {prefix= BoField.Field {fn= elements_fn} as elements; fn= fn'}
+            when Fieldname.equal fn fn' && BufferOverrunField.is_cpp_vector_elem elements_fn ->
+              Some (PowLoc.add elements acc)
+          | _ ->
+              None )
+        ploc (Some PowLoc.bot)
+end
+
 module Iterator = struct
-  (* This is used in C++11 where there is an intermediate step for linking iterator to a temp *)
+  (** The copy of an iterator. This is used in C++11 where there is an intermediate step for linking
+      iterator to a temp. The vector the iterator comes from is kept only when copying a temporary:
+      a named iterator may have moved since, through a member the models do not follow such as
+      [operator+=], without its position following. *)
   let new_ beg_exp temp_exp =
     let exec _ ~ret:_ mem =
       let locs_b = Sem.eval_locs beg_exp mem in
       let locs_t = Sem.eval_locs temp_exp mem in
-      let v = Dom.Mem.find_set locs_t mem |> Dom.Val.get_itv |> Dom.Val.of_itv in
+      let src = Dom.Mem.find_set locs_t mem in
+      let v = Dom.Val.get_itv src |> Dom.Val.of_itv in
       let mem = Dom.Mem.update_mem locs_b v mem in
+      let mem =
+        match temp_exp with
+        | Exp.Lvar pvar when Pvar.is_frontend_tmp pvar ->
+            VectorIteratorOrigin.(add_to locs_b (of_iterator src)) mem
+        | _ ->
+            mem
+      in
       match (beg_exp, temp_exp) with
       | Exp.Lvar new_pvar, Exp.Lvar existing_pvar ->
           Dom.Mem.propagate_cpp_iter_begin_or_end_alias ~new_pvar ~existing_pvar mem
@@ -1091,17 +1143,218 @@ module StdVector = struct
     {exec; check= no_check}
 
 
-  let resize elt_typ vec_arg size_exp =
+  (** Add [v] to the values the elements of the arrays at [arr_locs] may hold: the elements a member
+      writes are not told apart from the others *)
+  let join_elements arr_locs v mem =
+    let elt_locs = Dom.Val.get_all_locs (Dom.Mem.find_set arr_locs mem) in
+    Dom.Mem.update_mem elt_locs (Dom.Val.join v (Dom.Mem.find_set elt_locs mem)) mem
+
+
+  (** The value a member takes by reference, at the address [exp] *)
+  let value_at exp mem = Dom.Mem.find_set (Sem.eval_locs exp mem) mem
+
+  (** [resize(n)], and [resize(n, value)], which may also write [value] to elements *)
+  let resize elt_typ vec_arg size_exp value_exp_opt =
     let exec ({integer_type_widths} as model_env) ~ret:_ mem =
       let arr_locs = deref_of model_env elt_typ vec_arg mem in
       let new_size = Sem.eval integer_type_widths size_exp mem in
-      set_size model_env arr_locs new_size mem
+      let mem = set_size model_env arr_locs new_size mem in
+      Option.value_map value_exp_opt ~default:mem ~f:(fun value_exp ->
+          join_elements arr_locs (value_at value_exp mem) mem )
     in
     {exec; check= no_check}
 
 
+  (** A size the models cannot follow. It is traced as unknown, as the result of an unknown callee
+      is, so that an access checked against it is not reported as if the size were known. *)
+  let unknown_size {pname; location} =
+    let traces = Trace.(Set.singleton_final location (UnknownFrom (Some pname))) in
+    Dom.Val.of_itv ~traces Itv.nat
+
+
+  (** The range [\[first, last)] when the models can measure it: two pointers into the same arrays,
+      or two iterators that [begin] and [end] of the same vectors returned. The result is the number
+      of elements in the range and the values they may hold. Any other range is left to the caller:
+      the source can be a container whose size is not followed, or an iterator that has moved
+      without its position following. *)
+  let range {integer_type_widths} first last_exp mem =
+    let first_v = Sem.eval integer_type_widths first.exp mem in
+    let last_v = Sem.eval integer_type_widths last_exp mem in
+    let array_locs v =
+      (* every value [v] may have is a pointer into an array: no scalar, null or unknown pointer *)
+      let arr = Dom.Val.get_array_blk v in
+      if
+        ArrayBlk.is_bot arr
+        || (not (PowLoc.is_bot (Dom.Val.get_pow_loc v)))
+        || not (Itv.is_bottom (Dom.Val.get_itv v))
+      then None
+      else
+        let locs = ArrayBlk.get_pow_loc arr in
+        if PowLoc.is_unknown locs then None else Some locs
+    in
+    let length =
+      match (array_locs first_v, array_locs last_v) with
+      | Some first_locs, Some last_locs when Int.equal 0 (PowLoc.compare first_locs last_locs) ->
+          Some (Dom.Val.minus_pp last_v first_v, Dom.Mem.find_set first_locs mem)
+      | _, _
+        when ArrayBlk.is_bot (Dom.Val.get_array_blk first_v)
+             && ArrayBlk.is_bot (Dom.Val.get_array_blk last_v) -> (
+          (* class iterators, passed by address *)
+          let iterator exp = Dom.Mem.find_set (Sem.eval_locs exp mem) mem in
+          let first_it = iterator first.exp in
+          let last_it = iterator last_exp in
+          let first_origins = Dom.Val.get_pow_loc first_it in
+          match VectorIteratorOrigin.elements_of_iterator first_it with
+          | Some elements_locs
+            when Int.equal 0 (PowLoc.compare first_origins (Dom.Val.get_pow_loc last_it)) ->
+              let length = Dom.Val.minus_a ~f_trace:Trace.Set.join last_it first_it in
+              let elements =
+                let elt_locs = Dom.Val.get_all_locs (Dom.Mem.find_set elements_locs mem) in
+                Dom.Mem.find_set elt_locs mem
+              in
+              let length =
+                Dom.Val.of_itv ~traces:(Dom.Val.get_traces length) (Dom.Val.get_itv length)
+              in
+              Some (length, elements)
+          | _ ->
+              None )
+      | _, _ ->
+          None
+    in
+    Option.map length ~f:(fun (length, elements) ->
+        let itv = Itv.prune_binop Binop.Ge (Dom.Val.get_itv length) Itv.zero in
+        (Dom.Val.of_itv ~traces:(Dom.Val.get_traces length) itv, elements) )
+
+
+  (** The size a measured range gives, or the unknown size if it has no finite bound *)
+  let size_of_range model_env length =
+    match Itv.get_bound (Dom.Val.get_itv length) Symb.BoundEnd.UpperBound with
+    | NonBottom ub when not (Bounds.Bound.is_pinf ub) ->
+        length
+    | _ ->
+        unknown_size model_env
+
+
+  (** [assign(n, value)], and [assign(first, last)] when the first argument is not an integer. A
+      range the models cannot measure is treated as by an unknown callee: an empty vector may no
+      longer be empty. *)
+  let assign elt_typ vec_arg first last_exp =
+    if Typ.is_int first.typ then resize elt_typ vec_arg first.exp (Some last_exp)
+    else
+      let exec ({location} as model_env) ~ret:_ mem =
+        let arr_locs = deref_of model_env elt_typ vec_arg mem in
+        match range model_env first last_exp mem with
+        | Some (length, elements) ->
+            set_size model_env arr_locs (size_of_range model_env length) mem
+            |> join_elements arr_locs elements
+        | None ->
+            BoUtils.Exec.forget_container_emptiness ~location arr_locs mem
+      in
+      {exec; check= no_check}
+
+
+  (** Whether [pname] takes its argument by rvalue reference, as the move assignment does *)
+  let is_move pname =
+    Attributes.load pname
+    |> Option.exists ~f:(fun attrs ->
+        match attrs.ProcAttributes.formals with
+        | [_; (_, typ, _)] ->
+            Typ.is_rvalue_reference typ
+        | _ ->
+            false )
+
+
+  (** The copy and move assignments: the vector takes the size and the elements of [src]. A vector
+      moved from is left empty, or as it was when moving between different allocators or into
+      itself. *)
+  let assign_vector elt_typ vec_arg src_exp =
+    let exec ({pname; location} as model_env) ~ret mem =
+      let arr_locs = deref_of model_env elt_typ vec_arg mem in
+      let src_locs = deref_of model_env elt_typ {vec_arg with exp= src_exp} mem in
+      let mem =
+        if PowLoc.is_bot src_locs then set_size model_env arr_locs (unknown_size model_env) mem
+        else
+          let src_size = Sem.eval_array_locs_length src_locs mem in
+          let src_elements =
+            Dom.Mem.find_set (Dom.Val.get_all_locs (Dom.Mem.find_set src_locs mem)) mem
+          in
+          let mem =
+            set_size model_env arr_locs src_size mem |> join_elements arr_locs src_elements
+          in
+          if is_move pname then
+            set_size model_env src_locs (Dom.Val.join Dom.Val.Itv.zero src_size) mem
+          else mem
+      in
+      Dom.Mem.add_unknown_from ret ~callee_pname:pname ~location mem
+    in
+    {exec; check= no_check}
+
+
+  (** [insert(pos, n, value)], and [insert(pos, first, last)] when the count is not an integer *)
+  let insert_n_or_range elt_typ vec_arg first last_exp =
+    if Typ.is_int first.typ then insert_n elt_typ vec_arg first.exp last_exp
+    else
+      let exec ({pname; location} as model_env) ~ret:_ mem =
+        let arr_locs = deref_of model_env elt_typ vec_arg mem in
+        let length, elements =
+          match range model_env first last_exp mem with
+          | Some (length, elements) ->
+              (size_of_range model_env length, elements)
+          | None ->
+              ( unknown_size model_env
+              , Dom.Val.unknown_from elt_typ ~callee_pname:(Some pname) ~location )
+        in
+        let new_size =
+          Dom.Val.plus_a ~f_trace:Trace.Set.join (Sem.eval_array_locs_length arr_locs mem) length
+        in
+        set_size model_env arr_locs new_size mem |> join_elements arr_locs elements
+      in
+      {exec; check= no_check}
+
+
+  (** The range constructor [vector(first, last)], and [vector(n, value)] where the size type is not
+      [size_t] *)
+  let constructor_range elt_typ vec_arg first last_exp =
+    if Typ.is_int first.typ then constructor_size elt_typ vec_arg first.exp
+    else
+      let {exec= empty_exec; check} = constructor_empty elt_typ vec_arg in
+      let exec model_env ~ret mem =
+        let range = range model_env first last_exp mem in
+        let mem = empty_exec model_env ~ret mem in
+        let arr_locs = deref_of model_env elt_typ vec_arg mem in
+        match range with
+        | Some (length, elements) ->
+            set_size model_env arr_locs (size_of_range model_env length) mem
+            |> join_elements arr_locs elements
+        | None ->
+            set_size model_env arr_locs (unknown_size model_env) mem
+      in
+      {exec; check}
+
+
   module Iterator = struct
-    let end_ elt_typ vec temp_exp = Iterator.end_ ~size_exec:(size elt_typ vec).exec temp_exp
+    let origins model_env elt_typ vec_arg mem =
+      VectorIteratorOrigin.of_elements (deref_of model_env elt_typ vec_arg mem)
+
+
+    let begin_ elt_typ vec_arg iter_exp =
+      let {exec= begin_exec} = Iterator.begin_ iter_exp in
+      let exec model_env ~ret mem =
+        let origins = origins model_env elt_typ vec_arg mem in
+        begin_exec model_env ~ret mem
+        |> VectorIteratorOrigin.add_to (Sem.eval_locs iter_exp mem) origins
+      in
+      {exec; check= no_check}
+
+
+    let end_ elt_typ vec_arg iter_exp =
+      let {exec= end_exec} = Iterator.end_ ~size_exec:(size elt_typ vec_arg).exec iter_exp in
+      let exec model_env ~ret mem =
+        let origins = origins model_env elt_typ vec_arg mem in
+        end_exec model_env ~ret mem
+        |> VectorIteratorOrigin.add_to (Sem.eval_locs iter_exp mem) origins
+      in
+      {exec; check= no_check}
   end
 end
 
@@ -2453,7 +2706,8 @@ module Call = struct
         (* Iterators for vectors *)
       ; -"std" &:: "vector" < capt_typ &+ any_typ >::+ iter_end $ capt_arg $+ capt_exp
         $--> StdVector.Iterator.end_
-      ; -"std" &:: "vector" &::+ iter_begin $ any_arg $+ capt_exp $--> Iterator.begin_
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >::+ iter_begin $ capt_arg $+ capt_exp
+        $--> StdVector.Iterator.begin_
         (*             Models for c++ iterators <end>             *)
         (*     Models for c++ operators <begin> -- libcpp/mac     *)
       ; -"std" &:: "operator!="
@@ -2513,15 +2767,20 @@ module Call = struct
         $+ any_arg $--> StdVector.insert_initializer_list
       ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "insert" $ capt_arg $+ any_arg $+ capt_exp
         $+ any_arg $--> StdVector.push_back
-      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "insert" $ capt_arg $+ any_arg $+ capt_exp
-        $+ capt_exp $+ any_arg $--> StdVector.insert_n
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "insert" $ capt_arg $+ any_arg $+ capt_arg
+        $+ capt_exp $+ any_arg $--> StdVector.insert_n_or_range
       ; -"std" &:: "vector" < any_typ &+ any_typ >:: "reserve" $ any_arg $+ any_arg $--> no_model
-      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "resize" $ capt_arg $+ capt_exp
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "resize" $ capt_arg $+ capt_exp $+? capt_exp
         $--> StdVector.resize
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "assign" $ capt_arg $+ capt_arg $+ capt_exp
+        $--> StdVector.assign
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "operator=" $ capt_arg
+        $+ capt_exp_of_typ (-"std" &:: "vector")
+        $--> StdVector.assign_vector
       ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "vector"
         $ capt_arg_of_typ (-"std" &:: "vector")
         $+ capt_exp_of_prim_typ (Typ.mk (Typ.Tint Typ.size_t))
-        $+? any_arg $--> StdVector.constructor_size
+        $+? any_arg $+? any_arg $--> StdVector.constructor_size
       ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "vector"
         $ capt_arg_of_typ (-"std" &:: "vector")
         $--> StdVector.constructor_empty
@@ -2533,6 +2792,9 @@ module Call = struct
         $ capt_arg_of_typ (-"std" &:: "vector")
         $+ capt_exp_of_typ (-"std" &:: "initializer_list")
         $+? any_arg $--> StdVector.constructor_initializer_list
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "vector"
+        $ capt_arg_of_typ (-"std" &:: "vector")
+        $+ capt_arg $+ capt_exp $+? any_arg $--> StdVector.constructor_range
         (*             Models for std::vector <end>               *)
       ; -"google" &:: "StrLen" <>$ capt_exp $--> strlen
       ; (* Java models *)

@@ -69,6 +69,8 @@ let cpp_vector_elem ~vec_typ =
 
 let is_cpp_vector_elem fn = String.equal (Fieldname.get_field_name fn) cpp_vector_elem_str
 
+let cpp_vector_iterator_origin = mk "cpp.vector_iterator_origin" StdTyp.void
+
 (** Field domain constructor *)
 
 type 'prim t =
