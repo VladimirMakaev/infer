@@ -5,7 +5,9 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <atomic>
 #include <mutex>
+#include <vector>
 
 // clang thread safety annotations, see
 // https://clang.llvm.org/docs/ThreadSafetyAnalysis.html
@@ -95,8 +97,38 @@ class Registry {
     return total_;
   }
 
-  // RacerD does not model no_thread_safety_analysis
-  void FP_reset_no_analysis_ok() NO_THREAD_SAFETY_ANALYSIS { total_ = 0; }
+  // unlike clang, RacerD keeps checking a method with no_thread_safety_analysis
+  // that accesses a guarded_by field: these accesses race with the locked ones
+  void reset_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS { total_ = 0; }
+
+  int total_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS { return total_; }
+
+  int total_no_analysis_out_of_line_bad() NO_THREAD_SAFETY_ANALYSIS;
+
+  int total_no_analysis_on_definition_bad();
+
+  int total_unlock_in_between_no_analysis_bad() REQUIRES(mu_)
+      NO_THREAD_SAFETY_ANALYSIS {
+    mu_.unlock();
+    int t = total_;
+    mu_.lock();
+    return t;
+  }
+
+  // the attribute is not inherited by callers
+  int call_no_analysis_bad() { return total_no_analysis_bad(); }
+
+  // nor by callees, whose bodies are checked through the method
+  int call_helper_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    std::lock_guard<std::mutex> lock(mu_);
+    return helper_unlock_in_between();
+  }
+
+  // the lock that a callee requires is still checked at the call site, which
+  // clang does not do in a method with no_thread_safety_analysis
+  int call_locked_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    return total_locked_ok();
+  }
 
   // reported with --racerd-guardedby
   void reset_unlocked_bad() { total_ = 0; }
@@ -124,6 +156,12 @@ class Registry {
 };
 
 int Registry::total_locked_out_of_line_ok() { return total_; }
+
+int Registry::total_no_analysis_out_of_line_bad() { return total_; }
+
+int Registry::total_no_analysis_on_definition_bad() NO_THREAD_SAFETY_ANALYSIS {
+  return total_;
+}
 
 int Registry::total_unlock_in_between_redeclared_bad() REQUIRES(mu_) {
   mu_.unlock();
@@ -174,6 +212,264 @@ class WriterQueue {
   Mutex mu_;
   int pending_ GUARDED_BY(mu_) = 0;
   int log_ = 0;
+};
+
+// the locked write of a method with the attribute still races with the
+// unlocked read
+class LockedNoAnalysis {
+ public:
+  void set_no_analysis_ok(int v) NO_THREAD_SAFETY_ANALYSIS {
+    std::lock_guard<std::mutex> lock(mu_);
+    x_ = v;
+  }
+
+  int get_unlocked_bad() { return x_; }
+
+ private:
+  std::mutex mu_;
+  int x_ = 0;
+};
+
+// a lock that RacerD does not model
+class Spin {
+ public:
+  void enter() {
+    while (flag_.test_and_set(std::memory_order_acquire)) {
+    }
+  }
+
+  void leave() { flag_.clear(std::memory_order_release); }
+
+ private:
+  std::atomic_flag flag_ = ATOMIC_FLAG_INIT;
+};
+
+// the attribute only turns off the reports on the accesses of a method's own
+// body when it uses no lock that RacerD knows and no guarded_by field
+class SpinNoAnalysis {
+ public:
+  void set_ok(int v) {
+    spin_.enter();
+    std::lock_guard<Mutex> lock(mu_);
+    x_ = v;
+    spin_.leave();
+  }
+
+  // spin_ protects the read
+  int get_no_analysis_ok() NO_THREAD_SAFETY_ANALYSIS {
+    spin_.enter();
+    int x = x_;
+    spin_.leave();
+    return x;
+  }
+
+  // the read races with set_ok
+  int get_unlocked_bad() { return x_; }
+
+  // the read races with set_ok, between the unlock and the lock
+  int release_and_read_no_analysis_bad() REQUIRES(mu_)
+      NO_THREAD_SAFETY_ANALYSIS {
+    mu_.unlock();
+    int x = x_;
+    mu_.lock();
+    return x;
+  }
+
+ private:
+  Spin spin_;
+  Mutex mu_;
+  int x_ = 0;
+};
+
+// a callee that accesses the same field keeps the warnings of the method,
+// whichever comes first and on either branch
+class NoAnalysisCallees {
+ public:
+  void set_ok(int v) {
+    std::lock_guard<std::mutex> lock(mu_);
+    x_ = v;
+    values_.push_back(v);
+  }
+
+  int direct_then_helper_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int direct = x_;
+    return direct + read();
+  }
+
+  int helper_then_direct_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int indirect = read();
+    return indirect + x_;
+  }
+
+  int branch_no_analysis_bad(bool helper) NO_THREAD_SAFETY_ANALYSIS {
+    if (helper) {
+      return read();
+    }
+    return x_;
+  }
+
+  // so does a modelled callee
+  int size_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    return values_.size();
+  }
+
+  int size_unlocked_bad() { return values_.size(); }
+
+ private:
+  int read() { return x_; }
+
+  std::mutex mu_;
+  int x_ = 0;
+  std::vector<int> values_;
+};
+
+// whatever lock the callee holds: here one that the writer does not take
+class NoAnalysisWrongMutex {
+ public:
+  void set_ok(int v) {
+    std::lock_guard<std::mutex> lock(write_mu_);
+    x_ = v;
+  }
+
+  int read_no_analysis_bad(bool helper) NO_THREAD_SAFETY_ANALYSIS {
+    if (helper) {
+      return read_under_wrong_mutex();
+    }
+    return x_;
+  }
+
+  int read_unlocked_bad() { return x_; }
+
+ private:
+  int read_under_wrong_mutex() {
+    std::lock_guard<std::mutex> lock(read_mu_);
+    return x_;
+  }
+
+  std::mutex write_mu_;
+  std::mutex read_mu_;
+  int x_ = 0;
+};
+
+// or the writer's lock on one branch only
+class NoAnalysisConditionalLock {
+ public:
+  void set_ok(int v) {
+    std::lock_guard<std::mutex> lock(mu_);
+    x_ = v;
+  }
+
+  int read_no_analysis_bad(bool direct, bool take_lock)
+      NO_THREAD_SAFETY_ANALYSIS {
+    if (direct) {
+      return x_;
+    }
+    if (take_lock) {
+      mu_.lock();
+    }
+    int result = read();
+    if (take_lock) {
+      mu_.unlock();
+    }
+    return result;
+  }
+
+ private:
+  int read() { return x_; }
+
+  std::mutex mu_;
+  int x_ = 0;
+};
+
+// so does a callee that may access the field through what the method passes to
+// it: a reference, a pointer, this, or a lambda that captures one of them
+class NoAnalysisReachable {
+ public:
+  void set_ok(int v) {
+    std::lock_guard<std::mutex> lock(mu_);
+    x_ = v;
+  }
+
+  int reference_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int indirect = read_reference(x_);
+    return indirect + x_;
+  }
+
+  int pointer_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int indirect = read_pointer(&x_);
+    return indirect + x_;
+  }
+
+  int receiver_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int indirect = read_through_lambda();
+    return indirect + x_;
+  }
+
+  int lambda_reference_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    const int& x = x_;
+    int indirect = [&x] { return x; }();
+    return indirect + x_;
+  }
+
+  int lambda_this_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int indirect = [this] { return x_; }();
+    return indirect + x_;
+  }
+
+ private:
+  static int read_reference(const int& x) { return x; }
+
+  static int read_pointer(const int* x) { return *x; }
+
+  // the access of the lambda is not in the summary of the method
+  int read_through_lambda() {
+    return [this] { return x_; }();
+  }
+
+  std::mutex mu_;
+  int x_ = 0;
+};
+
+// or one that accesses another member of a union that overlaps the field
+class NoAnalysisUnion {
+ public:
+  void set_ok(int v) {
+    std::lock_guard<std::mutex> lock(mu_);
+    record_.first.common = v;
+  }
+
+  int other_member_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int indirect = read_second();
+    return indirect + record_.first.common;
+  }
+
+  int same_member_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int indirect = read_first();
+    return indirect + record_.first.common;
+  }
+
+ private:
+  // the common initial sequence of the active member can be read through any
+  int read_second() { return record_.second.common; }
+
+  int read_first() { return record_.first.common; }
+
+  struct First {
+    int common;
+  };
+
+  struct Second {
+    int common;
+    int rest;
+  };
+
+  union Record {
+    First first;
+    Second second;
+  };
+
+  std::mutex mu_;
+  Record record_{{0}};
 };
 
 // a lock that RacerD does not model, eg because it is implemented in another

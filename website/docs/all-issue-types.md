@@ -1076,6 +1076,13 @@ capabilities named by its `acquire_capability`, `release_capability` or
 `try_acquire_capability` attribute (eg `ACQUIRE(mu)`), including the constructor
 and destructor of a `scoped_lockable` guard.
 
+A method with the clang attribute `no_thread_safety_analysis` that uses no lock
+and no `guarded_by` field is not reported for the accesses that its own body
+makes, unless a function it calls also accesses the same field, or may access it
+through what the method passes to it, eg a reference to the field or `this`.
+Unlike clang, RacerD still checks the other methods with the attribute. The
+functions it calls are still checked through it, and its callers as before.
+
 ### Fixing Lock Consistency Violation reports
 
 - Avoid the offending access (most often the read). Of course, this may not be

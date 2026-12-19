@@ -80,6 +80,9 @@ val num_required_capabilities : touches_locks:bool -> Procname.t -> int
     ([requires_capability] or [release_capability]), plus guard-typed value/reference formals only
     when the procedure's own summary has [touches_locks=false]. Pointer formals earn no credit. *)
 
+val has_no_thread_safety_analysis : ProcAttributes.t -> bool
+(** whether a clang function has the [no_thread_safety_analysis] attribute *)
+
 val is_synchronized_container_constructor : Tenv.t -> Procname.t -> HilExp.t list -> bool
 
 val is_converter_to_synchronized_container : Tenv.t -> Procname.t -> HilExp.t list -> bool

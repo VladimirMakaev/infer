@@ -176,6 +176,15 @@ module TouchesLocks : AbstractDomain.S with type t = bool
 (** whether analysis observed a recognized lock operation, independently of unknown calls *)
 module UsesLocks : AbstractDomain.S with type t = bool
 
+module CalleePaths : sig
+  include AbstractDomain.FiniteSetS with type elt = AccessExpression.t
+
+  val may_overlap_any : AccessExpression.t -> t -> bool
+  (** whether the path may designate memory that overlaps that of one of the paths: one is a prefix
+      of the other, they differ only in array indexes, or they reach two members of the same union
+  *)
+end
+
 type t =
   { threads: ThreadsDomain.t  (** current thread: main, background, or unknown *)
   ; locks: LockDomain.t  (** effect on the locks held *)
@@ -183,6 +192,12 @@ type t =
         (** boolean which is true if a [noreturn] call is always reached *)
   ; accesses: AccessDomain.t
         (** read and writes accesses performed without ownership permissions *)
+  ; callee_paths: CalleePaths.t
+        (** in a procedure with [no_thread_safety_analysis] only, the memory that its callees access
+            or may access: the paths of the accesses inherited from them, as [accesses] keeps only
+            one of an access of the body and the equal access of a callee whatever their call
+            traces, and the memory that the procedure makes reachable to them (see
+            [add_callee_reachable]) *)
   ; ownership: OwnershipDomain.t  (** map of access paths to ownership predicates *)
   ; attribute_map: AttributeMapDomain.t
         (** map of access paths to attributes such as owned, functional, ... *)
@@ -204,6 +219,8 @@ type summary =
   ; locks: LockDomain.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
+  ; callee_paths: CalleePaths.t option
+        (** [Some] exactly for a procedure with [no_thread_safety_analysis]: see [t] *)
   ; return_ownership: OwnershipAbstractValue.t
   ; return_attribute: Attribute.t
   ; return_alias: AccessExpression.t option
@@ -233,11 +250,17 @@ val add_container_access :
 
 val add_reads_of_hilexps : Tenv.t -> FormalMap.t -> HilExp.t list -> Location.t -> t -> t
 
+val add_callee_reachable : Tenv.t -> FormalMap.t -> HilExp.t list -> t -> t
+(** add to [callee_paths] the memory that values passed to a callee, or stored where a later callee
+    may find them, make reachable from the formals and globals: what an address designates, what a
+    pointer points to, and any part of an aggregate, which may hold pointers *)
+
 val integrate_summary :
      FormalMap.t
   -> callee_proc_attrs:ProcAttributes.t
   -> callee_guard_evidence:bool
   -> callee_critical_helper:bool
+  -> keep_callee_paths:bool
   -> summary
   -> HilExp.access_expression
   -> Procname.t

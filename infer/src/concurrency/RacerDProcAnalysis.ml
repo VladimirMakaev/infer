@@ -11,7 +11,9 @@ module F = Format
 module L = Logging
 
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; no_analysis: bool  (** the procedure has [no_thread_safety_analysis] *) }
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -640,8 +642,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               false )
 
 
-  let process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-      actuals loc astate =
+  let process_call_summary ~keep_callee_paths analyze_dependency proc_desc tenv formals
+      ret_access_exp callee_pname actuals loc astate =
     match analyze_dependency callee_pname with
     | Ok summary ->
         let callee_proc_attrs = Attributes.load_exn callee_pname in
@@ -658,7 +660,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           && critical_guard_helper analyze_dependency tenv callee_pname summary callee_proc_attrs
         in
         Domain.integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence
-          ~callee_critical_helper summary ret_access_exp callee_pname actuals loc astate
+          ~callee_critical_helper ~keep_callee_paths summary ret_access_exp callee_pname actuals loc
+          astate
     | Error _ ->
         (* No summary, so nothing is known about this callee's effect on locks. [TouchesLocks] is
            evidence of disturbance, not a proof of its absence, and the chain credit reads it as a
@@ -707,8 +710,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         true
 
 
-  let process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-      callee_pname actuals loc (astate : Domain.t) =
+  let process_lock_effect_or_summary ~keep_callee_paths analyze_dependency proc_desc tenv formals
+      ret_access_exp callee_pname actuals loc (astate : Domain.t) =
     let lock_effect = ConcurrencyModels.get_lock_effect callee_pname actuals in
     (* any lock effect at all, acquire or release, disqualifies this procedure from passing its
        callers' lock credit down a chain: see [TouchesLocks] *)
@@ -753,8 +756,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | NoEffect when RacerDModels.proc_is_ignored_by_racerd callee_pname ->
         astate
     | NoEffect ->
-        process_call_summary analyze_dependency proc_desc tenv formals ret_access_exp callee_pname
-          actuals loc astate
+        process_call_summary ~keep_callee_paths analyze_dependency proc_desc tenv formals
+          ret_access_exp callee_pname actuals loc astate
 
 
   let process_for_functional_values tenv ret_access_exp callee_pname (astate : Domain.t) =
@@ -779,12 +782,12 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let do_proc_call ret_base callee_pname actuals call_flags loc
-      {interproc= {proc_desc; tenv; analyze_dependency}; formals} (astate : Domain.t) =
+      {interproc= {proc_desc; tenv; analyze_dependency}; formals; no_analysis} (astate : Domain.t) =
     let ret_access_exp = AccessExpression.base ret_base in
     process_for_unannotated_interface_call tenv formals call_flags callee_pname actuals loc astate
     |> process_for_thread_assert_effect ret_access_exp callee_pname
-    |> process_lock_effect_or_summary analyze_dependency proc_desc tenv formals ret_access_exp
-         callee_pname actuals loc
+    |> process_lock_effect_or_summary ~keep_callee_paths:no_analysis analyze_dependency proc_desc
+         tenv formals ret_access_exp callee_pname actuals loc
     |> process_for_functional_values tenv ret_access_exp callee_pname
     |> process_for_onwership_acquisition tenv ret_access_exp callee_pname
     |> process_for_noreturn callee_pname
@@ -881,8 +884,26 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         astate
 
 
+  (* what a callee may access without an access in its summary, e.g. through a scalar reference or
+     through a lambda that captures [this]: any memory that the procedure passes to a call, or
+     stores, maybe in a local that a later call reads *)
+  let add_callee_reachable {interproc= {tenv}; formals; no_analysis} (instr : HilInstr.t) astate =
+    if not no_analysis then astate
+    else
+      match instr with
+      | Call (_, Direct _, actuals, _, _) ->
+          Domain.add_callee_reachable tenv formals actuals astate
+      | Call (_, Indirect callee, actuals, _, _) ->
+          Domain.add_callee_reachable tenv formals (callee :: actuals) astate
+      | Assign (_, rhs_exp, _) ->
+          Domain.add_callee_reachable tenv formals [rhs_exp] astate
+      | Assume _ | Metadata _ ->
+          astate
+
+
   let exec_instr astate
       ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) _ _ instr =
+    let astate = add_callee_reachable analysis_data instr astate in
     match (instr : HilInstr.t) with
     | Call (ret_base, Direct callee_pname, actuals, call_flags, loc) ->
         let astate = Domain.add_reads_of_hilexps tenv formals actuals loc astate in
@@ -1015,7 +1036,8 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
+    let no_analysis = RacerDModels.has_no_thread_safety_analysis proc_attrs in
+    let analysis_data = {interproc; formals; no_analysis} in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary
