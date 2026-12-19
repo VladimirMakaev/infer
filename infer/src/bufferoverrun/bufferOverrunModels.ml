@@ -1100,6 +1100,116 @@ module StdVector = struct
     {exec; check= no_check}
 
 
+  (** A size the models cannot follow. It is traced as unknown, as the result of an unknown callee
+      is, so that an access checked against it is not reported as if the size were known. *)
+  let unknown_size {pname; location} =
+    let traces = Trace.(Set.singleton_final location (UnknownFrom (Some pname))) in
+    Dom.Val.of_itv ~traces Itv.nat
+
+
+  let normal_iterator = QualifiedCppName.Match.of_fuzzy_qual_names ["__gnu_cxx::__normal_iterator"]
+
+  let wrap_iter = QualifiedCppName.Match.of_fuzzy_qual_names ["std::__wrap_iter"]
+
+  let vector_name = QualifiedCppName.Match.of_fuzzy_qual_names ["std::vector"]
+
+  (** Whether [typ] is the class iterator of a vector, which holds the position the iterator models
+      give it. libc++ gives [std::basic_string] the same [std::__wrap_iter], and the end of a string
+      is not its length, so an iterator over characters is not taken. *)
+  let is_vector_iterator (typ : Typ.t) =
+    let typ = match typ.desc with Typ.Tptr (typ, _) -> typ | _ -> typ in
+    match typ.desc with
+    | Typ.Tstruct (CppClass {name; template_spec_info= Template {args}}) -> (
+      match args with
+      | [_; Typ.TType {desc= Tstruct container}]
+        when QualifiedCppName.Match.match_qualifiers normal_iterator name ->
+          QualifiedCppName.Match.match_qualifiers vector_name (Typ.Name.qual_name container)
+      | [Typ.TType {desc= Tptr (elt, _)}]
+        when QualifiedCppName.Match.match_qualifiers wrap_iter name ->
+          not (Typ.is_char elt)
+      | _ ->
+          false )
+    | _ ->
+        false
+
+
+  (** The number of elements in the range [\[first, last)]: the distance between two pointers into
+      an array, or between the positions of two vector iterators *)
+  let range_length ({integer_type_widths} as model_env) first last_exp mem =
+    let first_v = Sem.eval integer_type_widths first.exp mem in
+    let last_v = Sem.eval integer_type_widths last_exp mem in
+    let points_to_array v = not (ArrayBlk.is_bot (Dom.Val.get_array_blk v)) in
+    let length =
+      if points_to_array first_v && points_to_array last_v then Dom.Val.minus_pp last_v first_v
+      else if is_vector_iterator first.typ then
+        let position exp = Dom.Mem.find_set (Sem.eval_locs exp mem) mem in
+        Dom.Val.minus_a ~f_trace:Trace.Set.join (position last_exp) (position first.exp)
+      else Dom.Val.bot
+    in
+    let itv = Itv.prune_binop Binop.Ge (Dom.Val.get_itv length) Itv.zero in
+    match Itv.get_bound itv Symb.BoundEnd.UpperBound with
+    | NonBottom ub when not (Bounds.Bound.is_pinf ub) ->
+        Dom.Val.of_itv ~traces:(Dom.Val.get_traces length) itv
+    | _ ->
+        unknown_size model_env
+
+
+  (** [assign(n, value)], and [assign(first, last)] when the first argument is not an integer *)
+  let assign elt_typ vec_arg first last_exp =
+    if Typ.is_int first.typ then resize elt_typ vec_arg first.exp
+    else
+      let exec model_env ~ret:_ mem =
+        let new_size = range_length model_env first last_exp mem in
+        set_size model_env (deref_of model_env elt_typ vec_arg mem) new_size mem
+      in
+      {exec; check= no_check}
+
+
+  (** The copy and move assignments: the vector takes the size of [src], which a move is not known
+      to empty *)
+  let assign_vector elt_typ vec_arg src_exp =
+    let exec ({pname; location} as model_env) ~ret mem =
+      let new_size =
+        let src_locs = deref_of model_env elt_typ {vec_arg with exp= src_exp} mem in
+        if PowLoc.is_bot src_locs then unknown_size model_env
+        else Sem.eval_array_locs_length src_locs mem
+      in
+      set_size model_env (deref_of model_env elt_typ vec_arg mem) new_size mem
+      |> Dom.Mem.add_unknown_from ret ~callee_pname:pname ~location
+    in
+    {exec; check= no_check}
+
+
+  (** [insert(pos, n, value)], and [insert(pos, first, last)] when the count is not an integer *)
+  let insert_n_or_range elt_typ vec_arg first last_exp =
+    if Typ.is_int first.typ then insert_n elt_typ vec_arg first.exp last_exp
+    else
+      let exec model_env ~ret:_ mem =
+        let arr_locs = deref_of model_env elt_typ vec_arg mem in
+        let new_size =
+          Dom.Val.plus_a ~f_trace:Trace.Set.join
+            (Sem.eval_array_locs_length arr_locs mem)
+            (range_length model_env first last_exp mem)
+        in
+        set_size model_env arr_locs new_size mem
+      in
+      {exec; check= no_check}
+
+
+  (** The range constructor [vector(first, last)], and [vector(n, value)] where the size type is not
+      [size_t] *)
+  let constructor_range elt_typ vec_arg first last_exp =
+    if Typ.is_int first.typ then constructor_size elt_typ vec_arg first.exp
+    else
+      let {exec= empty_exec; check} = constructor_empty elt_typ vec_arg in
+      let exec model_env ~ret mem =
+        let new_size = range_length model_env first last_exp mem in
+        let mem = empty_exec model_env ~ret mem in
+        set_size model_env (deref_of model_env elt_typ vec_arg mem) new_size mem
+      in
+      {exec; check}
+
+
   module Iterator = struct
     let end_ elt_typ vec temp_exp = Iterator.end_ ~size_exec:(size elt_typ vec).exec temp_exp
   end
@@ -2513,15 +2623,20 @@ module Call = struct
         $+ any_arg $--> StdVector.insert_initializer_list
       ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "insert" $ capt_arg $+ any_arg $+ capt_exp
         $+ any_arg $--> StdVector.push_back
-      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "insert" $ capt_arg $+ any_arg $+ capt_exp
-        $+ capt_exp $+ any_arg $--> StdVector.insert_n
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "insert" $ capt_arg $+ any_arg $+ capt_arg
+        $+ capt_exp $+ any_arg $--> StdVector.insert_n_or_range
       ; -"std" &:: "vector" < any_typ &+ any_typ >:: "reserve" $ any_arg $+ any_arg $--> no_model
-      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "resize" $ capt_arg $+ capt_exp
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "resize" $ capt_arg $+ capt_exp $+? any_arg
         $--> StdVector.resize
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "assign" $ capt_arg $+ capt_arg $+ capt_exp
+        $--> StdVector.assign
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "operator=" $ capt_arg
+        $+ capt_exp_of_typ (-"std" &:: "vector")
+        $--> StdVector.assign_vector
       ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "vector"
         $ capt_arg_of_typ (-"std" &:: "vector")
         $+ capt_exp_of_prim_typ (Typ.mk (Typ.Tint Typ.size_t))
-        $+? any_arg $--> StdVector.constructor_size
+        $+? any_arg $+? any_arg $--> StdVector.constructor_size
       ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "vector"
         $ capt_arg_of_typ (-"std" &:: "vector")
         $--> StdVector.constructor_empty
@@ -2533,6 +2648,9 @@ module Call = struct
         $ capt_arg_of_typ (-"std" &:: "vector")
         $+ capt_exp_of_typ (-"std" &:: "initializer_list")
         $+? any_arg $--> StdVector.constructor_initializer_list
+      ; -"std" &:: "vector" < capt_typ &+ any_typ >:: "vector"
+        $ capt_arg_of_typ (-"std" &:: "vector")
+        $+ capt_arg $+ capt_exp $+? any_arg $--> StdVector.constructor_range
         (*             Models for std::vector <end>               *)
       ; -"google" &:: "StrLen" <>$ capt_exp $--> strlen
       ; (* Java models *)
