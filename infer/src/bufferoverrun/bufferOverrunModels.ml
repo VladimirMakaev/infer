@@ -847,9 +847,23 @@ module Iterator = struct
 end
 
 module ArrObjCommon = struct
-  let deref_of {integer_type_widths} exp ~fn ?fn_typ mem =
+  (** The field [fn] of the object that [exp] points to. The field is on that object whether it is
+      reached through its address or through a pointer, so a callee filling the object through a
+      pointer and its caller holding it in a local agree on where the field is. A class parameter
+      passed by value holds the address of the caller's copy, which is the object. *)
+  let deref_of _model_env exp ~fn ?fn_typ mem =
     let typ = Option.map fn_typ ~f:Typ.mk_ptr in
-    Dom.Val.get_all_locs (Sem.eval_arr integer_type_widths exp mem) |> PowLoc.append_field ?typ ~fn
+    let obj_locs =
+      match exp with
+      | Exp.Lvar pvar
+        when Option.is_some (Dom.Mem.typ_of_param_path (Symb.SymbolPath.of_pvar pvar) mem) ->
+          Dom.Mem.find (Loc.of_pvar pvar) mem |> Dom.Val.get_all_locs
+      | Exp.Const _ ->
+          PowLoc.bot
+      | _ ->
+          Sem.eval_locs exp mem
+    in
+    PowLoc.append_field ?typ ~fn obj_locs
 
 
   let eval_size model_env exp ~fn mem =
@@ -934,24 +948,17 @@ module StdVector = struct
 
 
   (* The (3) constructor in https://en.cppreference.com/w/cpp/container/vector/vector *)
-  let constructor_size elt_typ {exp= vec_exp; typ= vec_typ} size_exp =
+  (* The (3) constructor in https://en.cppreference.com/w/cpp/container/vector/vector. The elements
+     are a field of the vector itself, where [deref_of] finds them. *)
+  let constructor_size elt_typ ({exp= vec_exp} as vec_arg) size_exp =
     let {exec= malloc_exec; check} = malloc ~can_be_zero:true size_exp in
-    let exec ({pname; caller_pname; node_hash; integer_type_widths; location} as model_env)
-        ~ret:((id, _) as ret) mem =
+    let exec ({integer_type_widths; location} as model_env) ~ret:((id, _) as ret) mem =
       let mem = malloc_exec model_env ~ret mem in
-      let vec_locs = Sem.eval_locs vec_exp mem in
-      let deref_of_vec =
-        Allocsite.make pname ~caller_pname ~node_hash ~inst_num:1 ~dimension:1 ~path:None
-          ~represents_multiple_values:false
-        |> Loc.of_allocsite
-      in
       let array_v =
         Sem.eval integer_type_widths (Exp.Var id) mem
-        |> Dom.Val.add_assign_trace_elem location vec_locs
+        |> Dom.Val.add_assign_trace_elem location (Sem.eval_locs vec_exp mem)
       in
-      mem
-      |> Dom.Mem.update_mem vec_locs (Dom.Val.of_loc deref_of_vec)
-      |> Dom.Mem.add_heap (append_field deref_of_vec ~vec_typ ~elt_typ) array_v
+      Dom.Mem.update_mem (deref_of model_env elt_typ vec_arg mem) array_v mem
     in
     {exec; check}
 
@@ -960,41 +967,26 @@ module StdVector = struct
   let constructor_empty elt_typ vec = constructor_size elt_typ vec Exp.zero
 
   (* The (5) constructor in https://en.cppreference.com/w/cpp/container/vector/vector *)
-  let constructor_copy elt_typ {exp= vec_exp; typ= vec_typ} src_exp =
-    let exec ({integer_type_widths} as model_env) ~ret:_ mem =
-      let vec_locs, traces =
-        let v = Sem.eval integer_type_widths vec_exp mem in
-        (Dom.Val.get_all_locs v, Dom.Val.get_traces v)
-      in
-      let deref_of_vec = append_fields vec_locs ~vec_typ ~elt_typ in
+  let constructor_copy elt_typ ({typ= vec_typ} as vec_arg) src_exp =
+    let exec model_env ~ret:_ mem =
       let fn = BufferOverrunField.cpp_vector_elem ~vec_typ in
-      mem
-      |> Dom.Mem.update_mem vec_locs (Dom.Val.of_pow_loc ~traces deref_of_vec)
-      |> ArrObjCommon.copy_constructor model_env deref_of_vec ~fn ~fn_typ:(Typ.mk_ptr elt_typ)
-           src_exp
+      ArrObjCommon.copy_constructor model_env
+        (deref_of model_env elt_typ vec_arg mem)
+        ~fn ~fn_typ:(Typ.mk_ptr elt_typ) src_exp mem
     in
     {exec; check= no_check}
 
 
   (* The (10) constructor in https://en.cppreference.com/w/cpp/container/vector/vector *)
-  let constructor_initializer_list elt_typ {exp= vec_exp; typ= vec_typ} lst_exp =
-    let exec {pname; caller_pname; node_hash; location} ~ret:_ mem =
+  let constructor_initializer_list elt_typ vec_arg lst_exp =
+    let exec ({pname; caller_pname; node_hash; location} as model_env) ~ret:_ mem =
       let arr_blk =
         let internal_locs =
           Sem.eval_locs lst_exp mem |> PowLoc.append_field ~fn:BoField.cpp_collection_internal_array
         in
         Dom.Mem.find_set internal_locs mem |> Dom.Val.get_array_blk
       in
-      let deref_of_vec =
-        Allocsite.make pname ~caller_pname ~node_hash ~inst_num:1 ~dimension:1 ~path:None
-          ~represents_multiple_values:false
-        |> Loc.of_allocsite
-      in
-      let mem =
-        let vec_locs = Sem.eval_locs vec_exp mem in
-        Dom.Mem.update_mem vec_locs (Dom.Val.of_loc deref_of_vec) mem
-      in
-      let vec_arr_ploc = append_field deref_of_vec ~vec_typ ~elt_typ |> PowLoc.singleton in
+      let vec_arr_ploc = deref_of model_env elt_typ vec_arg mem in
       let traces = Trace.Set.singleton location ArrayDeclaration in
       let arr_as =
         Allocsite.make pname ~caller_pname ~node_hash ~inst_num:0 ~dimension:1 ~path:None
@@ -1006,7 +998,7 @@ module StdVector = struct
       in
       let vec_elt_locs = arr_as |> Loc.of_allocsite |> PowLoc.singleton in
       let lst_elem_v = Dom.Mem.find_set (ArrayBlk.get_pow_loc arr_blk) mem in
-      mem |> Dom.Mem.strong_update vec_arr_ploc v |> Dom.Mem.update_mem vec_elt_locs lst_elem_v
+      mem |> Dom.Mem.update_mem vec_arr_ploc v |> Dom.Mem.update_mem vec_elt_locs lst_elem_v
     in
     {exec; check= no_check}
 
