@@ -103,6 +103,14 @@ let is_internal {field_name} =
   String.is_prefix field_name ~prefix:"_M_"
 
 
+let pulse_model_class = Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_model"])
+
+let pulse_model_class_name = Typ.Name.name pulse_model_class
+
+let pulse_model_string_length = make pulse_model_class "__infer_model_string_length"
+
+let pulse_model_size = make pulse_model_class "__infer_size"
+
 let is_cpp_library_storage {class_name; field_name} =
   let class_name = Typ.Name.name class_name in
   let is_in template =
@@ -116,7 +124,7 @@ let is_cpp_library_storage {class_name; field_name} =
   | "__infer_model_backing_string"
   | "__infer_node"
   | "__infer_weak_backing_pointer" ->
-      is_in "__infer_pulse_model"
+      is_in pulse_model_class_name
   | "__ptr_" ->
       is_in "std::unique_ptr" || is_in "std::shared_ptr" || is_in "std::weak_ptr"
   | "__value_" ->
@@ -138,9 +146,9 @@ let cpp_model_accessor {class_name; field_name} =
     String.equal class_name template || String.is_prefix class_name ~prefix:(template ^ "<")
   in
   match field_name with
-  | "__infer_size" when is_in "__infer_pulse_model" ->
+  | "__infer_size" when is_in pulse_model_class_name ->
       Some "size()"
-  | "__infer_backing_count" when is_in "__infer_pulse_model" ->
+  | "__infer_backing_count" when is_in pulse_model_class_name ->
       Some "use_count()"
   | "__infer_model_backing_int" when is_in "std::atomic" ->
       Some "load()"

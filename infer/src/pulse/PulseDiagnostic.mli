@@ -166,7 +166,13 @@ val unnecessary_copy_remedy_is_a_move :
 
 val get_message_and_suggestion : ?tenv:Tenv.t -> t -> string * string option
 (** With a type environment, null messages omit known non-pointer trailing field names and their
-    misattributed origin phrase. Other paths, and debug rendering without [tenv], are unchanged. *)
+    misattributed origin phrase. With or without one, they omit the fields in which Pulse's models
+    keep the length of a string or the size of a container, with the same phrase. *)
+
+val get_report_identity : ?tenv:Tenv.t -> t -> string option
+(** The message that a null message would read if it named the model field
+    [get_message_and_suggestion] omits, and [None] when it omits none: the report keeps it as its
+    identity (see [Localise.verbatim_desc]). *)
 
 val get_location : t -> Location.t
 

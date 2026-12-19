@@ -651,33 +651,40 @@ let unnecessary_copy_remedy_is_a_move ~from ~copied_into ~in_conditional_arm =
   match copy_remedy ~from ~copied_into ~in_conditional_arm with Move -> true | Reference -> false
 
 
-let is_nonpointer_field_name tenv = function
-  | DecompilerExpr.SourceExpr ((_, accesses), _) ->
-      (* Source accesses are reversed; the final load may follow the field access. Do not inspect
-         fields behind an array subscript or a method call, whose result has a different type. *)
-      let field =
-        match accesses with
-        | DecompilerExpr.FieldAccess field :: _
-        | DecompilerExpr.Dereference :: DecompilerExpr.FieldAccess field :: _ ->
-            Some field
-        | _ ->
-            None
-      in
-      let open IOption.Let_syntax in
-      let nonpointer =
-        let* tenv = tenv in
-        let* field = field in
-        let+ {Struct.typ; _} =
-          Tenv.resolve_field_info tenv (Fieldname.get_class_name field) field
-        in
-        not (Typ.is_pointer typ)
-      in
-      Option.value nonpointer ~default:false
+let final_field = function
+  | DecompilerExpr.SourceExpr ((_, accesses), _) -> (
+    (* Source accesses are reversed; the final load may follow the field access. Do not inspect
+       fields behind an array subscript or a method call, whose result has a different type. *)
+    match accesses with
+    | DecompilerExpr.FieldAccess field :: _
+    | DecompilerExpr.Dereference :: DecompilerExpr.FieldAccess field :: _ ->
+        Some field
+    | _ ->
+        None )
   | DecompilerExpr.Unknown _ ->
-      false
+      None
 
 
-let get_message_and_suggestion ?tenv diagnostic =
+let is_nonpointer_field_name tenv expr =
+  let open IOption.Let_syntax in
+  let nonpointer =
+    let* tenv = tenv in
+    let* field = final_field expr in
+    let+ {Struct.typ; _} = Tenv.resolve_field_info tenv (Fieldname.get_class_name field) field in
+    not (Typ.is_pointer typ)
+  in
+  Option.value nonpointer ~default:false
+
+
+(* The fields in which Pulse's models keep the length of a string and the size of a container hold
+   numbers, which the program never dereferences, but they belong to a class that no tenv has. *)
+let is_model_size_name expr =
+  Option.exists (final_field expr) ~f:(fun field ->
+      Fieldname.equal field Fieldname.pulse_model_string_length
+      || Fieldname.equal field Fieldname.pulse_model_size )
+
+
+let message_and_suggestion ~hide_model_size ?tenv diagnostic =
   match diagnostic with
   | AssertionError {location} ->
       F.asprintf "assertion error at %a" Location.pp location |> no_suggestion
@@ -699,7 +706,10 @@ let get_message_and_suggestion ?tenv diagnostic =
       in
       match invalidation with
       | ConstantDereference i when IntLit.equal i IntLit.zero ->
-          (let suppress_name_and_origin = is_nonpointer_field_name tenv invalid_address in
+          (let suppress_name_and_origin =
+             is_nonpointer_field_name tenv invalid_address
+             || (hide_model_size && is_model_size_name invalid_address)
+           in
            let pp_access_trace fmt (trace : Trace.t) =
              match immediate_or_first_call calling_context trace with
              | `Immediate ->
@@ -1162,6 +1172,21 @@ let get_message_and_suggestion ?tenv diagnostic =
               DecompilerExpr.pp_source_expr_as_object source_expr CopyOrigin.pp from Fieldname.pp
               field
           , Some (get_suggestion_msg source_opt) ) )
+
+
+let get_message_and_suggestion ?tenv diagnostic =
+  message_and_suggestion ~hide_model_size:true ?tenv diagnostic
+
+
+let get_report_identity ?tenv diagnostic =
+  match diagnostic with
+  | AccessToInvalidAddress {invalidation= ConstantDereference i; invalid_address; _}
+    when IntLit.equal i IntLit.zero && is_model_size_name invalid_address ->
+      (* the message still names the model field here: hiding the name must neither merge two
+         reports at one place that the name told apart, nor change how a report is tracked *)
+      Some (fst (message_and_suggestion ~hide_model_size:false ?tenv diagnostic))
+  | _ ->
+      None
 
 
 let add_errlog_header ~nesting ~title location errlog =

@@ -376,6 +376,11 @@ module JsonIssuePrinter = MakeJsonListPrinter (struct
             None
       in
       let qualifier = error_desc_to_qualifier_string err_key.err_desc in
+      (* the hash follows the identity of the error, which a reworded message keeps *)
+      let hash_qualifier =
+        Localise.identity_desc err_key.err_desc
+        |> Option.value_map ~default:qualifier ~f:error_desc_to_qualifier_string
+      in
       let suggestion = error_desc_to_suggestion_string err_key.err_desc in
       let autofix, autofixes, autofix_candidates = get_autofixes err_data proc_name in
       let bug_type_hum = get_hum err_key.issue_type qualifier in
@@ -410,7 +415,7 @@ module JsonIssuePrinter = MakeJsonListPrinter (struct
         ; bug_trace_max_depth= Errlog.loc_trace_max_depth err_data.loc_trace
         ; node_key= Option.map ~f:Procdesc.NodeKey.to_string err_data.node_key
         ; key= compute_key bug_type proc_name file
-        ; hash= compute_hash ~severity ~bug_type ~proc_name ~file ~qualifier
+        ; hash= compute_hash ~severity ~bug_type ~proc_name ~file ~qualifier:hash_qualifier
         ; dotty= error_desc_to_dotty_string err_key.err_desc
         ; infer_source_loc= json_ml_loc
         ; bug_type_hum

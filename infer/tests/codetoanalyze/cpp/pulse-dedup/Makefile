@@ -1,0 +1,23 @@
+# Copyright (c) Facebook, Inc. and its affiliates.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+TESTS_DIR = ../../..
+
+# see explanations in cpp/pulse/Makefile for the custom isystem
+CLANG_OPTIONS = -x c++ -std=c++17 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ -c
+
+# no --debug-exceptions: it turns filtering off, and what this directory tests is which reports
+# survive the de-duplication that filtering does
+INFER_OPTIONS = --pulse-only --project-root $(TESTS_DIR)
+
+INFERPRINT_OPTIONS = \
+  --issues-tests-fields file,procedure,line,column,severity,bug_type,qualifier \
+  --issues-tests
+
+SOURCES = $(wildcard *.cpp)
+
+include $(TESTS_DIR)/clang.make
+
+infer-out/report.json: $(MAKEFILE_LIST)

@@ -23,6 +23,9 @@ module Tags = struct
   (** string describing a C value, e.g. "x.date" *)
   let value = "value"
 
+  (** text that identifies the error in place of its message *)
+  let identity = "identity"
+
   let create () = ref []
 
   let add tags tag value = List.Assoc.add ~equal:String.equal tags tag value
@@ -40,7 +43,24 @@ type error_desc =
 let no_desc : error_desc = {descriptions= []; suggestion= None; tags= []; dotty= None}
 
 (** verbatim desc from a string, not to be used for user-visible descs *)
-let verbatim_desc ?suggestion s = {no_desc with descriptions= [s]; suggestion}
+let verbatim_desc ?suggestion ?identity s =
+  let tags = Option.value_map identity ~default:[] ~f:(Tags.add [] Tags.identity) in
+  {no_desc with descriptions= [s]; suggestion; tags}
+
+
+let identity_desc err_desc =
+  Tags.get err_desc.tags Tags.identity
+  |> Option.map ~f:(fun identity ->
+      { err_desc with
+        descriptions= [identity]
+      ; tags= List.Assoc.remove ~equal:String.equal err_desc.tags Tags.identity } )
+
+
+let stands_for err_desc = Option.value (identity_desc err_desc) ~default:err_desc
+
+let compare_identity desc1 desc2 =
+  if phys_equal desc1 desc2 then 0 else compare_error_desc (stands_for desc1) (stands_for desc2)
+
 
 (** pretty print an error qualifier *)
 let pp_error_qualifier fmt err_desc = Pp.seq F.pp_print_string fmt err_desc.descriptions
@@ -69,6 +89,7 @@ let get_value_line_tag tags =
 
 (** extract from desc a value on which to apply polymorphic hash and equality *)
 let desc_get_comparable err_desc =
+  let err_desc = stands_for err_desc in
   match get_value_line_tag err_desc.tags with Some sl' -> sl' | None -> err_desc.descriptions
 
 

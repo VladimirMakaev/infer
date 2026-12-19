@@ -13,6 +13,7 @@ type 'a log_result =
   -> ?extras:Jsonbug_t.extra
   -> ?autofix:Jsonbug_t.autofix list
   -> ?suggestion:string
+  -> ?identity:string
   -> ?dedup_key:string list
   -> Checker.t
   -> IssueType.t
@@ -140,15 +141,15 @@ let log_issue_from_summary ?severity_override proc_desc err_log ~node ~session ~
       ?autofix ?dedup_key checker exn
 
 
-let mk_issue_to_report ?suggestion issue_type error_message =
+let mk_issue_to_report ?suggestion ?identity issue_type error_message =
   { IssueToReport.issue_type
-  ; description= Localise.verbatim_desc error_message ?suggestion
+  ; description= Localise.verbatim_desc error_message ?suggestion ?identity
   ; ocaml_pos= None }
 
 
 let log_issue_from_summary_simplified ?severity_override proc_desc err_log ~loc ?(ltr = []) ?extras
-    ?autofix ?suggestion ?dedup_key checker issue_type error_message =
-  let issue_to_report = mk_issue_to_report issue_type error_message ?suggestion in
+    ?autofix ?suggestion ?identity ?dedup_key checker issue_type error_message =
+  let issue_to_report = mk_issue_to_report issue_type error_message ?suggestion ?identity in
   let node : Errlog.node =
     match AnalysisState.get_node () with None -> UnknownNode | Some node -> BackendNode {node}
   in
@@ -157,7 +158,7 @@ let log_issue_from_summary_simplified ?severity_override proc_desc err_log ~loc 
 
 
 let log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?autofix ?suggestion
-    ?dedup_key checker issue_type error_message =
+    ?identity ?dedup_key checker issue_type error_message =
   let ltr =
     Option.map ltr ~f:(fun default ->
         Option.value_map ~default loc_instantiated ~f:(fun loc_instantiated ->
@@ -166,13 +167,13 @@ let log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?au
             Errlog.make_trace_element depth loc_instantiated "first instantiated at" tags :: default ) )
   in
   log_issue_from_summary_simplified proc_desc err_log ~loc ?ltr ?extras ?autofix ?dedup_key checker
-    issue_type error_message ?suggestion
+    issue_type error_message ?suggestion ?identity
 
 
-let log_issue proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?autofix ?suggestion ?dedup_key
-    checker issue_type error_message =
+let log_issue proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?autofix ?suggestion ?identity
+    ?dedup_key checker issue_type error_message =
   log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?autofix ?suggestion
-    ?dedup_key checker issue_type error_message
+    ?identity ?dedup_key checker issue_type error_message
   |> ignore
 
 
