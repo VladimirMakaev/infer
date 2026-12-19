@@ -953,6 +953,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         trans_state_param
 
 
+  (** the function that a call expression names, if it calls one directly *)
+  let rec direct_callee_decl (fun_exp_stmt : Clang_ast_t.stmt) =
+    match fun_exp_stmt with
+    | `ImplicitCastExpr (_, [stmt], _, _, _) | `ParenExpr (_, [stmt], _) ->
+        direct_callee_decl stmt
+    | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_decl_pointer}}) ->
+        CAst_utils.get_decl dr_decl_pointer
+    | _ ->
+        None
+
+
   (** The copy and move assignment operators that clang defines, implicit or defaulted ones, copy
       array members of trivially copyable type with [__builtin_memcpy(&this->a, &other.a, n)] where
       [n] is the size of the array as an integer literal. Return the type of the array and the
@@ -2019,6 +2030,18 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           :: (result_trans_params @ [mk_trans_result return {empty_control with instrs}]) )
     | None, None ->
         let act_params = collect_returns result_trans_params in
+        (* a direct call of an inline function defined in another file may call the translation
+           unit's copy of it, see [CType_decl.CProcname.c_inline_copy] *)
+        let sil_fe =
+          match (sil_fe, !CFrontend_config.c_translation_unit) with
+          | Exp.Const (Const.Cfun _), Some tu
+            when not (IInt.Set.is_empty tu.CFrontend_config.c_inline_copies) ->
+              Option.bind (direct_callee_decl fun_exp_stmt) ~f:(fun decl ->
+                  CType_decl.CProcname.c_inline_copy ~tenv:context.CContext.tenv decl )
+              |> Option.value_map ~default:sil_fe ~f:(fun copy -> Exp.Const (Const.Cfun copy))
+          | _ ->
+              sil_fe
+        in
         let ret_type_no_ref = CType_decl.get_type_from_expr_info expr_info context.CContext.tenv in
         let ret_type = add_reference_if_glvalue ret_type_no_ref expr_info in
         let callee_typ =

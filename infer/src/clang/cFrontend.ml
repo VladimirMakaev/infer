@@ -23,6 +23,13 @@ let compute_icfg trans_unit_ctx tenv ast =
   match ast with
   | Clang_ast_t.TranslationUnitDecl (_, decl_list, _, _) ->
       CFrontend_config.global_translation_unit_decls := decl_list ;
+      ( match trans_unit_ctx.CFrontend_config.lang with
+      | CFrontend_config.C ->
+          CFrontend_config.c_translation_unit :=
+            Some
+              (CType_decl.c_translation_unit trans_unit_ctx.CFrontend_config.source_file decl_list)
+      | CPP | ObjC | ObjCPP ->
+          () ) ;
       L.(debug Capture Verbose) "@\n Start creating icfg@\n" ;
       let cfg = Cfg.create () in
       List.iter
@@ -38,7 +45,8 @@ let compute_icfg trans_unit_ctx tenv ast =
 
 let init_global_state_capture () =
   Ident.NameGenerator.reset () ;
-  CFrontend_config.global_translation_unit_decls := []
+  CFrontend_config.global_translation_unit_decls := [] ;
+  CFrontend_config.c_translation_unit := None
 
 
 let do_objc_preanalyses cfg tenv =

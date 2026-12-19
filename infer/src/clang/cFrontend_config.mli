@@ -112,6 +112,23 @@ val enum_map : (Clang_ast_t.pointer option * Exp.t option) ClangPointers.Map.t r
 
 val global_translation_unit_decls : Clang_ast_t.decl list ref
 
+type c_translation_unit =
+  { c_source_file: SourceFile.t  (** the source file of the translation unit *)
+  ; c_source_key: string  (** the crc of [c_source_file] *)
+  ; c_internal_functions: IInt.Set.t
+        (** the function declarations of the translation unit that say [static] or
+            [internal_linkage], and their definitions, by pointer *)
+  ; c_inline_copies: IInt.Set.t
+        (** the definitions of inline functions with external linkage written in another file whose
+            copy in the translation unit refers to a function or variable with internal linkage,
+            maybe through another such definition, by pointer *)
+  ; c_files: (string, string * bool) Hashtbl.t
+        (** for the files of the declarations met, by path: their crc, and whether they are
+            [c_source_file] *) }
+
+val c_translation_unit : c_translation_unit option ref
+(** set while a C translation unit is translated, see [CType_decl.c_translation_unit] *)
+
 val sil_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref
 (** Map from type pointers (clang pointers and types created later by frontend) to sil types
     Populated during frontend execution when new type is found *)

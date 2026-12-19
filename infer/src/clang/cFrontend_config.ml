@@ -115,6 +115,15 @@ let enum_map = ref ClangPointers.Map.empty
 
 let global_translation_unit_decls : Clang_ast_t.decl list ref = ref []
 
+type c_translation_unit =
+  { c_source_file: SourceFile.t
+  ; c_source_key: string
+  ; c_internal_functions: IInt.Set.t
+  ; c_inline_copies: IInt.Set.t
+  ; c_files: (string, string * bool) Hashtbl.t }
+
+let c_translation_unit : c_translation_unit option ref = ref None
+
 let log_out = ref Format.std_formatter
 
 let sil_types_map = ref Clang_ast_extend.TypePointerMap.empty
@@ -126,6 +135,7 @@ let procedures_failed = ref 0
 let reset_global_state () =
   enum_map := ClangPointers.Map.empty ;
   global_translation_unit_decls := [] ;
+  c_translation_unit := None ;
   log_out := Format.std_formatter ;
   sil_types_map := Clang_ast_extend.TypePointerMap.empty ;
   procedures_attempted := 0 ;

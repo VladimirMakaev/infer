@@ -452,6 +452,177 @@ let mk_objc_method class_typename method_name method_kind parameters =
     (Procname.ObjC_Cpp.make class_typename method_name method_kind Typ.NoTemplate parameters)
 
 
+(** the crc of a file, and whether it is the translation unit's file *)
+let c_file (tu : CFrontend_config.c_translation_unit) file =
+  Hashtbl.find_or_add tu.c_files file ~default:(fun () ->
+      let source_file = SourceFile.from_abs_path file in
+      ( Utils.string_crc_hex32 (SourceFile.to_string source_file)
+      , SourceFile.equal source_file tu.c_source_file ) )
+
+
+(** In a C translation unit, what tells apart the copies of a declaration written in another file
+    than the translation unit's, e.g. a header: each file that includes the declaration has its own
+    copy, and copies can differ even when their text is the same (macros, the functions they call).
+    That is the crc of the translation unit's file, or [""] for a declaration of that file. One
+    capture compiles each source file once: two compilations of a file with different macros would
+    still give their copies the same names. *)
+let c_copy_key (tu : CFrontend_config.c_translation_unit) (decl_info : Clang_ast_t.decl_info) =
+  match (fst decl_info.di_source_range).sl_file with
+  | Some file when not (snd (c_file tu file)) ->
+      tu.c_source_key
+  | _ ->
+      ""
+
+
+(** The inline definitions with external linkage written in another file, e.g. a header, that refer
+    to a function or variable with internal linkage, maybe through another such definition: their
+    copies differ between translation units like those of a static function, see
+    {!c_inline_copy_key}. Only these get a copy, by pointer. *)
+let c_inline_copies (tu : CFrontend_config.c_translation_unit) decls =
+  let bodies =
+    List.fold decls ~init:IInt.Map.empty ~f:(fun bodies (decl : Clang_ast_t.decl) ->
+        match decl with
+        | FunctionDecl (decl_info, _, _, {Clang_ast_t.fdi_is_inline= true; fdi_body= Some body})
+          when (not (IInt.Set.mem decl_info.di_pointer tu.c_internal_functions))
+               && (not (String.is_empty (c_copy_key tu decl_info)))
+               && CLocation.should_translate_lib tu.c_source_file decl_info.di_source_range
+                    `Translation ~translate_when_used:false ->
+            IInt.Map.add decl_info.di_pointer body bodies
+        | _ ->
+            bodies )
+  in
+  (* for each definition: whether it refers to a function or variable with internal linkage, and
+     the other definitions it refers to *)
+  let refs body =
+    let rec refs ((internal, defs) as acc) (stmt : Clang_ast_t.stmt) =
+      let acc =
+        match stmt with
+        | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_decl_pointer}})
+          -> (
+          match CAst_utils.get_decl dr_decl_pointer with
+          | Some (VarDecl (_, _, _, {Clang_ast_t.vdi_is_static= true})) ->
+              (true, defs)
+          | Some (FunctionDecl (_, _, _, fdi)) ->
+              let def = Option.value fdi.fdi_decl_ptr_with_body ~default:dr_decl_pointer in
+              if
+                IInt.Set.mem dr_decl_pointer tu.c_internal_functions
+                || IInt.Set.mem def tu.c_internal_functions
+              then (true, defs)
+              else if IInt.Map.mem def bodies then (internal, def :: defs)
+              else acc
+          | _ ->
+              acc )
+        | _ ->
+            acc
+      in
+      List.fold (snd (Clang_ast_proj.get_stmt_tuple stmt)) ~init:acc ~f:refs
+    in
+    refs (false, []) body
+  in
+  let refs = IInt.Map.map refs bodies in
+  let rec close copies =
+    let copies' =
+      IInt.Map.fold
+        (fun def (_, defs) copies' ->
+          if List.exists defs ~f:(fun def -> IInt.Set.mem def copies) then IInt.Set.add def copies'
+          else copies' )
+        refs copies
+    in
+    if Int.equal (IInt.Set.cardinal copies') (IInt.Set.cardinal copies) then copies
+    else close copies'
+  in
+  close
+    (IInt.Map.fold
+       (fun def (internal, _) copies -> if internal then IInt.Set.add def copies else copies)
+       refs IInt.Set.empty )
+
+
+let c_translation_unit c_source_file decls : CFrontend_config.c_translation_unit =
+  (* the function declarations that say [static] or [internal_linkage], and their definitions,
+     which need not say it again *)
+  let c_internal_functions =
+    List.fold decls ~init:IInt.Set.empty ~f:(fun functions (decl : Clang_ast_t.decl) ->
+        match decl with
+        | FunctionDecl (decl_info, _, _, fdi)
+          when fdi.fdi_is_static
+               || List.exists decl_info.di_attributes ~f:(function
+                 | `InternalLinkageAttr _ ->
+                     true
+                 | _ ->
+                     false ) ->
+            let functions = IInt.Set.add decl_info.di_pointer functions in
+            Option.fold fdi.fdi_decl_ptr_with_body ~init:functions ~f:(Fn.flip IInt.Set.add)
+        | _ ->
+            functions )
+  in
+  let tu : CFrontend_config.c_translation_unit =
+    { c_source_file
+    ; c_source_key= Utils.string_crc_hex32 (SourceFile.to_string c_source_file)
+    ; c_internal_functions
+    ; c_inline_copies= IInt.Set.empty
+    ; c_files= Hashtbl.create (module String) }
+  in
+  {tu with c_inline_copies= c_inline_copies tu decls}
+
+
+(** In a C translation unit, the part of the mangled name of a function with internal linkage that
+    tells it apart from the functions of the same name of the other translation units: the crc of
+    the file of its definition, so that the definition and a call through a declaration written in
+    another file, e.g. a header, or that does not say [static], agree; then {!c_copy_key} of the
+    definition. Modelled static functions keep their plain name: their model is written in another
+    file. [None] for the other functions and in the other languages. *)
+let c_internal_linkage_key name (decl_info : Clang_ast_t.decl_info)
+    (fdi : Clang_ast_t.function_decl_info) =
+  match !CFrontend_config.c_translation_unit with
+  | Some tu ->
+      let is_internal ptr = IInt.Set.mem ptr tu.c_internal_functions in
+      (* most calls are to external functions: tell them apart by the pointers alone *)
+      if
+        ( fdi.fdi_is_static || is_internal decl_info.di_pointer
+        || Option.exists fdi.fdi_decl_ptr_with_body ~f:is_internal )
+        && not (CTrans_models.is_modelled_static_function (QualifiedCppName.to_qual_string name))
+      then
+        let def_info =
+          match Option.bind fdi.fdi_decl_ptr_with_body ~f:CAst_utils.get_decl with
+          | Some (FunctionDecl (def_info, _, _, _)) ->
+              def_info
+          | _ ->
+              decl_info
+        in
+        (fst def_info.di_source_range).sl_file
+        |> Option.map ~f:(fun def_file -> fst (c_file tu def_file) ^ c_copy_key tu def_info)
+      else None
+  | None ->
+      None
+
+
+(** In a C translation unit, the part of the mangled name of a block that tells apart its copies,
+    see {!c_copy_key} *)
+let c_block_key decl_info =
+  Option.value_map !CFrontend_config.c_translation_unit ~default:"" ~f:(fun tu ->
+      c_copy_key tu decl_info )
+
+
+(** In a C translation unit, for an inline function with external linkage defined in another file,
+    e.g. a header, that refers to a function or variable with internal linkage (see
+    {!c_inline_copies}): the part of the mangled name of this translation unit's copy of it, like
+    {!c_internal_linkage_key}. Such a definition, [extern inline] in GNU C or [inline] in C99, is
+    used for inlining; another definition, maybe in another file, is the one that the function's
+    name refers to, e.g. when its address is taken. The direct calls of the translation unit call
+    its copy. *)
+let c_inline_copy_key (fdi : Clang_ast_t.function_decl_info) =
+  match (!CFrontend_config.c_translation_unit, fdi.fdi_decl_ptr_with_body) with
+  | Some tu, Some def when IInt.Set.mem def tu.c_inline_copies -> (
+    match CAst_utils.get_decl def with
+    | Some (FunctionDecl (def_info, _, _, _)) ->
+        (fst def_info.di_source_range).sl_file
+        |> Option.map ~f:(fun def_file -> fst (c_file tu def_file) ^ c_copy_key tu def_info)
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
 let rec get_mangled_method_name function_decl_info method_decl_info =
   (* For virtual methods return mangled name of the method from most base class
      Go recursively until there is no method in any parent class. All names
@@ -757,13 +928,15 @@ and get_template_info tenv (fdi : Clang_ast_t.function_decl_info) =
       Typ.NoTemplate
 
 
-and mk_c_function ?tenv name function_decl_info_opt =
+and mk_c_function ?tenv ?c_internal_key name function_decl_info_opt =
   let file =
-    match function_decl_info_opt with
+    match (c_internal_key, function_decl_info_opt) with
+    | Some key, _ ->
+        key
     (* when we model static functions, we cannot take the file into account to
        create a mangled name because the file of the model is different to the real file,
        thus the model won't work *)
-    | Some (decl_info, function_decl_info)
+    | None, Some (decl_info, function_decl_info)
       when function_decl_info.Clang_ast_t.fdi_is_static
            && not (CTrans_models.is_modelled_static_function (QualifiedCppName.to_qual_string name))
            (* each program of a multi-program build defines its own [main] *)
@@ -868,7 +1041,8 @@ and procname_from_decl ?tenv ?block_return_type ?outer_proc meth_decl =
   match meth_decl with
   | FunctionDecl (decl_info, name_info, _, fdi) ->
       let name = CAst_utils.get_qualified_name name_info in
-      mk_c_function ?tenv name (Some (decl_info, fdi))
+      let c_internal_key = c_internal_linkage_key name decl_info fdi in
+      mk_c_function ?tenv ?c_internal_key name (Some (decl_info, fdi))
   | CXXConstructorDecl (decl_info, {ni_name= ""; ni_qual_name= "" :: qual_names}, _, fdi, mdi) ->
       (* For some constructors of non-class objects in C++, the clang frontend gives empty method
          name, e.g. struct, lambda, and union.  For better readability, we replace them to a
@@ -890,6 +1064,7 @@ and procname_from_decl ?tenv ?block_return_type ?outer_proc meth_decl =
         Option.value_map ~default:None ~f:Procname.get_class_type_name outer_proc
       in
       let name, mangled = CAst_utils.create_objc_block_name decl_info block_decl_info in
+      let mangled = mangled ^ c_block_key decl_info in
       Procname.Block {Typ.class_name= outer_proc_class_name; name; mangled}
   | _ ->
       Logging.die InternalError "Expected method decl, but got %s."
@@ -1026,6 +1201,35 @@ let structured_binding_var_typ =
 
 module CProcname = struct
   let from_decl = procname_from_decl
+
+  let c_inline_copy ?tenv (decl : Clang_ast_t.decl) =
+    match decl with
+    | FunctionDecl (decl_info, name_info, _, fdi) ->
+        c_inline_copy_key fdi
+        |> Option.map ~f:(fun c_internal_key ->
+            mk_c_function ?tenv ~c_internal_key
+              (CAst_utils.get_qualified_name name_info)
+              (Some (decl_info, fdi)) )
+    | _ ->
+        None
+
+
+  let definition_procnames ?tenv decl =
+    let procname = from_decl ?tenv decl in
+    match c_inline_copy ?tenv decl with
+    | None ->
+        [procname]
+    | Some copy
+      when List.exists (Clang_ast_proj.get_decl_tuple decl).di_attributes ~f:(function
+             | `GNUInlineAttr _ ->
+                 true
+             | _ ->
+                 false ) ->
+        (* GNU [extern inline]: the function's name refers to another, non-inline definition *)
+        [copy]
+    | Some copy ->
+        [procname; copy]
+
 
   module NoAstDecl = struct
     let c_function_of_string tenv name =

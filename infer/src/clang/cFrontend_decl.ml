@@ -63,34 +63,36 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
         | None ->
             ([], None)
       in
-      let block_as_arg_attributes, procname, block_return_type =
+      let block_as_arg_attributes, procnames, block_return_type =
         match block_data_opt with
         | Some {CModule_type.block_as_arg_attributes; procname; return_type} ->
-            (block_as_arg_attributes, procname, Some return_type)
+            (block_as_arg_attributes, [procname], Some return_type)
         | _ ->
-            (None, CType_decl.CProcname.from_decl ~tenv func_decl, None)
+            (None, CType_decl.CProcname.definition_procnames ~tenv func_decl, None)
       in
-      let ms, body_opt, extra_instrs =
-        CType_decl.method_signature_body_of_decl tenv func_decl ?block_return_type
-          ~block_as_arg_attributes procname
-      in
-      match body_opt with
-      | Some body ->
-          (* Only in the case the function declaration has a defined body we create a procdesc *)
-          let return_param_typ_opt = ms.CMethodSignature.return_param_typ in
-          let loc_instantiated =
-            CMethodProperties.get_point_of_instantiation func_decl
-            |> Option.map
-                 ~f:(CLocation.clang_to_sil_location trans_unit_ctx.CFrontend_config.source_file)
+      List.iter procnames ~f:(fun procname ->
+          let ms, body_opt, extra_instrs =
+            CType_decl.method_signature_body_of_decl tenv func_decl ?block_return_type
+              ~block_as_arg_attributes procname
           in
-          if
-            CMethod_trans.create_local_procdesc ?loc_instantiated trans_unit_ctx cfg tenv ms [body]
-              captured_vars
-          then
-            add_method trans_unit_ctx tenv cfg CContext.ContextNoCls procname body ms
-              return_param_typ_opt outer_context_opt extra_instrs
-      | None ->
-          ()
+          match body_opt with
+          | Some body ->
+              (* Only in the case the function declaration has a defined body we create a procdesc *)
+              let return_param_typ_opt = ms.CMethodSignature.return_param_typ in
+              let loc_instantiated =
+                CMethodProperties.get_point_of_instantiation func_decl
+                |> Option.map
+                     ~f:
+                       (CLocation.clang_to_sil_location trans_unit_ctx.CFrontend_config.source_file)
+              in
+              if
+                CMethod_trans.create_local_procdesc ?loc_instantiated trans_unit_ctx cfg tenv ms
+                  [body] captured_vars
+              then
+                add_method trans_unit_ctx tenv cfg CContext.ContextNoCls procname body ms
+                  return_param_typ_opt outer_context_opt extra_instrs
+          | None ->
+              () )
     with CFrontend_errors.IncorrectAssumption _ -> ()
 
 
