@@ -26,6 +26,7 @@ type model_data =
       -> NonDisjDomain.t
       -> Procname.t option
       -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+  ; has_model: Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> bool
   ; path: PathContext.t
   ; callee_procname: Procname.t
   ; location: Location.t
@@ -362,16 +363,99 @@ module Basic = struct
         List.find procedures ~f:(match_args_of_single_proc c actuals) )
 
 
-  let call_constructor class_name actuals args exp
-      {analysis_data; dispatch_call_eval_args; path; location; ret} astate non_disj =
+  let std_basic_string = QualifiedCppName.Match.of_fuzzy_qual_names ["std::basic_string"]
+
+  let std_vector = QualifiedCppName.Match.of_fuzzy_qual_names ["std::vector"]
+
+  let std_allocator = QualifiedCppName.Match.of_fuzzy_qual_names ["std::allocator"]
+
+  let modelled_constructor {analysis_data; has_model} class_name actuals args =
+    (* Only the default constructor and the copy or move constructor, whose signatures the class
+       alone determines, from a reference whose kind is the value category. Any other argument may
+       select an overload that the matching model does not stand for, as the loosest models accept
+       any argument: a range of pointers, a raw pointer to own, an initializer list, a conversion
+       from a derived class, or a scalar that [std::make_shared] passes loaded under its reference
+       type. *)
+    let is_reference_to_class typ =
+      match typ.Typ.desc with
+      | Tptr ({desc= Tstruct name}, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+          Typ.Name.equal name class_name
+      | _ ->
+          false
+    in
+    let moves typ = Typ.is_rvalue_reference typ && not (Typ.is_pointer_to_const typ) in
+    (* The source is moved from when the formal of the calling model, e.g. the forwarding reference
+       of [std::optional::operator=], or the argument itself is an rvalue reference to a non-const
+       object; the model is then passed the source as such, as it has no captured formal to tell. *)
+    let operation =
+      match args with
+      | [_] ->
+          Some (`Default, args)
+      | [this; ({FuncArg.typ} as source)] when is_reference_to_class typ -> (
+        match List.nth actuals 1 with
+        | Some formal when moves formal && is_reference_to_class formal ->
+            Some (`Move, [this; {source with FuncArg.typ= formal}])
+        | _ ->
+            Some ((if moves typ then `Move else `Copy), args) )
+      | _ ->
+          None
+    in
+    (* The models build the object from the source alone and run no code of the elements or the
+       allocator. A string's move model keeps the length of the source, which the library
+       empties, so only its default and copy constructors qualify. A vector's copy model copies
+       the elements' values, which is all that copying them does when they are trivially copyable
+       and the allocator is the standard one. *)
+    let modelled =
+      match (class_name, operation) with
+      | Typ.CppClass {name}, Some ((`Default | `Copy), _)
+        when QualifiedCppName.Match.match_qualifiers std_basic_string name ->
+          true
+      | ( Typ.CppClass
+            { name
+            ; template_spec_info=
+                Template
+                  {args= TType element :: TType {desc= Tstruct (CppClass {name= allocator})} :: _}
+            }
+        , Some _ ) ->
+          QualifiedCppName.Match.match_qualifiers std_vector name
+          && QualifiedCppName.Match.match_qualifiers std_allocator allocator
+          && Tenv.is_trivially_copyable analysis_data.tenv element
+      | _ ->
+          false
+    in
+    match (class_name, operation) with
+    | Typ.CppClass {name}, Some (_, args) when modelled ->
+        let open IOption.Let_syntax in
+        let* method_name, _ = QualifiedCppName.extract_last name in
+        let parameters = List.drop actuals 1 |> List.map ~f:Procname.Parameter.of_typ in
+        let constructor =
+          Procname.ObjC_Cpp
+            (Procname.ObjC_Cpp.make class_name method_name (Procname.ObjC_Cpp.CPPConstructor None)
+               Typ.NoTemplate parameters )
+        in
+        Option.some_if (has_model analysis_data.tenv constructor args) (constructor, args)
+    | _ ->
+        None
+
+
+  let call_constructor ?(model_fallback = true) class_name actuals args exp
+      ({analysis_data; dispatch_call_eval_args; path; location; ret} as model_data) astate non_disj
+      =
     let candidates = Tenv.find_cpp_constructor analysis_data.tenv class_name in
-    match match_args_of_procedures Typ.overloading_resolution actuals candidates with
-    | Some constructor ->
+    let constructor =
+      match match_args_of_procedures Typ.overloading_resolution actuals candidates with
+      | None when model_fallback ->
+          modelled_constructor model_data class_name actuals args
+      | constructor ->
+          Option.map constructor ~f:(fun constructor -> (constructor, args))
+    in
+    match constructor with
+    | Some (constructor, args) ->
         L.d_printfln_escaped "Constructor found: %a" Procname.pp_unique_id constructor ;
         dispatch_call_eval_args analysis_data path ret exp args location CallFlags.default astate
           non_disj (Some constructor)
     | None ->
-        (* A constructor can be not found if it is not in captured data, e.g. standard library. *)
+        (* neither captured, e.g. in the standard library, nor modelled *)
         L.d_printfln "Constructor not found" ;
         (astate |> ok_continue, non_disj)
 

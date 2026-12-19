@@ -40,6 +40,23 @@ let delete_array deleted_arg : model =
  fun model_data astate -> Basic.free_or_delete `Delete CppDeleteArray deleted_arg model_data astate
 
 
+(** Whether [callee_procname], a copy or move constructor, moves from [source]: as its captured
+    formal says, else, when it has no captured formals and its only parameter is the source, like
+    the constructor that a model of [std::optional] or [std::make_shared] names itself (see
+    [Basic.modelled_constructor]), when [source] is an rvalue reference to a non-const object.
+    [None] for other constructors without captured formals: one that also takes, say, an allocator
+    may copy even from an rvalue. *)
+let constructor_moves_source callee_procname ({typ} : _ FuncArg.t) =
+  let moves source = Typ.is_rvalue_reference source && not (Typ.is_pointer_to_const source) in
+  match IRAttributes.load_formal_types callee_procname with
+  | _ :: formal :: _ ->
+      Some (moves formal)
+  | [] when Int.equal (List.length (Procname.get_parameters callee_procname)) 1 ->
+      Some (moves typ)
+  | _ ->
+      None
+
+
 let new_ type_exp =
   let open PulseModelsDSL.Syntax in
   start_named_model "new" @@ fun () -> new_ type_exp >>= assign_ret
@@ -456,7 +473,8 @@ module BasicString = struct
     @@> store_contents_uncertainty (this, this_hist) unknown
 
 
-  let copy_constructor ~desc this_hist src_hist : model =
+  let copy_constructor ~desc this_hist ({FuncArg.arg_payload= src_hist} as source : _ FuncArg.t) :
+      model =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
@@ -465,13 +483,7 @@ module BasicString = struct
       Option.exists (IRAttributes.load callee_procname) ~f:(fun (attrs : ProcAttributes.t) ->
           attrs.is_cpp_copy_ctor || attrs.is_cpp_move_ctor )
     in
-    let may_move =
-      match IRAttributes.load_formal_types callee_procname with
-      | _ :: source :: _ ->
-          Typ.is_rvalue_reference source && not (Typ.is_pointer_to_const source)
-      | _ ->
-          true
-    in
+    let may_move = Option.value (constructor_moves_source callee_procname source) ~default:true in
     copy_constructor_dsl this_hist src_hist
     @@> (if exact_copy_or_move then ret () else unknown_contents this_hist)
     @@> if may_move then unknown_contents src_hist else ret ()
@@ -1977,9 +1989,10 @@ module Vector = struct
     |> Option.exists ~f:Typ.is_rvalue_reference
 
 
-  let init_copy_constructor this init_vector ~desc : model_no_non_disj =
+  let init_copy_constructor this ({FuncArg.arg_payload= init_vector} as source) ~desc :
+      model_no_non_disj =
    fun ({path; location; callee_procname} as model_data) astate ->
-    let move = is_move_constructor callee_procname in
+    let move = Option.value (constructor_moves_source callee_procname source) ~default:false in
     let astate = initialize_backing_storage this callee_procname model_data astate in
     let astate =
       record_capacity this (if move then capacity_lower_bound init_vector astate else None) astate
@@ -5227,7 +5240,7 @@ let map_matchers =
     ; -"std" &:: "basic_string" &:: "basic_string" $ capt_arg_payload $+ capt_arg_payload
       $+ any_arg_of_prim_typ (Typ.mk (Tint IChar))
       $+...$--> BasicString.fill_constructor ~desc:"std::basic_string::basic_string()"
-    ; -"std" &:: "basic_string" &:: "basic_string" $ capt_arg_payload $+ capt_arg_payload
+    ; -"std" &:: "basic_string" &:: "basic_string" $ capt_arg_payload $+ capt_arg
       $--> BasicString.copy_constructor ~desc:"std::basic_string::basic_string()"
     ; -"std" &:: "basic_string" &:: "basic_string" $ capt_arg_payload
       $--> BasicString.default_constructor ~desc:"std::basic_string::basic_string()"
@@ -5680,7 +5693,7 @@ let simple_matchers =
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.vector.2"
     ; -"std" &:: "vector" &:: "vector" <>$ capt_arg_payload
-      $+ capt_arg_payload_of_typ (-"std" &:: "vector")
+      $+ capt_arg_of_typ (-"std" &:: "vector")
       $+...$--> Vector.init_copy_constructor ~desc:"std::vector::vector()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.vector.3"
@@ -5825,7 +5838,7 @@ let simple_matchers =
       |> with_non_disj
       |> observe_matcher ~rule:"folly.fbvector.fbvector.2"
     ; -"folly" &:: "fbvector" &:: "fbvector" <>$ capt_arg_payload
-      $+ capt_arg_payload_of_typ (-"folly" &:: "fbvector")
+      $+ capt_arg_of_typ (-"folly" &:: "fbvector")
       $+...$--> Vector.init_copy_constructor ~desc:"folly::fbvector::fbvector()"
       |> with_non_disj
       |> observe_matcher ~rule:"folly.fbvector.fbvector.3"

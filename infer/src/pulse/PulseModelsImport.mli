@@ -24,6 +24,8 @@ type model_data =
       -> NonDisjDomain.t
       -> Procname.t option
       -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+  ; has_model: Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> bool
+        (** whether [dispatch_call_eval_args] would run a model for this callee and arguments *)
   ; path: PathContext.t
   ; callee_procname: Procname.t
   ; location: Location.t
@@ -174,8 +176,25 @@ module Basic : sig
     -> AbductiveDomain.t
     -> AbductiveDomain.t PulseOperationResult.t
 
+  val modelled_constructor :
+       model_data
+    -> Typ.name
+    -> Typ.t list
+    -> ValueOrigin.t FuncArg.t list
+    -> (Procname.t * ValueOrigin.t FuncArg.t list) option
+  (** [modelled_constructor model_data class_name actuals args] is the constructor of [class_name]
+      taking [args], whose types are [actuals] (the object under construction first), and the
+      arguments to pass it, when Pulse has a model for it and it is the default or copy constructor
+      of [std::basic_string], or the default, copy or move constructor of a [std::vector] of
+      trivially copyable elements with the standard allocator (the copy or move constructor takes
+      one more argument, a reference to [class_name], passed as an rvalue reference when it is moved
+      from). Models are selected by name and arguments, so unlike the constructors in the type
+      environment they need no captured signature, which those of a standard library class often
+      lack. *)
+
   val call_constructor :
-       Typ.name
+       ?model_fallback:bool
+    -> Typ.name
     -> Typ.t list
     -> ValueOrigin.t FuncArg.t list
     -> Exp.t
@@ -183,6 +202,9 @@ module Basic : sig
     -> AbductiveDomain.t
     -> NonDisjDomain.t
     -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+  (** [call_constructor class_name actuals args exp] runs the constructor of [class_name] whose
+      captured signature binds [actuals], else its model (see [modelled_constructor]) unless
+      [model_fallback] is false; it does nothing when there is neither *)
 
   val assert_ : (AbstractValue.t * ValueHistory.t) FuncArg.t -> model_no_non_disj
 

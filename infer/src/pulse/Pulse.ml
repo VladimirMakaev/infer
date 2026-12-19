@@ -1502,6 +1502,10 @@ module PulseTransferFunctions = struct
           load_is_hack_variadic_attribute callee_procname
 
 
+  let has_model tenv callee_pname func_args =
+    Option.is_some (PulseModels.dispatch tenv callee_pname func_args)
+
+
   (* If the callee is declared variadic
         foo(param_0, ..., param_(n-1), variadic param_n)
      end call with
@@ -1517,6 +1521,7 @@ module PulseTransferFunctions = struct
      let model_data =
        { PulseModelsImport.analysis_data
        ; dispatch_call_eval_args
+       ; has_model
        ; path
        ; callee_procname
        ; location= call_loc
@@ -1717,6 +1722,7 @@ module PulseTransferFunctions = struct
             model
               { analysis_data
               ; dispatch_call_eval_args= dispatch_call_eval_args disjunct_limit
+              ; has_model
               ; path
               ; callee_procname
               ; location= call_loc
@@ -1793,6 +1799,7 @@ module PulseTransferFunctions = struct
                         let (md : PulseModelsImport.model_data) =
                           { PulseModelsImport.analysis_data
                           ; dispatch_call_eval_args= dispatch_call_eval_args disjunct_limit
+                          ; has_model
                           ; path
                           ; callee_procname= saved_name
                           ; location= call_loc
