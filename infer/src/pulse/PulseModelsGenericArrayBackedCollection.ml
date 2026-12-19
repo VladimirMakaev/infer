@@ -155,6 +155,112 @@ module Iterator = struct
          (UnsafeMemory.Edges.add Dereference index UnsafeMemory.Edges.empty)
 
 
+  (* The element number of a [std::vector] iterator derived from [begin()]: 0 for [begin()], moved
+     by steps and offsets. Every dereference reads the cell its position keys in the array, as
+     before, and so does the same iterator's dereference in a callee once the summary is applied
+     with the caller's position; the first dereference of such an iterator makes that cell the
+     element at its number, the one [operator[]], [at()] and [front()] read, unless the position
+     already keys a cell of its own. Nothing is keyed before a dereference does it, since keys are
+     values reachable from the array, e.g. copied and invalidated with it.
+     The number is recorded on the internal pointer cell that holds the position, not on the
+     iterator: copies share that cell, and every step, offset or reassignment installs a new one, so
+     the number always belongs to the current position. A callee that changes the iterator thus
+     leaves the caller a pointer without one. Iterators from [end()], a search or a parameter, and
+     iterators into an array from the pre, have none. Read without abducing. *)
+  let begin_index_access =
+    Access.FieldAccess (Fieldname.make PulseOperations.pulse_model_type "__infer_begin_index")
+
+
+  let pointer_begin_index pointer astate =
+    Memory.find_edge_opt pointer begin_index_access astate
+    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+
+
+  let begin_index (iter, _) astate =
+    Memory.find_edge_opt iter internal_pointer_access astate
+    |> Option.bind ~f:(fun (pointer, _) -> pointer_begin_index pointer astate)
+
+
+  (* Make [position] and [index] key one cell of [array]: when only one of them keys a cell, the
+     other is made to key it too; when neither does, the element is materialised as [operator[]]
+     would and keyed by both; two cells already there are left as they are. Model bookkeeping: no
+     access is checked. *)
+  let join_position_and_index array ~position (index, hist) astate =
+    let by_position = Access.ArrayAccess (StdTyp.void, position) in
+    let by_index = Access.ArrayAccess (StdTyp.void, index) in
+    let add access cell astate =
+      let edges =
+        Memory.fold_edges array astate ~init:UnsafeMemory.Edges.empty
+          ~f:(fun edges (access, value) -> UnsafeMemory.Edges.add access value edges )
+        |> UnsafeMemory.Edges.add access cell
+      in
+      AbductiveDomain.set_post_edges array edges astate
+    in
+    match
+      (Memory.find_edge_opt array by_position astate, Memory.find_edge_opt array by_index astate)
+    with
+    | Some _, Some _ ->
+        astate
+    | None, Some elem ->
+        add by_position elem astate
+    | Some cell, None ->
+        add by_index cell astate
+    | None, None ->
+        let astate, elem = Memory.eval_edge (array, hist) by_index astate in
+        add by_position elem astate
+
+
+  (* on [iter]'s current internal pointer, e.g. the new one [begin()] or a step just installed;
+     model bookkeeping, not a write by the program. Only for storage this procedure owns: an array
+     from the pre, e.g. of a parameter's vector or of a member's, keeps the plain lookup by
+     position, as do its iterators, because a cell added to it in the post alone would read as a
+     change the procedure made to the caller's array. *)
+  let record_begin_index (iter, _) (index, hist) astate =
+    let pointer_array =
+      let open IOption.Let_syntax in
+      let* pointer, _ = Memory.find_edge_opt iter internal_pointer_access astate in
+      let* array_cell, _ = Memory.find_edge_opt iter access astate in
+      let+ array, _ = Memory.find_edge_opt array_cell Dereference astate in
+      (pointer, array)
+    in
+    match pointer_array with
+    | None ->
+        astate
+    | Some (_, array) when Memory.exists_edge ~pre_or_post:`Pre array astate ~f:(fun _ -> true) ->
+        astate
+    | Some (pointer, _) ->
+        let cell = AbstractValue.mk_fresh () in
+        let edges =
+          Memory.fold_edges pointer astate ~init:UnsafeMemory.Edges.empty
+            ~f:(fun edges (access, value) -> UnsafeMemory.Edges.add access value edges )
+          |> UnsafeMemory.Edges.add begin_index_access (cell, hist)
+        in
+        AbductiveDomain.set_post_edges pointer edges astate
+        |> AbductiveDomain.set_post_edges cell
+             (UnsafeMemory.Edges.add Dereference (index, hist) UnsafeMemory.Edges.empty)
+
+
+  (* [dst], whose internal pointer was just replaced, designates the element [binop operand] away
+     from the one of [begin_index], its source's begin index; without one, it has none either *)
+  let offset_begin_index begin_index binop operand ~dst astate =
+    match begin_index with
+    | None ->
+        Sat (Ok astate)
+    | Some (index, hist) ->
+        let binop : Binop.t =
+          match (binop : Binop.t) with
+          | PlusPI ->
+              PlusA None
+          | MinusPI ->
+              MinusA None
+          | binop ->
+              binop
+        in
+        PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) binop (AbstractValueOperand index)
+          operand astate
+        >>|= fun (astate, index) -> Ok (record_begin_index dst (index, hist) astate)
+
+
   let to_internal_pointer path mode location iterator astate =
     PulseOperations.eval_access path mode location iterator internal_pointer_access astate
 
@@ -268,9 +374,41 @@ module Iterator = struct
     let* astate =
       if is_minus_minus then Ok astate else check_not_end location ~index pointer astate
     in
-    (* We do not want to create internal array if iterator pointer has an invalid value *)
-    let* astate = PulseOperations.check_addr_access path Read location index astate in
-    let+ astate, elem = element path location iterator (fst index) astate in
+    let begin_index = pointer_begin_index (fst pointer) astate in
+    (* We do not want to create internal array if iterator pointer has an invalid value. The
+       position of an iterator derived from [begin()] is the address of element 0, or computed from
+       it, and the iterator only needs that storage: an element destroyed in place through it, as
+       in [it->~T()], leaves it usable, while a reallocation, a clear or a free does not. A use of
+       the destroyed element itself is still checked through the element. *)
+    let must_be_valid_reason = Option.map begin_index ~f:(fun _ -> Invalidation.CppStorageOnly) in
+    let* astate =
+      PulseOperations.check_addr_access path ?must_be_valid_reason Read location index astate
+    in
+    (* the cell its position keys: for an iterator derived from [begin()], first joined with the
+       element at its number, see [begin_index_access] *)
+    let* astate, elem =
+      match begin_index with
+      | None ->
+          element path location iterator (fst index) astate
+      | Some begin_index ->
+          let* astate, arr = eval path Read location iterator astate in
+          join_position_and_index (fst arr) ~position:(fst index) begin_index astate
+          |> eval_element path location arr (fst index)
+    in
+    (* stepping it also needs the storage of its current element: an erase or a reallocation that
+       invalidated that element invalidated the iterator too, which is then reported at the step,
+       as the check of the position does for the other iterators. The report names the iterator
+       and traces it as that check would, through its position. *)
+    let+ astate =
+      match (step, begin_index) with
+      | Some _, Some _ ->
+          PulseOperations.check_addr_access path ~must_be_valid_reason:Invalidation.CppStorageOnly
+            ~origin:(ValueOrigin.unknown index) NoAccess location
+            (fst elem, snd index)
+            astate
+      | _ ->
+          Ok astate
+    in
     (astate, pointer, index, elem)
 
 
@@ -394,6 +532,8 @@ module Iterator = struct
   let apply_offset {analysis_data= {tenv}; path; location} ~desc binop
       (FuncArg.{arg_payload= src} as src_arg) n ~dst astate =
     let event = Hist.call_event path location desc in
+    (* read before [dst] is written: for [+=], [-=] and [std::advance] it is [src] itself *)
+    let src_begin_index = begin_index src astate in
     let=* astate, pointer, (index, _) = to_internal_pointer_deref path Read location src astate in
     (* as in [operator_step], so that a position computed back to the one of [end()], e.g. by
        [v.end() - 1 + 1], is still detected *)
@@ -414,6 +554,7 @@ module Iterator = struct
       write_position path location ~iter:dst ~arr:arr_addr ~position:(position, pointer_hist)
         pointer_hist astate
     in
+    let** astate = offset_begin_index src_begin_index binop n ~dst astate in
     let astate = propagate_taint ~src ~dst astate in
     write_own_fields tenv path location event (class_of_arg src_arg) ~offset:(binop, n) ~src ~dst
       astate
@@ -603,6 +744,12 @@ module Iterator = struct
       PulseOperations.write_field path location ~ref:iter internal_pointer ~obj:pointer_new astate
       >>= PulseOperations.write_deref path location ~ref:pointer_new
             ~obj:(index_new, Hist.add_event event (snd pointer))
+    in
+    (* the begin index of the replaced pointer, moved onto the new one: copies keep the old *)
+    let<**> astate =
+      offset_begin_index
+        (pointer_begin_index (fst pointer) astate)
+        binop (ConstOperand (Cint IntLit.one)) ~dst:iter astate
     in
     (* prefix [++] and [--] return the iterator itself. Without binding that reference [*--it]
        reads an unrelated fresh value, so an owner stored through it is reachable from nothing.
