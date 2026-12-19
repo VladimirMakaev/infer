@@ -182,6 +182,22 @@ val raise_depth_of_conditions_on : Var.t -> depth:int -> t -> t
 (** [raise_depth_of_conditions_on v ~depth phi] makes the conditions that mention [v] come from a
     call depth of at least [depth] (see [is_manifest]) *)
 
+val condition_vars : t -> Var.Set.t
+(** the variables mentioned in the conditions *)
+
+val name_conditions_on_inputs : t -> owner:Procname.t -> Var.t list Var.Map.t -> t
+(** [name_conditions_on_inputs phi ~owner naming] replaces, in the conditions of [phi], each
+    variable [w] bound to [inputs] in [naming] by an application to [inputs] of a dependency symbol
+    of its own; the conditions keep their depth. Such conditions only record what an issue depends
+    on: they are never added to the arithmetic, and each application of a summary renames their
+    symbols. *)
+
+val has_dependency_conditions : t -> bool
+
+val ground_dependency_arguments : t -> is_constant_address:(Var.t -> bool) -> t
+(** in the dependency conditions (see [name_conditions_on_inputs]), replace the inputs that are
+    known to be the address of a global variable by a constant: no caller chooses them *)
+
 val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
 (** Some types or errors detected by Pulse require that the state be *manifest*, which corresponds
     to the fact that the error can happen in *any reasonable* calling context (see below). If not,

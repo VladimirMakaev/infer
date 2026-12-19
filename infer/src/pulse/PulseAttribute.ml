@@ -306,6 +306,10 @@ module Attribute = struct
     | ReturnedFromUnknown of AbstractValue.t list
     (* [ret_v -> ReturnedFromUnknown \[v1; ..; vn\]] does not
          retain actuals [v1] to [vn] just like PropagateTaintFrom *)
+    | ReadFromUnknownResult of AbstractValue.t list
+    (* [v -> ReadFromUnknownResult \[v1; ..; vn\]]: [v] was first read from the memory of the
+       result of an unknown call with actuals [v1] to [vn], or of a value so read; does not retain
+       [v1] to [vn] either *)
     | SourceOriginOfCopy of {source: AbstractValue.t; is_unmovable_source: bool}
     | StaticType of Typ.Name.t
     | StdMoved
@@ -427,6 +431,8 @@ module Attribute = struct
   let propagate_taint_from_rank = Variants.propagatetaintfrom.rank
 
   let returned_from_unknown = Variants.returnedfromunknown.rank
+
+  let read_from_unknown_result_rank = Variants.readfromunknownresult.rank
 
   let static_type_rank = Variants.statictype.rank
 
@@ -552,6 +558,8 @@ module Attribute = struct
           (Pp.seq ~sep:";" pp_taint_in) taints_in
     | ReturnedFromUnknown values ->
         F.fprintf f "ReturnedFromUnknown([%a])" (Pp.seq ~sep:";" AbstractValue.pp) values
+    | ReadFromUnknownResult values ->
+        F.fprintf f "ReadFromUnknownResult([%a])" (Pp.seq ~sep:";" AbstractValue.pp) values
     | SourceOriginOfCopy {source; is_unmovable_source} ->
         F.fprintf f "copied of source %a" AbstractValue.pp source ;
         if is_unmovable_source then F.pp_print_string f " (unmovable)"
@@ -634,6 +642,7 @@ module Attribute = struct
     | HackBuilder _ (* TODO: right choice? Planning on doing on the outside in pulse call/return *)
     | PropagateTaintFrom _
     | ReturnedFromUnknown _
+    | ReadFromUnknownResult _
     | SourceOriginOfCopy _
     | StaticType _
     | StdMoved
@@ -694,6 +703,7 @@ module Attribute = struct
     | HackBuilder _ (* TODO: right choice again? *)
     | PropagateTaintFrom _
     | ReturnedFromUnknown _
+    | ReadFromUnknownResult _
     | SourceOriginOfCopy _
     | StaticType _
     | StdMoved
@@ -756,6 +766,7 @@ module Attribute = struct
     | MustNotBeTainted _
     | PropagateTaintFrom _
     | ReturnedFromUnknown _
+    | ReadFromUnknownResult _
     | StaticType _
     | StdMoved
     | StdVectorErased _
@@ -833,6 +844,8 @@ module Attribute = struct
                 {v= subst v; history= add_propagation_event_to_history history} ) )
     | ReturnedFromUnknown values ->
         ReturnedFromUnknown (List.map values ~f:subst)
+    | ReadFromUnknownResult values ->
+        ReadFromUnknownResult (List.map values ~f:subst)
     | Tainted tainted ->
         let add_call_to_tainted Tainted.{source; time_trace; hist; intra_procedural_only} =
           if intra_procedural_only then
@@ -984,6 +997,9 @@ module Attribute = struct
     | ReturnedFromUnknown values ->
         filter_aux values ~get_addr:Fn.id ~set_addr:(fun v _ -> v)
         |> Option.map ~f:(fun values -> ReturnedFromUnknown values)
+    | ReadFromUnknownResult values ->
+        filter_aux values ~get_addr:Fn.id ~set_addr:(fun v _ -> v)
+        |> Option.map ~f:(fun values -> ReadFromUnknownResult values)
     | MustNotBeTainted sinks when TaintSinkMap.is_empty sinks ->
         L.die InternalError "Unexpected attribute %a." pp attr
     | Tainted set when TaintedSet.is_empty set ->
@@ -1201,6 +1217,11 @@ module Attributes = struct
   let get_returned_from_unknown =
     get_by_rank Attribute.returned_from_unknown ~dest:(function[@warning "-partial-match"]
         | ReturnedFromUnknown values -> values )
+
+
+  let get_read_from_unknown_result =
+    get_by_rank Attribute.read_from_unknown_result_rank ~dest:(function[@warning "-partial-match"]
+        | ReadFromUnknownResult values -> values )
 
 
   let is_java_resource_released = mem_by_rank Attribute.java_resource_released_rank

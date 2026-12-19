@@ -139,6 +139,13 @@ val ttrue : t
 
 val get_term_eq : t -> Term.t -> Var.t option
 
+val get_applications : t -> Var.t -> Term.t list
+(** the function applications that mention at least one variable and that [v] is equal to *)
+
+val get_ground_term : t -> Var.t -> Term.t option
+(** a term without variables that [v] is known to be equal to (a constant such as a string, or an
+    application to constants), if any *)
+
 val term_eqs_fold : (Term.t -> Var.t -> 'acc -> 'acc) -> t -> 'acc -> 'acc
 
 val term_eqs_iter : (Term.t -> Var.t -> unit) -> t -> unit

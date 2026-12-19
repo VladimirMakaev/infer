@@ -237,6 +237,10 @@ module Unsafe : sig
 
   val get_term_eq : t -> Term.t -> Var.t option
 
+  val get_applications : t -> Var.t -> Term.t list
+
+  val get_ground_term : t -> Var.t -> Term.t option
+
   val term_eqs_fold : (Term.t -> Var.t -> 'acc -> 'acc) -> t -> 'acc -> 'acc
 
   val term_eqs_iter : (Term.t -> Var.t -> unit) -> t -> unit
@@ -417,6 +421,54 @@ end = struct
   (* {2 [term_eqs] interface due to the totally opaque type} *)
 
   let get_term_eq phi t = Term.VarMap.find_opt t phi.term_eqs |> Option.map ~f:(get_repr_as_var phi)
+
+  let get_applications phi v =
+    let repr = get_repr_as_var phi v in
+    let applications_of w acc =
+      match Var.Map.find_opt w phi.term_eqs_occurrences with
+      | None ->
+          acc
+      | Some occurrences ->
+          TermDomainOrRange.Set.fold
+            (fun (t, domain_or_range) acc ->
+              match (domain_or_range, t) with
+              | TermDomainOrRange.Range, Term.FunctionApplication _
+                when (not (List.mem acc t ~equal:Term.equal))
+                     && Option.exists (get_term_eq phi t) ~f:(Var.equal repr) ->
+                  t :: acc
+              | _ ->
+                  acc )
+            occurrences acc
+    in
+    applications_of v [] |> applications_of repr
+    |> List.filter ~f:(fun t -> Term.has_var_notin Var.Set.empty t)
+    |> List.sort ~compare:Term.compare
+
+
+  let get_ground_term phi v =
+    let repr = get_repr_as_var phi v in
+    match Var.Map.find_opt repr phi.const_eqs with
+    | Some t ->
+        Some t
+    | None ->
+        let grounds_of w acc =
+          match Var.Map.find_opt w phi.term_eqs_occurrences with
+          | None ->
+              acc
+          | Some occurrences ->
+              TermDomainOrRange.Set.fold
+                (fun (t, domain_or_range) acc ->
+                  match domain_or_range with
+                  | TermDomainOrRange.Range
+                    when (not (Term.has_var_notin Var.Set.empty t))
+                         && Option.exists (get_term_eq phi t) ~f:(Var.equal repr) ->
+                      t :: acc
+                  | _ ->
+                      acc )
+                occurrences acc
+        in
+        grounds_of v [] |> grounds_of repr |> List.min_elt ~compare:Term.compare
+
 
   let term_eqs_fold f phi init =
     Term.VarMap.fold (fun t x acc -> f t (get_repr_as_var phi x) acc) phi.term_eqs init

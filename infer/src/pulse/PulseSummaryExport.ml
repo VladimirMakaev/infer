@@ -1757,6 +1757,7 @@ let caller_effect_omitted (a : Attribute.t) =
   | AwaitedAwaitable
   | PropagateTaintFrom _
   | ReturnedFromUnknown _
+  | ReadFromUnknownResult _
   | SourceOriginOfCopy _
   | StaticType _
   | StdMoved

@@ -228,6 +228,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | JavaResourceReleased
   (* could move these two to the "keep if one sided" case if this creates too many FPs *)
   | ReturnedFromUnknown _
+  | ReadFromUnknownResult _
   | FileDescriptorOwnershipTransferred _
   | OwnershipTransferred _
   | UnknownEffect _
@@ -394,6 +395,12 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       let vs2 = List.sort ~compare:AbstractValue.compare vs2 in
       let vs = List.merge ~compare:AbstractValue.compare vs1 vs2 in
       Some (ReturnedFromUnknown vs)
+  | ReadFromUnknownResult vs1, ReadFromUnknownResult vs2 ->
+      (* the inputs name values of each side: keep them only when both sides agree, there is no
+         mapping to the joined values otherwise *)
+      let vs1 = List.sort ~compare:AbstractValue.compare vs1 in
+      let vs2 = List.sort ~compare:AbstractValue.compare vs2 in
+      Option.some_if (List.equal AbstractValue.equal vs1 vs2) (Attribute.ReadFromUnknownResult vs1)
   | ( SourceOriginOfCopy {source= source1; is_unmovable_source= unmovable1}
     , SourceOriginOfCopy {source= source2; is_unmovable_source= unmovable2} ) ->
       if Bool.equal unmovable1 unmovable2 then

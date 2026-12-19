@@ -324,20 +324,95 @@ let and_equal_string_concat v x y formula =
     formula ~add_term:false
 
 
+(* Conditions on values read from the result of an unknown call are named by an application of a
+   symbol of their own to the inputs of that call (see [name_conditions_on_inputs]). These atoms are
+   only a record of what the issue depends on: they never reach [phi], and each application of a
+   summary renames their symbols, so that two calls never share them. *)
+let dependency_prefix = "__infer_value_read_from_unknown_result"
+
+let is_dependency_symbol proc_name =
+  String.is_prefix (Procname.to_string proc_name) ~prefix:dependency_prefix
+
+
+let rec term_mentions_dependency (t : Term.t) =
+  match t with
+  | Procname proc_name ->
+      is_dependency_symbol proc_name
+  | _ ->
+      Term.fold_map_direct_subterms t ~init:false ~f:(fun found t' ->
+          (found || term_mentions_dependency t', t') )
+      |> fst
+
+
+let atom_mentions_dependency atom =
+  Atom.fold_terms atom ~init:false ~f:(fun found t -> found || term_mentions_dependency t)
+
+
+(* [fresh_for name] gives the identity of the incoming symbol [name] in this application of a
+   summary: distinct incoming symbols get distinct identities, so that independent reads stay
+   independent through nested applications *)
+let rename_dependencies ~fresh_for atom =
+  let rename proc_name =
+    let name = Procname.to_string proc_name in
+    let base = String.lsplit2 name ~on:'@' |> Option.value_map ~f:fst ~default:name in
+    Procname.from_string_c_fun (F.asprintf "%s@%a" base Var.pp (fresh_for name))
+  in
+  let rec rename_term (t : Term.t) : Term.t =
+    match t with
+    | Procname proc_name when is_dependency_symbol proc_name ->
+        Procname (rename proc_name)
+    | _ ->
+        Term.map_direct_subterms t ~f:rename_term
+  in
+  Atom.map_terms atom ~f:rename_term
+
+
+(* A condition on the result of a function application, typically an unknown call, names that
+   application rather than the value. It is decided here, before the prune makes the value equal to
+   other values of the same constant: otherwise a test of [u(x)] in a callee and a test of an
+   unrelated value equal to the same constant in the caller become one condition, whose depth is the
+   smaller of the two (see [add_condition]), and a latent issue reads as manifest. A value equal to
+   several applications already, e.g. after [u1(x) == u2(x)], gives one condition per application. *)
+let conditions_of_atom phi atom =
+  let several = ref None in
+  let atom' =
+    Atom.subst_variables atom ~f:(fun v ->
+        match Formula.get_applications phi v with
+        | [t] ->
+            Term.NonLinearTermSubst t
+        | _ :: _ :: _ as ts when Option.is_none !several ->
+            several := Some (v, ts) ;
+            Term.VarSubst v
+        | _ ->
+            Term.VarSubst v )
+  in
+  match !several with
+  | None ->
+      [atom']
+  | Some (v, ts) ->
+      List.map ts ~f:(fun t ->
+          Atom.subst_variables atom' ~f:(fun v' ->
+              if Var.equal v v' then Term.NonLinearTermSubst t else Term.VarSubst v' ) )
+
+
 let prune_atom ~depth atom (formula, new_eqs) ~add_term =
-  (* Use [phi] to normalize [atom] here to take previous [prune]s into account. *)
-  Debug.p "prune atom %a in %a@\n" (Atom.pp_with_pp_var Var.pp) atom pp formula ;
-  let* normalized_atoms = Formula.Normalizer.normalize_atom formula.phi atom in
-  let* phi, new_eqs =
-    Formula.Normalizer.and_normalized_atoms (formula.phi, new_eqs) normalized_atoms ~orig_atom:atom
-      ~add_term
-  in
-  let conditions =
-    List.fold normalized_atoms ~init:formula.conditions ~f:(fun conditions atom ->
-        add_condition (atom, depth) conditions )
-  in
-  let+ formula = Intervals.incorporate_new_eqs new_eqs {phi; conditions} in
-  (formula, new_eqs)
+  if atom_mentions_dependency atom then
+    (* a record of what the issue depends on, not a fact: see [dependency_prefix] *)
+    Sat ({formula with conditions= add_condition (atom, depth) formula.conditions}, new_eqs)
+  else
+    (* Use [phi] to normalize [atom] here to take previous [prune]s into account. *)
+    let () = Debug.p "prune atom %a in %a@\n" (Atom.pp_with_pp_var Var.pp) atom pp formula in
+    let* normalized_atoms = Formula.Normalizer.normalize_atom formula.phi atom in
+    let* phi, new_eqs =
+      Formula.Normalizer.and_normalized_atoms (formula.phi, new_eqs) normalized_atoms
+        ~orig_atom:atom ~add_term
+    in
+    let conditions =
+      List.fold normalized_atoms ~init:formula.conditions ~f:(fun conditions atom ->
+          add_conditions (conditions_of_atom formula.phi atom, depth) conditions )
+    in
+    let+ formula = Intervals.incorporate_new_eqs new_eqs {phi; conditions} in
+    (formula, new_eqs)
 
 
 let prune_atoms ~depth atoms formula_new_eqs =
@@ -606,9 +681,25 @@ let and_conditions_fold_subst_variables phi0 ~up_to_f:phi_foreign ~init ~f:f_var
   let sat_value_exn (norm : 'a SatUnsat.t) =
     match norm with Unsat unsat_info -> raise_notrace (Contradiction unsat_info) | Sat x -> x
   in
+  (* each application of a summary is a new call: rename the dependency symbols for it, each
+     distinct incoming symbol to an identity of its own *)
+  let identities = ref [] in
+  let fresh_for name =
+    match List.Assoc.find !identities ~equal:String.equal name with
+    | Some v ->
+        v
+    | None ->
+        let v = Var.mk_fresh () in
+        identities := (name, v) :: !identities ;
+        v
+  in
   let add_conditions conditions_foreign init =
     IContainer.fold_of_pervasives_map_fold Atom.Map.fold conditions_foreign ~init
       ~f:(fun (acc_f, phi_new_eqs) (atom_foreign, depth) ->
+        let atom_foreign =
+          if atom_mentions_dependency atom_foreign then rename_dependencies ~fresh_for atom_foreign
+          else atom_foreign
+        in
         let acc_f, atom = Atom.fold_subst_variables atom_foreign ~init:acc_f ~f_subst in
         let phi_new_eqs =
           prune_atom ~depth:(depth + 1) atom phi_new_eqs ~add_term:true |> sat_value_exn
@@ -956,10 +1047,91 @@ module DeadVariables = struct
     Sat ({conditions; phi}, vars_to_keep)
 end
 
+(* A condition in application form keeps the arguments it was recorded with. A later prune can pin
+   one of them to a constant, e.g. [x = 0] after the call [u(x)]: put the constant in, so that the
+   condition reads [u(0) = 0], as it does when [x] is pinned before the call. Only the arguments of
+   applications change: a condition such as [x = 0] keeps its variable. *)
+let ground_application_arguments formula =
+  let constant v =
+    match
+      Var.Map.find_opt (Formula.get_repr formula.phi v :> Var.t) formula.phi.Formula.linear_eqs
+      |> Option.bind ~f:LinArith.get_as_const
+    with
+    | Some q ->
+        Term.QSubst q
+    | None -> (
+      match Formula.get_ground_term formula.phi v with
+      | Some t ->
+          Term.NonLinearTermSubst t
+      | None ->
+          Term.VarSubst v )
+  in
+  let rec ground (t : Term.t) : Term.t =
+    match t with
+    | FunctionApplication {f; actuals} ->
+        FunctionApplication
+          { f
+          ; actuals=
+              List.map actuals ~f:(fun actual -> Term.subst_variables actual ~f:constant |> ground)
+          }
+    | _ ->
+        Term.map_direct_subterms t ~f:ground
+  in
+  let rec has_application (t : Term.t) =
+    match t with
+    | FunctionApplication _ ->
+        true
+    | _ ->
+        Term.fold_map_direct_subterms t ~init:false ~f:(fun found t' ->
+            (found || has_application t', t') )
+        |> fst
+  in
+  if
+    not
+      (Atom.Map.exists
+         (fun atom _ ->
+           Atom.fold_terms atom ~init:false ~f:(fun found t -> found || has_application t) )
+         formula.conditions )
+  then formula
+  else
+    let conditions =
+      Atom.Map.fold
+        (fun atom depth conditions ->
+          add_condition (Atom.map_terms atom ~f:ground, depth) conditions )
+        formula.conditions Atom.Map.empty
+    in
+    {formula with conditions}
+
+
+let has_dependency_conditions formula =
+  Atom.Map.exists (fun atom _ -> atom_mentions_dependency atom) formula.conditions
+
+
+let ground_dependency_arguments formula ~is_constant_address =
+  if not (has_dependency_conditions formula) then formula
+  else
+    let constant_address = Term.Procname (Procname.from_string_c_fun "__infer_constant_address") in
+    let conditions =
+      Atom.Map.fold
+        (fun atom depth conditions ->
+          let atom =
+            if atom_mentions_dependency atom then
+              Atom.subst_variables atom ~f:(fun v ->
+                  if is_constant_address v then Term.NonLinearTermSubst constant_address
+                  else Term.VarSubst v )
+            else atom
+          in
+          add_condition (atom, depth) conditions )
+        formula.conditions Atom.Map.empty
+    in
+    {formula with conditions}
+
+
 let simplify ~precondition_vocabulary ~keep formula =
   let open SatUnsat.Import in
   L.d_printfln_escaped "@[Simplifying %a@ wrt %a (keep),@ with prunables=%a@]" pp formula
     Var.Set.pp_hov keep Var.Set.pp_hov precondition_vocabulary ;
+  let formula = ground_application_arguments formula in
   (* get rid of as many variables as possible *)
   let* formula = QuantifierElimination.eliminate_vars ~precondition_vocabulary ~keep formula in
   (* TODO: doing [QuantifierElimination.eliminate_vars; DeadVariables.eliminate] a few times may
@@ -1160,7 +1332,9 @@ end = struct
              (formula_foreign.phi.atoms |> Atom.Set.to_seq)
       in
       (* try to imply each atom in the conditions *)
-      implies_atoms phi (formula_foreign.conditions |> Atom.Map.to_seq |> Seq.map fst) ;
+      implies_atoms phi
+        ( formula_foreign.conditions |> Atom.Map.to_seq |> Seq.map fst
+        |> Seq.filter (fun atom -> not (atom_mentions_dependency atom)) ) ;
       implies_terms phi (formula_foreign.phi.term_conditions2 |> Term.Set.to_seq) ;
       Ok ()
     with
@@ -1204,7 +1378,9 @@ end = struct
       let phi =
         and_term_eqs formula2.phi formula1.phi
         |> and_atoms (formula2.phi.atoms |> Atom.Set.to_seq)
-        |> and_atoms (formula2.conditions |> Atom.Map.to_seq |> Seq.map fst)
+        |> and_atoms
+             ( formula2.conditions |> Atom.Map.to_seq |> Seq.map fst
+             |> Seq.filter (fun atom -> not (atom_mentions_dependency atom)) )
         |> and_terms (formula2.phi.term_conditions2 |> Term.Set.to_seq)
       in
       L.d_printfln "result is SAT: @[%a@]" (Formula.pp_with_pp_var Var.pp) phi ;
@@ -1285,6 +1461,38 @@ let raise_depth_of_conditions_on v ~depth formula =
       Atom.Map.mapi
         (fun atom depth' -> if mentions_v atom then Int.max depth depth' else depth')
         formula.conditions }
+
+
+let condition_vars formula =
+  Atom.Map.fold
+    (fun atom _depth vars -> Atom.fold_variables atom ~init:vars ~f:(Fn.flip Var.Set.add))
+    formula.conditions Var.Set.empty
+
+
+let name_conditions_on_inputs formula ~owner naming =
+  if Var.Map.is_empty naming then formula
+  else
+    let name v =
+      match Var.Map.find_opt v naming with
+      | Some inputs ->
+          let symbol =
+            Procname.from_string_c_fun
+              (F.asprintf "%s_%a_%a" dependency_prefix Procname.pp owner Var.pp v)
+          in
+          Term.NonLinearTermSubst
+            (Term.FunctionApplication
+               {f= Term.Procname symbol; actuals= List.map inputs ~f:(fun input -> Term.Var input)}
+            )
+      | None ->
+          Term.VarSubst v
+    in
+    let conditions =
+      Atom.Map.fold
+        (fun atom depth conditions ->
+          add_condition (Atom.subst_variables atom ~f:name, depth) conditions )
+        formula.conditions Atom.Map.empty
+    in
+    {formula with conditions}
 
 
 (** for use in applying callee path conditions: we need to translate callee variables to make sense

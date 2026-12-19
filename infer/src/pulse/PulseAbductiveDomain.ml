@@ -998,6 +998,23 @@ module Internal = struct
                   else astate
             in
             let astate =
+              (* what is read from the result of an unknown call is chosen by that call, from its
+                 actuals: remember them (see [name_conditions_on_values_read_from_unknown_results]) *)
+              let attrs_src = SafeAttributes.find_opt `Post addr_src astate in
+              match
+                Option.bind attrs_src ~f:(fun attrs ->
+                    match Attributes.get_read_from_unknown_result attrs with
+                    | Some _ as actuals ->
+                        actuals
+                    | None ->
+                        Attributes.get_returned_from_unknown attrs )
+              with
+              | Some (_ :: _ as actuals) ->
+                  SafeAttributes.add_one addr_dst (Attribute.ReadFromUnknownResult actuals) astate
+              | Some [] | None ->
+                  astate
+            in
+            let astate =
               match (access : Access.t) with
               | FieldAccess _ | ArrayAccess _ ->
                   (* Offsets name cells within the same object. Computing their addresses does not
@@ -2626,6 +2643,95 @@ let raise_depth_of_shared_constants astate0 pre path_condition =
       else Formula.raise_depth_of_conditions_on v ~depth:(depth_of_cells v) path_condition )
 
 
+(* The result of an unknown call that received values of the precondition is chosen by the callee
+   from the caller's input, and so are the values first read from it ([ReadFromUnknownResult], set
+   when the read creates the cell; a value stored there is not one of them). Conditions on those
+   values would be dropped by [Formula.simplify] as conditions that "callers have no way of
+   influencing", which makes any issue that depends on them manifest. Name each such value in the
+   conditions by an application of a dependency symbol of its own to those inputs instead: the
+   conditions then survive simplification, keep their depth, and follow the inputs into callers.
+   The result of the call itself is left alone, so that a test of it in a callee does not make the
+   unrelated issues of its callers latent. *)
+let name_conditions_on_values_read_from_unknown_results proc_name astate =
+  let read_values =
+    PulseBaseAddressAttributes.fold
+      (fun value attrs read_values ->
+        match Attribute.Attributes.get_read_from_unknown_result attrs with
+        | Some actuals ->
+            (value, actuals) :: read_values
+        | None ->
+            read_values )
+      (astate.post :> BaseDomain.t).attrs []
+  in
+  if List.is_empty read_values then astate
+  else
+    let condition_vars_of_repr =
+      AbstractValue.Set.fold
+        (fun v by_repr ->
+          AbstractValue.Map.update
+            (Formula.get_var_repr astate.path_condition v)
+            (fun vs -> Some (v :: Option.value vs ~default:[]))
+            by_repr )
+        (Formula.condition_vars astate.path_condition)
+        AbstractValue.Map.empty
+    in
+    if AbstractValue.Map.is_empty condition_vars_of_repr then astate
+    else
+      let in_pre =
+        lazy
+          (RawMemory.fold
+             (fun addr edges values ->
+               RawMemory.Edges.fold edges ~init:(AbstractValue.Set.add addr values)
+                 ~f:(fun values (_access, (value, _history)) -> AbstractValue.Set.add value values ) )
+             (astate.pre :> BaseDomain.t).heap AbstractValue.Set.empty )
+      in
+      let naming =
+        List.fold read_values ~init:AbstractValue.Map.empty ~f:(fun naming (value, actuals) ->
+            match AbstractValue.Map.find_opt value condition_vars_of_repr with
+            | Some vs when not (AbstractValue.Set.mem value (Lazy.force in_pre)) -> (
+              match
+                List.filter actuals ~f:(fun actual ->
+                    AbstractValue.Set.mem actual (Lazy.force in_pre) )
+              with
+              | [] ->
+                  naming
+              | inputs ->
+                  List.fold vs ~init:naming ~f:(fun naming v ->
+                      AbstractValue.Map.add v inputs naming ) )
+            | _ ->
+                naming )
+      in
+      if AbstractValue.Map.is_empty naming then astate
+      else
+        { astate with
+          path_condition=
+            Formula.name_conditions_on_inputs astate.path_condition ~owner:proc_name naming }
+
+
+(* A dependency input that this state pins to the address of a global variable (e.g. [in ==
+   &concrete]) is not chosen by callers: make the dependency ground. *)
+let ground_dependencies_on_global_addresses astate =
+  if not (Formula.has_dependency_conditions astate.path_condition) then astate
+  else
+    let get_var_repr v = Formula.get_var_repr astate.path_condition v in
+    let addresses =
+      List.fold [(astate.pre :> BaseDomain.t).stack; (astate.post :> BaseDomain.t).stack]
+        ~init:AbstractValue.Set.empty ~f:(fun addresses stack ->
+          RawStack.fold
+            (fun var vo addresses ->
+              if Var.is_global var then
+                AbstractValue.Set.add (get_var_repr (ValueOrigin.value vo)) addresses
+              else addresses )
+            stack addresses )
+    in
+    if AbstractValue.Set.is_empty addresses then astate
+    else
+      { astate with
+        path_condition=
+          Formula.ground_dependency_arguments astate.path_condition ~is_constant_address:(fun v ->
+              AbstractValue.Set.mem (get_var_repr v) addresses ) }
+
+
 let filter_for_summary proc_name location astate0 =
   let open SatUnsat.Import in
   L.d_printfln "state *before* calling canonicalize:" ;
@@ -2639,6 +2745,8 @@ let filter_for_summary proc_name location astate0 =
      to restore their initial values at the end of the function. Removing them altogether achieves
      this. *)
   let astate = restore_formals_for_summary astate_before_filter in
+  let astate = name_conditions_on_values_read_from_unknown_results proc_name astate in
+  let astate = ground_dependencies_on_global_addresses astate in
   (* NOTE: the [topl_view] needs to be on the state *before* discarding unreachable addresses *)
   let astate = {astate with topl= PulseTopl.simplify (topl_view astate) astate.topl} in
   let astate, pre_live_addresses, post_live_addresses, dead_addresses =

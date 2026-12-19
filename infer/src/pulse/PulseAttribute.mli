@@ -196,6 +196,9 @@ type t =
   | AwaitedAwaitable
   | PropagateTaintFrom of taint_propagation_reason * taint_in list
   | ReturnedFromUnknown of AbstractValue.t list
+  | ReadFromUnknownResult of AbstractValue.t list
+      (** the value was first read from the memory of the result of an unknown call with these
+          actuals, or of a value so read *)
   | SourceOriginOfCopy of {source: PulseAbstractValue.t; is_unmovable_source: bool}
       (** records the source value for a given copy to lookup the appropriate heap in non-disj
           domain; [is_unmovable_source] when the source is a reference to [const] or is not owned by
@@ -343,6 +346,8 @@ module Attributes : sig
   val remove_propagate_taint_from : t -> t
 
   val get_returned_from_unknown : t -> AbstractValue.t list option
+
+  val get_read_from_unknown_result : t -> AbstractValue.t list option
 
   val get_taint_sanitized : t -> TaintSanitizedSet.t
 
