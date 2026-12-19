@@ -6,6 +6,7 @@
  */
 
 #include <mutex>
+#include <vector>
 
 // clang thread safety annotations, see
 // https://clang.llvm.org/docs/ThreadSafetyAnalysis.html
@@ -95,8 +96,29 @@ class Registry {
     return total_;
   }
 
-  // RacerD does not model no_thread_safety_analysis
-  void FP_reset_no_analysis_ok() NO_THREAD_SAFETY_ANALYSIS { total_ = 0; }
+  // clang does not check the body of a method with no_thread_safety_analysis
+  void reset_no_analysis_ok() NO_THREAD_SAFETY_ANALYSIS { total_ = 0; }
+
+  int total_no_analysis_ok() NO_THREAD_SAFETY_ANALYSIS { return total_; }
+
+  int total_no_analysis_out_of_line_ok() NO_THREAD_SAFETY_ANALYSIS;
+
+  int total_no_analysis_on_definition_ok();
+
+  // the attribute is not inherited by callers
+  int call_no_analysis_bad() { return total_no_analysis_ok(); }
+
+  // nor by callees, whose bodies are checked through the method
+  int call_helper_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    std::lock_guard<std::mutex> lock(mu_);
+    return helper_unlock_in_between();
+  }
+
+  // the lock that a callee requires is checked at the call site, which clang
+  // does not do in a method with no_thread_safety_analysis
+  int FP_call_locked_no_analysis_ok() NO_THREAD_SAFETY_ANALYSIS {
+    return total_locked_ok();
+  }
 
   // reported with --racerd-guardedby
   void reset_unlocked_bad() { total_ = 0; }
@@ -124,6 +146,12 @@ class Registry {
 };
 
 int Registry::total_locked_out_of_line_ok() { return total_; }
+
+int Registry::total_no_analysis_out_of_line_ok() { return total_; }
+
+int Registry::total_no_analysis_on_definition_ok() NO_THREAD_SAFETY_ANALYSIS {
+  return total_;
+}
 
 int Registry::total_unlock_in_between_redeclared_bad() REQUIRES(mu_) {
   mu_.unlock();
@@ -174,6 +202,91 @@ class WriterQueue {
   Mutex mu_;
   int pending_ GUARDED_BY(mu_) = 0;
   int log_ = 0;
+};
+
+// the attribute only silences the method's own accesses: its locked write
+// still races with the unlocked read
+class LockedNoAnalysis {
+ public:
+  void set_no_analysis_ok(int v) NO_THREAD_SAFETY_ANALYSIS {
+    std::lock_guard<std::mutex> lock(mu_);
+    x_ = v;
+  }
+
+  int get_unlocked_bad() { return x_; }
+
+ private:
+  std::mutex mu_;
+  int x_ = 0;
+};
+
+// a callee that may race on the same field keeps the warnings of the method,
+// whichever comes first and on either branch
+class NoAnalysisCallees {
+ public:
+  void set_ok(int v) {
+    std::lock_guard<std::mutex> lock(mu_);
+    x_ = v;
+    values_.push_back(v);
+  }
+
+  int direct_then_helper_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int direct = x_;
+    return direct + read();
+  }
+
+  int helper_then_direct_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    int indirect = read();
+    return indirect + x_;
+  }
+
+  int branch_no_analysis_bad(bool helper) NO_THREAD_SAFETY_ANALYSIS {
+    if (helper) {
+      return read();
+    }
+    return x_;
+  }
+
+  // so does a modelled callee
+  int size_no_analysis_bad() NO_THREAD_SAFETY_ANALYSIS {
+    return values_.size();
+  }
+
+  int size_unlocked_bad() { return values_.size(); }
+
+ private:
+  int read() { return x_; }
+
+  std::mutex mu_;
+  int x_ = 0;
+  std::vector<int> values_;
+};
+
+// RacerD counts locks without telling them apart, so the release of held_ in
+// read_releasing looks like the release of mu_, and the callee may race too
+class NoAnalysisCountedLocks {
+ public:
+  void set_ok(int v) {
+    std::lock_guard<std::mutex> lock(mu_);
+    x_ = v;
+  }
+
+  // callers hold held_
+  int FP_read_no_analysis_ok() NO_THREAD_SAFETY_ANALYSIS {
+    int direct = x_;
+    std::lock_guard<std::mutex> lock(mu_);
+    return direct + read_releasing();
+  }
+
+ private:
+  int read_releasing() {
+    held_.unlock();
+    return x_;
+  }
+
+  std::mutex mu_;
+  std::mutex held_;
+  int x_ = 0;
 };
 
 // a lock that RacerD does not model, eg because it is implemented in another

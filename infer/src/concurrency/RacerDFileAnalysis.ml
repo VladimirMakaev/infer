@@ -24,11 +24,19 @@ let pp_access fmt (t : RacerDDomain.AccessSnapshot.t) =
       RacerDDomain.Access.pp fmt access
 
 
+type origin =
+  | Other
+  | OptedOutBody
+      (** made by the body of a method with [no_thread_safety_analysis]: a field read or write
+          without a call trace *)
+  | OptedOutBodyAndCallee  (** the same, and a callee of the method makes the same access there *)
+
 type reported_access =
   { threads: RacerDDomain.ThreadsDomain.t
   ; snapshot: RacerDDomain.AccessSnapshot.t
   ; tenv: Tenv.t
-  ; procname: Procname.t }
+  ; procname: Procname.t
+  ; origin: origin }
 
 (* the accesses come in an order that involves the mangled names of callees, which differ between
    standard libraries, so deduplication goes by source position instead *)
@@ -678,6 +686,37 @@ let report_unsafe_access accesses acc ({procname} as reported_access) =
       acc
 
 
+(** The accesses to one location to report on. Like clang, [no_thread_safety_analysis] turns off the
+    checks of a method's own body: the method is not reported for its own accesses, which still race
+    with other methods' accesses, while the accesses of its callees are still checked through it.
+    That holds while its body is all in the method that may race on the location: once a callee may
+    race there too, the method keeps the reports it had, as lock counts cannot tell which of the two
+    accesses a report stands for. *)
+let without_opted_out_bodies accesses =
+  let is_opted_out_body {origin} =
+    match origin with OptedOutBody | OptedOutBodyAndCallee -> true | Other -> false
+  in
+  if not (List.exists accesses ~f:is_opted_out_body) then accesses
+  else
+    let may_race_through_callee {snapshot; origin} =
+      (not (RacerDDomain.LockDomain.is_locked snapshot.elem.lock))
+      &&
+      match origin with
+      | OptedOutBodyAndCallee ->
+          true
+      | OptedOutBody ->
+          false
+      | Other ->
+          not (List.is_empty snapshot.trace)
+    in
+    let witnessed =
+      List.filter_map accesses ~f:(fun ({procname} as access) ->
+          Option.some_if (may_race_through_callee access) procname )
+    in
+    List.filter accesses ~f:(fun ({procname} as access) ->
+        (not (is_opted_out_body access)) || List.mem witnessed procname ~equal:Procname.equal )
+
+
 (** Report accesses that may race with each other.
 
     Principles for race reporting.
@@ -728,7 +767,7 @@ let report_unsafe_accesses ~issue_log classname aggregated_access_map =
     (* Select each access path independently so that every racy field is retained. Repeated reads
        or writes of that field in a method still collapse; the file-level pass combines the
        selected field reports at shared call sites. *)
-    let sorted = sort_by_rank grouped_accesses in
+    let sorted = sort_by_rank (without_opted_out_bodies grouped_accesses) in
     ReportedSet.reset acc
     |> report_guardedby_violations_on_location sorted
     |> report_accesses_on_location ~sorted grouped_accesses
@@ -1000,7 +1039,7 @@ let protected_methods_with_locked_callers ~analyze summaries =
 let make_results_table ~analyze summaries =
   let open RacerDDomain in
   let locked_protected_methods = protected_methods_with_locked_callers ~analyze summaries in
-  let aggregate_post tenv procname acc {threads; accesses; touches_locks} =
+  let aggregate_post tenv procname acc {threads; accesses; from_callees; touches_locks} =
     (* report on the procedure as if its callers held the locks it requires, but leave its summary
        alone so that callers that do not hold them are reported *)
     let locks_held_on_entry = RacerDModels.num_required_capabilities ~touches_locks procname in
@@ -1011,11 +1050,20 @@ let make_results_table ~analyze summaries =
     in
     (* like a private method, since its callers carry its accesses with their lock held *)
     let drop_unprotected = Procname.Set.mem procname locked_protected_methods in
+    (* the accesses of a callee, modelled ones included, are not the method's own: see
+       [without_opted_out_bodies] *)
+    let origin (snapshot : AccessSnapshot.t) =
+      match (from_callees, snapshot) with
+      | Some from_callees, {trace= []; elem= {access= Read _ | Write _}} ->
+          if AccessDomain.mem snapshot from_callees then OptedOutBodyAndCallee else OptedOutBody
+      | _ ->
+          Other
+    in
     AccessDomain.fold
-      (fun snapshot acc ->
-        let snapshot = AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot in
+      (fun original acc ->
+        let snapshot = AccessSnapshot.with_locks_held_on_entry locks_held_on_entry original in
         if drop_unprotected && AccessSnapshot.is_unprotected snapshot then acc
-        else ReportMap.add {threads; snapshot; tenv; procname} acc )
+        else ReportMap.add {threads; snapshot; tenv; procname; origin= origin original} acc )
       accesses acc
   in
   List.fold summaries ~init:ReportMap.empty ~f:(fun acc (procname, summary) ->

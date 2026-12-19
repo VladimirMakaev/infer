@@ -97,6 +97,8 @@ let scoped_lockable = "ScopedLockable"
 
 let fails_on_true = "fails_on_true"
 
+let no_thread_safety_analysis = "NoThreadSafetyAnalysis"
+
 let thread_confined = "ThreadConfined"
 
 let thread_safe = "ThreadSafe"

@@ -769,7 +769,9 @@ class C {
 
 This check is enabled with `--racerd-guardedby`. In C++, it applies to fields annotated with the
 clang thread safety attribute `guarded_by`, eg `int f __attribute__((guarded_by(mu)));`, in classes
-with a method that directly uses locking primitives.
+with a method that directly uses locking primitives. As in clang, it does not apply to the
+accesses that a method with the attribute `no_thread_safety_analysis` makes in its own body,
+unless a function it calls may also race on the same field.
 
 Action: Protect the offending access by acquiring the lock indicated by the `@GuardedBy(...)`.
 
@@ -1075,6 +1077,11 @@ A function that is not defined in the analyzed code takes or releases the
 capabilities named by its `acquire_capability`, `release_capability` or
 `try_acquire_capability` attribute (eg `ACQUIRE(mu)`), including the constructor
 and destructor of a `scoped_lockable` guard.
+
+A method with the clang attribute `no_thread_safety_analysis` is not reported
+for the accesses that its own body makes, as clang does not check that body,
+unless a function it calls may also race on the same field. The functions it
+calls are still checked through it, and its callers as before.
 
 ### Fixing Lock Consistency Violation reports
 

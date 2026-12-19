@@ -686,6 +686,7 @@ type t =
   ; locks: LockDomain.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
+  ; from_callees: AccessDomain.t
   ; ownership: OwnershipDomain.t
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
@@ -698,6 +699,7 @@ let initial =
   let locks = LockDomain.initial in
   let never_returns = false in
   let accesses = AccessDomain.empty in
+  let from_callees = AccessDomain.empty in
   let ownership = OwnershipDomain.empty in
   let attribute_map = AttributeMapDomain.empty in
   let return_alias = ReturnAliasDomain.bottom in
@@ -707,6 +709,7 @@ let initial =
   ; locks
   ; never_returns
   ; accesses
+  ; from_callees
   ; ownership
   ; attribute_map
   ; return_alias
@@ -719,6 +722,7 @@ type summary =
   ; locks: LockDomain.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
+  ; from_callees: AccessDomain.t option
   ; return_ownership: OwnershipAbstractValue.t
   ; return_attribute: Attribute.t
   ; return_alias: AccessExpression.t option
@@ -731,6 +735,7 @@ let empty_summary =
   ; locks= LockDomain.initial
   ; never_returns= false
   ; accesses= AccessDomain.bottom
+  ; from_callees= None
   ; return_ownership= OwnershipAbstractValue.unowned
   ; return_attribute= Attribute.top
   ; return_alias= None
@@ -739,11 +744,17 @@ let empty_summary =
   ; uses_locks= false }
 
 
+let pp_from_callees fmt from_callees =
+  if not (AccessDomain.is_empty from_callees) then
+    F.fprintf fmt "From callees %a @\n" AccessDomain.pp from_callees
+
+
 let pp_summary fmt
     { threads
     ; locks
     ; never_returns
     ; accesses
+    ; from_callees
     ; return_ownership
     ; return_attribute
     ; return_alias
@@ -754,13 +765,15 @@ let pp_summary fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
-     Ownership: %a @\n\
+     %aOwnership: %a @\n\
      Return Attribute: %a @\n\
      Return Alias: %a @\n\
      Attributes: %a @\n\
      TouchesLocks: %a, UsesLocks: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
-    accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
+    accesses
+    (fun fmt -> Option.iter ~f:(pp_from_callees fmt))
+    from_callees OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
     (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
     touches_locks UsesLocks.pp uses_locks
 
@@ -770,6 +783,7 @@ let pp fmt
     ; locks
     ; never_returns
     ; accesses
+    ; from_callees
     ; ownership
     ; attribute_map
     ; return_alias
@@ -778,13 +792,14 @@ let pp fmt
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
-     Ownership: %a @\n\
+     %aOwnership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
      TouchesLocks: %a, UsesLocks: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
-    accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
-    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    accesses pp_from_callees from_callees OwnershipDomain.pp ownership AttributeMapDomain.pp
+    attribute_map ReturnAliasDomain.pp return_alias TouchesLocks.pp touches_locks UsesLocks.pp
+    uses_locks
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -802,6 +817,7 @@ let astate_to_summary proc_desc formals
     ; locks
     ; never_returns
     ; accesses
+    ; from_callees
     ; ownership
     ; attribute_map
     ; return_alias
@@ -864,10 +880,16 @@ let astate_to_summary proc_desc formals
        so that the caller retains the concurrent context established by that operation. *)
     {empty_summary with locks; touches_locks; uses_locks}
   else
+    let from_callees =
+      Option.some_if
+        (RacerDModels.has_no_thread_safety_analysis (Procdesc.get_attributes proc_desc))
+        from_callees
+    in
     { threads
     ; locks
     ; never_returns
     ; accesses
+    ; from_callees
     ; return_ownership
     ; return_attribute
     ; return_alias
@@ -934,14 +956,14 @@ let add_reads_of_hilexps tenv formals exps loc astate =
 
 
 let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee_guard_evidence
-    ~callee_critical_helper callee_pname actuals loc (caller_astate : t) =
+    ~callee_critical_helper ~keep_from_callees callee_pname actuals loc (caller_astate : t) =
   let callsite = CallSite.make callee_pname loc in
   (* precompute arrays for actuals and ownership for fast random access *)
   let actuals_array = Array.of_list_map actuals ~f:accexp_of_hilexp in
   let actuals_ownership =
     Array.of_list_map actuals ~f:(OwnershipDomain.ownership_of_expr caller_astate.ownership)
   in
-  let process (snapshot : AccessSnapshot.t) acc =
+  let integrate (snapshot : AccessSnapshot.t) =
     let callee_uses_lock =
       callee_guard_evidence
       || callee_critical_helper
@@ -950,10 +972,29 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
     in
     AccessSnapshot.integrate_summary ~caller_formals ~callee_formals ~callee_uses_lock callsite
       caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
-    |> fun snapshot_opt -> AccessDomain.add_opt snapshot_opt acc
   in
-  let accesses = AccessDomain.fold process callee_accesses caller_astate.accesses in
-  {caller_astate with accesses}
+  if keep_from_callees then
+    (* [accesses] identifies equal accesses whatever their call trace, so an access of the body can
+       stand for the same access of a callee there *)
+    let accesses, from_callees =
+      AccessDomain.fold
+        (fun snapshot ((accesses, from_callees) as acc) ->
+          match integrate snapshot with
+          | Some snapshot ->
+              (AccessDomain.add snapshot accesses, AccessDomain.add snapshot from_callees)
+          | None ->
+              acc )
+        callee_accesses
+        (caller_astate.accesses, caller_astate.from_callees)
+    in
+    {caller_astate with accesses; from_callees}
+  else
+    let accesses =
+      AccessDomain.fold
+        (fun snapshot acc -> AccessDomain.add_opt (integrate snapshot) acc)
+        callee_accesses caller_astate.accesses
+    in
+    {caller_astate with accesses}
 
 
 let branch_never_returns () =
@@ -964,6 +1005,7 @@ let branch_never_returns () =
   ; locks= LockDomain.bottom
   ; never_returns= true
   ; accesses= AccessDomain.bottom
+  ; from_callees= AccessDomain.bottom
   ; ownership= OwnershipDomain.empty
   ; attribute_map=
       (* this is incorrect, as there is no identity element for an inverted set *)
@@ -974,14 +1016,15 @@ let branch_never_returns () =
 
 
 let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_critical_helper
-    summary ret_access_exp callee_pname actuals loc astate =
+    ~keep_from_callees summary ret_access_exp callee_pname actuals loc astate =
   let {threads; locks; never_returns; return_ownership; return_attribute} = summary in
   if never_returns then branch_never_returns ()
   else
     let callee_formals = FormalMap.make callee_proc_attrs in
     let astate =
       add_callee_accesses ~caller_formals:formals ~callee_formals ~callee_accesses:summary.accesses
-        ~callee_guard_evidence ~callee_critical_helper callee_pname actuals loc astate
+        ~callee_guard_evidence ~callee_critical_helper ~keep_from_callees callee_pname actuals loc
+        astate
     in
     let locks = LockDomain.integrate_summary ~caller_astate:astate.locks ~callee_astate:locks in
     (* no treatment of [never_returns] as the callee's is [false] *)

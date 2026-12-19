@@ -27,6 +27,11 @@ capabilities named by its `acquire_capability`, `release_capability` or
 `try_acquire_capability` attribute (eg `ACQUIRE(mu)`), including the constructor
 and destructor of a `scoped_lockable` guard.
 
+A method with the clang attribute `no_thread_safety_analysis` is not reported
+for the accesses that its own body makes, as clang does not check that body,
+unless a function it calls may also race on the same field. The functions it
+calls are still checked through it, and its callers as before.
+
 ### Fixing Lock Consistency Violation reports
 
 - Avoid the offending access (most often the read). Of course, this may not be

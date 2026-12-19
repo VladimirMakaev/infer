@@ -70,6 +70,10 @@ val scoped_lockable : string
 val fails_on_true : string
 (** parameter of [try_acquire_capability] when the function returns [false] on success *)
 
+val no_thread_safety_analysis : string
+(** annotation of a clang function with a [no_thread_safety_analysis] attribute, ie whose body is
+    not checked by clang's thread safety analysis *)
+
 val suppress_lint : string
 
 val thread_safe : string

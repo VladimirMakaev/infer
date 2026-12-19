@@ -851,6 +851,12 @@ let num_required_capabilities ~touches_locks proc_name =
   else 0
 
 
+let has_no_thread_safety_analysis {ProcAttributes.proc_name; ret_annots} =
+  Procname.is_clang proc_name
+  && List.exists ret_annots ~f:(fun {Annot.class_name} ->
+      String.equal class_name Annotations.no_thread_safety_analysis )
+
+
 let get_current_class_and_superclasses_satisfying_attr_check check tenv pname =
   match pname with
   | Procname.Java java_pname ->

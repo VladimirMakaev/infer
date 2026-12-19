@@ -388,6 +388,10 @@ let sil_annot_of_function_attributes attributes =
     | _ ->
         [] )
   @ try_acquire_annot
+  @
+  if List.exists attributes ~f:(function `NoThreadSafetyAnalysisAttr _ -> true | _ -> false) then
+    [{Annot.class_name= Annotations.no_thread_safety_analysis; parameters= []}]
+  else []
 
 
 (* [capability] and [scoped_lockable] carry no payload the exporter keeps, so only their presence

@@ -183,6 +183,10 @@ type t =
         (** boolean which is true if a [noreturn] call is always reached *)
   ; accesses: AccessDomain.t
         (** read and writes accesses performed without ownership permissions *)
+  ; from_callees: AccessDomain.t
+        (** in a procedure with [no_thread_safety_analysis] only, the accesses inherited from its
+            callees: [accesses] keeps only one of an access of the body and the equal access of a
+            callee, whatever their call traces *)
   ; ownership: OwnershipDomain.t  (** map of access paths to ownership predicates *)
   ; attribute_map: AttributeMapDomain.t
         (** map of access paths to attributes such as owned, functional, ... *)
@@ -204,6 +208,8 @@ type summary =
   ; locks: LockDomain.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
+  ; from_callees: AccessDomain.t option
+        (** [Some] exactly for a procedure with [no_thread_safety_analysis]: see [t] *)
   ; return_ownership: OwnershipAbstractValue.t
   ; return_attribute: Attribute.t
   ; return_alias: AccessExpression.t option
@@ -238,6 +244,7 @@ val integrate_summary :
   -> callee_proc_attrs:ProcAttributes.t
   -> callee_guard_evidence:bool
   -> callee_critical_helper:bool
+  -> keep_from_callees:bool
   -> summary
   -> HilExp.access_expression
   -> Procname.t
