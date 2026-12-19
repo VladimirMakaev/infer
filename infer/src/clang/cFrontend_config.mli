@@ -112,6 +112,21 @@ val enum_map : (Clang_ast_t.pointer option * Exp.t option) ClangPointers.Map.t r
 
 val global_translation_unit_decls : Clang_ast_t.decl list ref
 
+val translation_unit_source : SourceFile.t option ref
+(** the source file of the translation unit being captured *)
+
+val tu_local_scopes : bool IInt.Hash.t
+(** the declarations of the translation unit that have internal linkage, by pointer, found by
+    [CType_decl] once [global_translation_unit_decls] is known: [true] for the functions declared
+    [static] or [internal_linkage] and for their definitions, which need not repeat it; [false] for
+    the namespaces and functions inside an anonymous namespace *)
+
+val tu_local_scopes_scanned : bool ref
+
+val tu_local_contexts : bool IInt.Hash.t
+(** whether template specializations of the translation unit have internal linkage (through their
+    template arguments), by pointer; filled by [CType_decl] *)
+
 val sil_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref
 (** Map from type pointers (clang pointers and types created later by frontend) to sil types
     Populated during frontend execution when new type is found *)

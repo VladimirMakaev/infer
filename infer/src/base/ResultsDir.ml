@@ -151,6 +151,39 @@ let assert_results_dir advice =
   ()
 
 
+let assert_mergeable db_entry results_dirs =
+  (* the version is in the database itself, which build systems cache without the run state *)
+  let check results_dir =
+    let db_file = ResultsDirEntryName.get_path ~results_dir db_entry in
+    if not (ISys.file_exists db_file) then Error (Printf.sprintf "'%s' does not exist" db_file)
+    else
+      match
+        let db = Sqlite3.db_open ~mode:`READONLY db_file in
+        Exn.protect
+          ~finally:(fun () -> SqliteUtils.db_close db)
+          ~f:(fun () ->
+            SqliteUtils.result_single_column_option db ~log:"reading the format version"
+              (Sqlite3.prepare db "PRAGMA user_version") )
+      with
+      | Some (Sqlite3.Data.INT version)
+        when Int64.equal version (Int64.of_int Database.cfg_format_version) ->
+          Ok ()
+      | Some (Sqlite3.Data.INT version) ->
+          Error
+            (Printf.sprintf
+               "'%s' records cfg_format version %Ld (0: none), this infer reads version %d" db_file
+               version Database.cfg_format_version )
+      | _ ->
+          Error (Printf.sprintf "could not read the cfg_format version of '%s'" db_file)
+      | exception e ->
+          Error (Printf.sprintf "could not read '%s': %s" db_file (Exn.to_string e))
+  in
+  List.iter results_dirs ~f:(fun results_dir ->
+      Result.iter_error (check results_dir) ~f:(fun error ->
+          L.die UserError "ERROR: cannot merge '%s': %s@\nPlease capture it again with this infer."
+            results_dir error ) )
+
+
 let scrub_for_incremental () =
   Utils.rm_all_in_dir Config.results_dir
     ~except:

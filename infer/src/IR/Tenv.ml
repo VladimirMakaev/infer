@@ -488,7 +488,7 @@ let resolve_method ?(is_virtual = false) ~method_exists tenv class_name proc_nam
           None
       | Some class_struct when not (Struct.is_not_java_interface class_struct) ->
           None
-      | Some ({Struct.methods; supers} as class_struct) ->
+      | Some ({Struct.methods; supers} as class_struct) -> (
           let kind =
             MethodInfo.get_kind_from_struct ~last_class_visited:!last_class_visited class_name
               class_struct
@@ -518,37 +518,53 @@ let resolve_method ?(is_virtual = false) ~method_exists tenv class_name proc_nam
           in
           let right_proc_name = Procname.replace_class ~arity_incr proc_name class_name in
           let methods = List.map methods ~f:Struct.name_of_tenv_method in
+          (* a translation unit's copy of a method (see [Procname.add_tu_copy]) overrides by its
+             dispatch key; a call naming a copy keeps its own translation unit's *)
+          let tu_copy () =
+            let right_is_copy = Procname.is_tu_copy right_proc_name in
+            let key = Procname.strip_tu_copy right_proc_name in
+            List.find methods ~f:(fun method_ ->
+                let method_is_copy = Procname.is_tu_copy method_ in
+                (method_is_copy || right_is_copy)
+                && Procname.equal (Procname.strip_tu_copy method_) key )
+            |> Option.map ~f:(fun method_ ->
+                if right_is_copy && Procname.is_tu_copy method_ then right_proc_name else method_ )
+          in
           if method_exists right_proc_name methods then
             Some (MethodInfo.return ~kind right_proc_name)
           else
-            let supers_to_search =
-              match (class_name : Typ.Name.t) with
-              | ErlangType _ ->
-                  L.die InternalError "attempting to call a method on an Erlang value"
-              | CStruct _ | CUnion _ | CppClass _ ->
-                  (* multiple inheritance possible, search all supers *)
-                  supers
-              | HackClass _ ->
-                  (* super-classes, super-interfaces, and traits are modelled via multiple inheritance *)
-                  reorder_hack_supers tenv ~ignore_require_extends:false class_struct
-              | JavaClass _ ->
-                  (* multiple inheritance not possible, but cannot distinguish interfaces from typename so search all *)
-                  supers
-              | CSharpClass _ ->
-                  (* multiple inheritance not possible, but cannot distinguish interfaces from typename so search all *)
-                  supers
-              | ObjcClass _ ->
-                  (* multiple inheritance impossible, but recursive calls will throw away protocols *)
-                  supers
-              | ObjcProtocol _ | ObjcBlock _ | CFunction _ | SwiftClosure _ ->
-                  []
-              | PythonClass _ ->
-                  (* We currently only support single inheritance for Python so this is straightforward *)
-                  supers
-              | SwiftClass _ ->
-                  supers
-            in
-            List.find_map supers_to_search ~f:resolve_name )
+            match match class_name with CppClass _ -> tu_copy () | _ -> None with
+            | Some method_ ->
+                Some (MethodInfo.return ~kind method_)
+            | None ->
+                let supers_to_search =
+                  match (class_name : Typ.Name.t) with
+                  | ErlangType _ ->
+                      L.die InternalError "attempting to call a method on an Erlang value"
+                  | CStruct _ | CUnion _ | CppClass _ ->
+                      (* multiple inheritance possible, search all supers *)
+                      supers
+                  | HackClass _ ->
+                      (* super-classes, super-interfaces, and traits are modelled via multiple inheritance *)
+                      reorder_hack_supers tenv ~ignore_require_extends:false class_struct
+                  | JavaClass _ ->
+                      (* multiple inheritance not possible, but cannot distinguish interfaces from typename so search all *)
+                      supers
+                  | CSharpClass _ ->
+                      (* multiple inheritance not possible, but cannot distinguish interfaces from typename so search all *)
+                      supers
+                  | ObjcClass _ ->
+                      (* multiple inheritance impossible, but recursive calls will throw away protocols *)
+                      supers
+                  | ObjcProtocol _ | ObjcBlock _ | CFunction _ | SwiftClosure _ ->
+                      []
+                  | PythonClass _ ->
+                      (* We currently only support single inheritance for Python so this is straightforward *)
+                      supers
+                  | SwiftClass _ ->
+                      supers
+                in
+                List.find_map supers_to_search ~f:resolve_name ) )
   in
   match resolve_name class_name with
   | _ when not (Typ.Name.Set.is_empty !missed_capture_types) ->

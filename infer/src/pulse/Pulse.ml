@@ -1069,7 +1069,10 @@ module PulseTransferFunctions = struct
         |> List.fold ~init:visited ~f:(fun visited super ->
             if Typ.Name.Set.mem super visited then visited
             else (
-              Procname.Hash.replace overridden_methods (Procname.replace_class proc_name super) () ;
+              (* by dispatch key: a translation unit's copy of a method overrides by it *)
+              Procname.Hash.replace overridden_methods
+                (Procname.replace_class (Procname.strip_tu_copy proc_name) super)
+                () ;
               add_to_supers (Typ.Name.Set.add super visited) proc_name super ) )
       in
       List.iter cpp_methods ~f:(fun (class_name, proc_name) ->
@@ -1077,7 +1080,7 @@ module PulseTransferFunctions = struct
       let has_overridden_method = Typ.Name.Hash.create 64 in
       List.iter cpp_methods ~f:(fun (class_name, proc_name) ->
           if
-            Procname.Hash.mem overridden_methods proc_name
+            Procname.Hash.mem overridden_methods (Procname.strip_tu_copy proc_name)
             && IRAttributes.load proc_name
                |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined)
           then Typ.Name.Hash.replace has_overridden_method class_name true ) ;
@@ -1124,7 +1127,8 @@ module PulseTransferFunctions = struct
       | _ ->
           proc_name
     in
-    Procname.Hash.mem (cpp_overrides tenv source_file).overridden_methods proc_name
+    Procname.Hash.mem (cpp_overrides tenv source_file).overridden_methods
+      (Procname.strip_tu_copy proc_name)
 
 
   (** whether the object at [receiver], the value of [receiver_exp], has exactly its static type *)

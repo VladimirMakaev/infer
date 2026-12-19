@@ -28,6 +28,12 @@ val get_path : ResultsDirEntryName.id -> string
 val assert_results_dir : string -> unit
 (** Check that the results dir exists and sets up logging, the database, etc. *)
 
+val assert_mergeable : ResultsDirEntryName.id -> string list -> unit
+(** [assert_mergeable db results_dirs] dies, before anything is merged, when the database [db] of
+    one of the results directories to merge into this one does not record this build's
+    {!Database.cfg_format_version} (no version counts as another one): merging it would mix its rows
+    with differently written or differently named ones. *)
+
 val remove_results_dir : unit -> unit
 (** Recursively delete the results directory. *)
 

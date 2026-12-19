@@ -79,8 +79,12 @@ let issues_schema prefix =
 (** The procedures table holds procedure descriptions written with [Marshal], which cannot tell that
     a value was written with another layout: reading one is undefined behaviour. Change this when
     the layout of a stored procedure description changes, so that a results directory captured
-    before is rejected by the run-state check instead of being misread. *)
-let cfg_format_version = 1
+    before is rejected by the run-state check instead of being misread. Change it too when the
+    procedure names that stored descriptions refer to change, so that the procedures of an old
+    capture are not mixed with differently named new ones, also by a merge: 2 renamed the functions
+    with internal linkage (copies defined in a header, internal_linkage functions, static functions
+    declared in another file or declared static on another declaration). *)
+let cfg_format_version = 2
 
 let schema_hum =
   String.concat ~sep:";\n"
@@ -149,6 +153,10 @@ let create_db location id =
   SqliteUtils.exec db ~log:"sqlite page size"
     ~stmt:(Printf.sprintf "PRAGMA page_size=%d" Config.sqlite_page_size) ;
   create_tables db id ;
+  (* the database records its own format: build systems cache it without the run state, and a
+     merge checks it (ResultsDir.assert_mergeable) *)
+  SqliteUtils.exec db ~log:"recording the format version"
+    ~stmt:(Printf.sprintf "PRAGMA user_version=%d" cfg_format_version) ;
   (* This should be the default but better be sure, otherwise we cannot access the database concurrently. This has to happen before setting WAL mode. *)
   SqliteUtils.exec db ~log:"locking mode=NORMAL" ~stmt:"PRAGMA locking_mode=NORMAL" ;
   ( match Config.sqlite_vfs with

@@ -810,6 +810,35 @@ let get_objc_class_name proc_name =
 
 let empty_block = Block {class_name= None; name= ""; mangled= ""}
 
+let tu_copy_separator = '@'
+
+let add_tu_copy mangled ~tu = mangled ^ String.of_char tu_copy_separator ^ tu
+
+let is_tu_copy = function
+  | ObjC_Cpp {kind= CPPMethod (Some m) | CPPConstructor (Some m) | CPPDestructor (Some m)} ->
+      String.mem m tu_copy_separator
+  | _ ->
+      false
+
+
+let strip_tu_copy t =
+  if not (is_tu_copy t) then t
+  else
+    let strip mangled =
+      Option.map mangled ~f:(fun m ->
+          match String.lsplit2 m ~on:tu_copy_separator with Some (key, _) -> key | None -> m )
+    in
+    match t with
+    | ObjC_Cpp ({kind= CPPMethod mangled} as osig) ->
+        ObjC_Cpp {osig with kind= CPPMethod (strip mangled)}
+    | ObjC_Cpp ({kind= CPPConstructor mangled} as osig) ->
+        ObjC_Cpp {osig with kind= CPPConstructor (strip mangled)}
+    | ObjC_Cpp ({kind= CPPDestructor mangled} as osig) ->
+        ObjC_Cpp {osig with kind= CPPDestructor (strip mangled)}
+    | _ ->
+        t
+
+
 (** Replace the class name component of a procedure name. In case of Java, replace package and class
     name. For Hack traits, we also update their arity. [hackc] introduces a new parameter to each
     method in a trait. Therefore when we compare a method from a class and a method from a trait,

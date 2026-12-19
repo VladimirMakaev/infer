@@ -138,6 +138,9 @@ let merge_captured_targets ~root =
   let time0 = Mtime_clock.counter () in
   L.progress "Merging captured targets...@\n%!" ;
   let infer_deps_file = ResultsDir.get_path CaptureDependencies in
+  Utils.fold_infer_deps ~root infer_deps_file ~init:[] ~f:(fun dirs dir -> dir :: dirs)
+  |> List.rev
+  |> ResultsDir.assert_mergeable CaptureDB ;
   let tenv_merger_child = TenvMerger.start infer_deps_file in
   DBWriter.merge_captures ~root ~infer_deps_file ;
   TenvMerger.wait tenv_merger_child ;

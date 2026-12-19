@@ -452,6 +452,226 @@ let mk_objc_method class_typename method_name method_kind parameters =
     (Procname.ObjC_Cpp.make class_typename method_name method_kind Typ.NoTemplate parameters)
 
 
+(** Identity of the functions with internal linkage: [static] (on any of their declarations) or
+    [__attribute__((internal_linkage))] functions, members of an anonymous namespace, and the
+    methods, lambdas and blocks of the classes and functions that have internal linkage. Every
+    translation unit that includes the definition of such a function has its own copy of it, and
+    copies can differ even when their text is the same (macros, [__FILE__], the other functions they
+    call), so a copy is named after its translation unit when it is defined in another file. *)
+module TuLocal = struct
+  type linkage = External | Static | Anonymous [@@deriving equal]
+
+  let file_of (decl_info : Clang_ast_t.decl_info) = (fst decl_info.di_source_range).sl_file
+
+  let file_to_hex file =
+    SourceFile.from_abs_path file |> SourceFile.to_string |> Utils.string_crc_hex32
+
+
+  let has_internal_linkage_attr (decl_info : Clang_ast_t.decl_info) =
+    List.exists decl_info.di_attributes ~f:(function `InternalLinkageAttr _ -> true | _ -> false)
+
+
+  (** see {!CFrontend_config.tu_local_scopes}; scans the declarations of the translation unit the
+      first time *)
+  let scopes () =
+    let scopes = CFrontend_config.tu_local_scopes in
+    if not !CFrontend_config.tu_local_scopes_scanned then (
+      CFrontend_config.tu_local_scopes_scanned := true ;
+      let mark ~static ptr =
+        if static || not (IInt.Hash.mem scopes ptr) then IInt.Hash.replace scopes ptr static
+      in
+      let rec scan ~anonymous (decl : Clang_ast_t.decl) =
+        match decl with
+        | NamespaceDecl (decl_info, {ni_name}, decls, _, _) ->
+            let anonymous = anonymous || String.is_empty ni_name in
+            if anonymous then mark ~static:false decl_info.di_pointer ;
+            List.iter decls ~f:(scan ~anonymous)
+        | LinkageSpecDecl (decl_info, decls, _) ->
+            if anonymous then mark ~static:false decl_info.di_pointer ;
+            List.iter decls ~f:(scan ~anonymous)
+        | FunctionTemplateDecl (_, _, {tdi_specializations}) ->
+            List.iter tdi_specializations ~f:(scan ~anonymous)
+        | FunctionDecl (decl_info, _, _, fdi) ->
+            let static = fdi.fdi_is_static || has_internal_linkage_attr decl_info in
+            if static || anonymous then (
+              mark ~static decl_info.di_pointer ;
+              Option.iter fdi.fdi_decl_ptr_with_body ~f:(mark ~static) )
+        | _ ->
+            ()
+      in
+      List.iter !CFrontend_config.global_translation_unit_decls ~f:(scan ~anonymous:false) ) ;
+    scopes
+
+
+  (** the declaration that defines the function, when the translation unit defines it *)
+  let definition (decl_info : Clang_ast_t.decl_info) =
+    CAst_utils.get_function_decl_with_body decl_info.di_pointer
+
+
+  (** the linkage of a function (not a method), given its declaration and the one that defines it
+      ([def], the same when the translation unit does not define it): what makes it internal can be
+      written on another declaration *)
+  let rec function_linkage (decl_info : Clang_ast_t.decl_info)
+      (fdi : Clang_ast_t.function_decl_info)
+      ~def:((def_info : Clang_ast_t.decl_info), (def_fdi : Clang_ast_t.function_decl_info)) =
+    if
+      fdi.fdi_is_static || def_fdi.fdi_is_static
+      || has_internal_linkage_attr decl_info
+      || has_internal_linkage_attr def_info
+    then Static
+    else
+      let scopes = scopes () in
+      match
+        ( IInt.Hash.find_opt scopes decl_info.di_pointer
+        , IInt.Hash.find_opt scopes def_info.di_pointer )
+      with
+      | Some true, _ | _, Some true ->
+          Static
+      | Some false, _ | _, Some false ->
+          Anonymous
+      | None, None -> (
+        (* a template specialized for a class or a function with internal linkage has internal
+           linkage *)
+        match fdi.fdi_template_specialization with
+        | Some {tsi_specialization_args}
+          when memo decl_info.di_pointer ~f:(fun () ->
+                   args_are_local ~depth:8 tsi_specialization_args ) ->
+            Anonymous
+        | _ ->
+            External )
+
+
+  and memo ptr ~f =
+    match IInt.Hash.find_opt CFrontend_config.tu_local_contexts ptr with
+    | Some is_local ->
+        is_local
+    | None ->
+        let is_local = f () in
+        IInt.Hash.replace CFrontend_config.tu_local_contexts ptr is_local ;
+        is_local
+
+
+  and args_are_local ~depth (args : Clang_ast_t.template_instantiation_arg_info list) =
+    depth > 0
+    && List.exists args ~f:(function
+      | `Type {Clang_ast_t.qt_type_ptr} ->
+          type_is_local ~depth qt_type_ptr
+      | `Declaration ptr ->
+          context_is_local ptr
+      | `Pack args ->
+          args_are_local ~depth:(depth - 1) args
+      | _ ->
+          false )
+
+
+  (** whether a type names a class with internal linkage, possibly through pointers or references *)
+  and type_is_local ~depth type_ptr =
+    depth > 0
+    &&
+    match CAst_utils.get_desugared_type type_ptr with
+    | Some (RecordType (_, decl_ptr)) ->
+        context_is_local decl_ptr
+    | Some
+        ( PointerType (_, {qt_type_ptr})
+        | LValueReferenceType (_, {qt_type_ptr})
+        | RValueReferenceType (_, {qt_type_ptr}) ) ->
+        type_is_local ~depth:(depth - 1) qt_type_ptr
+    | _ ->
+        false
+
+
+  (** whether what is declared in the namespace, class, function or block [ptr] has internal
+      linkage; for a class or a function, also whether it has internal linkage itself *)
+  and context_is_local ptr =
+    match CAst_utils.get_decl ptr with
+    | Some (NamespaceDecl (decl_info, _, _, _, _) | LinkageSpecDecl (decl_info, _, _)) ->
+        IInt.Hash.mem (scopes ()) decl_info.di_pointer
+    | Some (FunctionDecl (decl_info, _, _, fdi)) ->
+        let def =
+          match definition decl_info with
+          | Some (FunctionDecl (def_info, _, _, def_fdi)) ->
+              (def_info, def_fdi)
+          | _ ->
+              (decl_info, fdi)
+        in
+        not (equal_linkage (function_linkage decl_info fdi ~def) External)
+    | Some (ClassTemplateSpecializationDecl (decl_info, _, _, _, _, _, _, _, _, _, spec_info)) ->
+        memo ptr ~f:(fun () ->
+            Option.exists decl_info.di_parent_pointer ~f:context_is_local
+            || args_are_local ~depth:8 spec_info.tsi_specialization_args )
+    | Some
+        ( ( CXXMethodDecl _
+          | CXXConstructorDecl _
+          | CXXConversionDecl _
+          | CXXDestructorDecl _
+          | BlockDecl _
+          | RecordDecl _
+          | CXXRecordDecl _
+          | ClassTemplatePartialSpecializationDecl _ ) as decl ) ->
+        Option.exists (Clang_ast_proj.get_decl_tuple decl).di_parent_pointer ~f:context_is_local
+    | _ ->
+        false
+
+
+  (** the crc of the translation unit's source file when the function is defined (or, if the
+      translation unit does not define it, declared) in another file, e.g. a header: then each
+      translation unit that includes the file has its own copy of the function. A translation unit
+      is identified by its source file: one capture compiles each source file once (two compilations
+      of a file with different macros would give their copies the same names). *)
+  let copy_of_translation_unit (def_info : Clang_ast_t.decl_info) =
+    match (file_of def_info, !CFrontend_config.translation_unit_source) with
+    | Some file, Some source when not (SourceFile.equal (SourceFile.create file) source) ->
+        Utils.string_crc_hex32 (SourceFile.to_string source)
+    | _ ->
+        ""
+
+
+  (** the part of the mangled name of a function that tells apart the functions with internal
+      linkage:
+      - a [static] or [internal_linkage] function gets the crc of the file of its definition, so
+        that the definition and a call through an earlier declaration written in another file, or
+        through a declaration that does not say [static], get the same name;
+      - a copy defined in another file than the translation unit's also gets the crc of the
+        translation unit's file ({!copy_of_translation_unit});
+      - each program of a multi-program build defines its own [main].
+
+      Modelled static functions keep their plain name: the model is written in another file, so
+      taking the file into account would hide the model. *)
+  let function_key name linkage (decl_info : Clang_ast_t.decl_info) ~def_info =
+    let qual_string = QualifiedCppName.to_qual_string name in
+    if String.equal qual_string "main" then
+      Option.value_map (file_of decl_info) ~default:"" ~f:file_to_hex
+    else if CTrans_models.is_modelled_static_function qual_string then ""
+    else
+      match linkage with
+      | External ->
+          ""
+      | Static ->
+          Option.value_map (file_of def_info) ~default:"" ~f:file_to_hex
+          ^ copy_of_translation_unit def_info
+      | Anonymous ->
+          copy_of_translation_unit def_info
+
+
+  (** the part of the mangled name of a method or a block, declared in a class or a function with
+      internal linkage, that tells apart its copies, see {!copy_of_translation_unit} *)
+  let member_key (decl_info : Clang_ast_t.decl_info) =
+    if Option.exists decl_info.di_parent_pointer ~f:context_is_local then
+      let def_info =
+        Option.value_map (definition decl_info) ~default:decl_info ~f:Clang_ast_proj.get_decl_tuple
+      in
+      match copy_of_translation_unit def_info with
+      | "" ->
+          (* defined in the translation unit's file, but the class may be declared in a header,
+             whose anonymous namespace its name shows *)
+          Option.bind decl_info.di_parent_pointer ~f:CAst_utils.get_decl
+          |> Option.value_map ~default:"" ~f:(fun parent ->
+              copy_of_translation_unit (Clang_ast_proj.get_decl_tuple parent) )
+      | key ->
+          key
+    else ""
+end
+
 let rec get_mangled_method_name function_decl_info method_decl_info =
   (* For virtual methods return mangled name of the method from most base class
      Go recursively until there is no method in any parent class. All names
@@ -757,26 +977,7 @@ and get_template_info tenv (fdi : Clang_ast_t.function_decl_info) =
       Typ.NoTemplate
 
 
-and mk_c_function ?tenv name function_decl_info_opt =
-  let file =
-    match function_decl_info_opt with
-    (* when we model static functions, we cannot take the file into account to
-       create a mangled name because the file of the model is different to the real file,
-       thus the model won't work *)
-    | Some (decl_info, function_decl_info)
-      when function_decl_info.Clang_ast_t.fdi_is_static
-           && not (CTrans_models.is_modelled_static_function (QualifiedCppName.to_qual_string name))
-           (* each program of a multi-program build defines its own [main] *)
-           || String.equal (QualifiedCppName.to_qual_string name) "main" ->
-        let file_opt =
-          (fst decl_info.Clang_ast_t.di_source_range).Clang_ast_t.sl_file
-          |> Option.map ~f:SourceFile.from_abs_path
-        in
-        let file_to_hex src = SourceFile.to_string src |> Utils.string_crc_hex32 in
-        Option.value_map ~f:file_to_hex ~default:"" file_opt
-    | _ ->
-        ""
-  in
+and mk_c_function ?tenv ?(tu_local_key = "") name function_decl_info_opt =
   let mangled_opt, is_cpp =
     match function_decl_info_opt with
     | Some (_, function_decl_info) ->
@@ -792,7 +993,7 @@ and mk_c_function ?tenv name function_decl_info_opt =
     | _ ->
         Typ.NoTemplate
   in
-  let mangled = file ^ mangled_name in
+  let mangled = tu_local_key ^ mangled_name in
   if String.is_empty mangled then Procname.from_string_c_fun (QualifiedCppName.to_qual_string name)
   else Procname.C (Procname.C.c name ~mangled template_info)
 
@@ -861,14 +1062,34 @@ and procname_from_decl ?tenv ?block_return_type ?outer_proc meth_decl =
   in
   let mk_cpp_method decl_info name_info fdi mdi =
     let mangled = get_mangled_method_name fdi mdi in
+    let mangled =
+      match TuLocal.member_key decl_info with
+      | "" ->
+          mangled
+      | key ->
+          (* after the name of the method it overrides, which dynamic dispatch looks it up by *)
+          Some (Procname.add_tu_copy (Option.value mangled ~default:"") ~tu:key)
+    in
     let method_name = CAst_utils.get_unqualified_name name_info in
     let class_typename = get_class_typename ?tenv decl_info in
     mk_cpp_method ?tenv class_typename method_name ~meth_decl mangled (parameters ())
   in
   match meth_decl with
   | FunctionDecl (decl_info, name_info, _, fdi) ->
+      let def_info, def_name_info, def_fdi =
+        match TuLocal.definition decl_info with
+        | Some (FunctionDecl (def_info, def_name_info, _, def_fdi)) ->
+            (def_info, def_name_info, def_fdi)
+        | _ ->
+            (decl_info, name_info, fdi)
+      in
+      let linkage = TuLocal.function_linkage decl_info fdi ~def:(def_info, def_fdi) in
+      (* a member of an anonymous namespace is named after the namespace declaration around it,
+         which can be in another file for a declaration than for the definition *)
+      let name_info = if TuLocal.equal_linkage linkage External then name_info else def_name_info in
       let name = CAst_utils.get_qualified_name name_info in
-      mk_c_function ?tenv name (Some (decl_info, fdi))
+      let tu_local_key = TuLocal.function_key name linkage decl_info ~def_info in
+      mk_c_function ?tenv ~tu_local_key name (Some (decl_info, fdi))
   | CXXConstructorDecl (decl_info, {ni_name= ""; ni_qual_name= "" :: qual_names}, _, fdi, mdi) ->
       (* For some constructors of non-class objects in C++, the clang frontend gives empty method
          name, e.g. struct, lambda, and union.  For better readability, we replace them to a
@@ -890,6 +1111,7 @@ and procname_from_decl ?tenv ?block_return_type ?outer_proc meth_decl =
         Option.value_map ~default:None ~f:Procname.get_class_type_name outer_proc
       in
       let name, mangled = CAst_utils.create_objc_block_name decl_info block_decl_info in
+      let mangled = mangled ^ TuLocal.member_key decl_info in
       Procname.Block {Typ.class_name= outer_proc_class_name; name; mangled}
   | _ ->
       Logging.die InternalError "Expected method decl, but got %s."

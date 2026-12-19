@@ -408,6 +408,19 @@ val replace_class : t -> ?arity_incr:int -> Typ.Name.t -> t
 (** Replace the class name component of a procedure name. In case of Java, replace package and class
     name. *)
 
+val add_tu_copy : string -> tu:string -> string
+(** [add_tu_copy mangled ~tu] is the mangled name of the copy, owned by the translation unit [tu],
+    of a C++ method of a class with internal linkage (the clang frontend names each translation
+    unit's copy of such a method defined in a header apart). The part before the copy, the method's
+    own mangled name, is the dispatch key: an override is looked up by it. *)
+
+val strip_tu_copy : t -> t
+(** the dispatch key of a C++ method copy, see {!add_tu_copy}; other procedure names are unchanged
+*)
+
+val is_tu_copy : t -> bool
+(** whether the name is that of a copy, see {!add_tu_copy} *)
+
 val pp_simplified_string : ?withclass:bool -> F.formatter -> t -> unit
 (** Pretty print a proc name as an easy string for the user to see in an IDE. *)
 
