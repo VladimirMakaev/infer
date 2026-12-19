@@ -43,6 +43,13 @@ val is_java_synthetic : t -> bool
 val is_internal : t -> bool
 (** Check if the field has the prefix "__" or "_M_" (internal field of std::thread::id) *)
 
+val pulse_model_type : Typ.Name.t
+(** The synthetic struct "__infer_pulse_model" of the fields that Pulse's models add to objects *)
+
+val is_pulse_model : t -> bool
+(** Whether the field is one of the fields that Pulse's models add, of class [pulse_model_type].
+    Such fields are in no type environment. *)
+
 val is_cpp_library_storage : t -> bool
 (** Fields through which C++ smart pointers in libc++ and libstdc++ hold their pointer, such as
     [__ptr_] in [std::unique_ptr], and the fields that Pulse's C++ models add to library objects to

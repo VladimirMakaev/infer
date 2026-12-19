@@ -166,7 +166,15 @@ val unnecessary_copy_remedy_is_a_move :
 
 val get_message_and_suggestion : ?tenv:Tenv.t -> t -> string * string option
 (** With a type environment, null messages omit known non-pointer trailing field names and their
-    misattributed origin phrase. Other paths, and debug rendering without [tenv], are unchanged. *)
+    misattributed origin phrase. Other paths, and debug rendering without [tenv], are unchanged.
+    Null messages also omit the names of the fields that Pulse's models add, other than the storage
+    fields that messages print as the object owning them. *)
+
+val get_message_identity : ?tenv:Tenv.t -> t -> string option
+(** The message that a report of the diagnostic is identified by, when it is not the displayed one:
+    for a null message that omits the name of a field added by a model, the message naming the
+    field. Two reports that differ only in that name stay apart, and keep the identity they had
+    before the name was omitted. *)
 
 val get_location : t -> Location.t
 

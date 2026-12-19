@@ -23,6 +23,9 @@ module Tags = struct
   (** string describing a C value, e.g. "x.date" *)
   let value = "value"
 
+  (** the text an error is identified by when it is not its description *)
+  let identity = "identity"
+
   let create () = ref []
 
   let add tags tag value = List.Assoc.add ~equal:String.equal tags tag value
@@ -40,7 +43,12 @@ type error_desc =
 let no_desc : error_desc = {descriptions= []; suggestion= None; tags= []; dotty= None}
 
 (** verbatim desc from a string, not to be used for user-visible descs *)
-let verbatim_desc ?suggestion s = {no_desc with descriptions= [s]; suggestion}
+let verbatim_desc ?suggestion ?identity s =
+  let tags =
+    Option.value_map identity ~default:[] ~f:(fun identity -> [(Tags.identity, identity)])
+  in
+  {no_desc with descriptions= [s]; suggestion; tags}
+
 
 (** pretty print an error qualifier *)
 let pp_error_qualifier fmt err_desc = Pp.seq F.pp_print_string fmt err_desc.descriptions
@@ -58,6 +66,8 @@ let error_desc_get_dotty err_desc = err_desc.dotty
 (** get the bucket value of an error_desc, if any *)
 let error_desc_get_bucket err_desc = Tags.get err_desc.tags Tags.bucket
 
+let error_desc_get_identity err_desc = Tags.get err_desc.tags Tags.identity
+
 (** get the value tag, if any *)
 let get_value_line_tag tags =
   try
@@ -69,7 +79,13 @@ let get_value_line_tag tags =
 
 (** extract from desc a value on which to apply polymorphic hash and equality *)
 let desc_get_comparable err_desc =
-  match get_value_line_tag err_desc.tags with Some sl' -> sl' | None -> err_desc.descriptions
+  match get_value_line_tag err_desc.tags with
+  | Some sl' ->
+      sl'
+  | None ->
+      Option.value_map
+        (error_desc_get_identity err_desc)
+        ~default:err_desc.descriptions ~f:List.return
 
 
 (** hash function for error_desc *)

@@ -17,6 +17,15 @@ let error_desc_to_qualifier_string error_desc =
   if String.is_suffix ~suffix:"." s then s else s ^ "."
 
 
+(** The qualifier the hash of a report is computed from: the qualifier of the text the issue is
+    identified by. Hashing the displayed qualifier instead would give one hash to issues whose
+    messages leave out what told them apart, and differential reporting would match them. *)
+let error_desc_to_hash_qualifier_string error_desc =
+  Option.value_map (Localise.error_desc_get_identity error_desc) ~default:error_desc
+    ~f:(fun identity -> Localise.verbatim_desc identity )
+  |> error_desc_to_qualifier_string
+
+
 let error_desc_to_suggestion_string error_desc =
   Option.map error_desc.Localise.suggestion ~f:(fun suggestion ->
       let s = F.asprintf "%s" suggestion in
@@ -410,7 +419,9 @@ module JsonIssuePrinter = MakeJsonListPrinter (struct
         ; bug_trace_max_depth= Errlog.loc_trace_max_depth err_data.loc_trace
         ; node_key= Option.map ~f:Procdesc.NodeKey.to_string err_data.node_key
         ; key= compute_key bug_type proc_name file
-        ; hash= compute_hash ~severity ~bug_type ~proc_name ~file ~qualifier
+        ; hash=
+            compute_hash ~severity ~bug_type ~proc_name ~file
+              ~qualifier:(error_desc_to_hash_qualifier_string err_key.err_desc)
         ; dotty= error_desc_to_dotty_string err_key.err_desc
         ; infer_source_loc= json_ml_loc
         ; bug_type_hum

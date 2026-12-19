@@ -30,6 +30,7 @@ BUILD_SYSTEMS_TESTS += \
   clang_with_MD_flag \
   deduplicate_template_warnings \
   delete_results_dir \
+  differential_pulse_cpp \
   disjunctive_domain \
   duplicate_symbols \
   extract_capture \

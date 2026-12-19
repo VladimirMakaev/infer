@@ -651,33 +651,45 @@ let unnecessary_copy_remedy_is_a_move ~from ~copied_into ~in_conditional_arm =
   match copy_remedy ~from ~copied_into ~in_conditional_arm with Move -> true | Reference -> false
 
 
-let is_nonpointer_field_name tenv = function
-  | DecompilerExpr.SourceExpr ((_, accesses), _) ->
-      (* Source accesses are reversed; the final load may follow the field access. Do not inspect
-         fields behind an array subscript or a method call, whose result has a different type. *)
-      let field =
-        match accesses with
-        | DecompilerExpr.FieldAccess field :: _
-        | DecompilerExpr.Dereference :: DecompilerExpr.FieldAccess field :: _ ->
-            Some field
-        | _ ->
-            None
-      in
-      let open IOption.Let_syntax in
-      let nonpointer =
-        let* tenv = tenv in
-        let* field = field in
-        let+ {Struct.typ; _} =
-          Tenv.resolve_field_info tenv (Fieldname.get_class_name field) field
-        in
-        not (Typ.is_pointer typ)
-      in
-      Option.value nonpointer ~default:false
+let final_field = function
+  | DecompilerExpr.SourceExpr ((_, accesses), _) -> (
+    (* Source accesses are reversed; the final load may follow the field access. Do not inspect
+       fields behind an array subscript or a method call, whose result has a different type. *)
+    match accesses with
+    | DecompilerExpr.FieldAccess field :: _
+    | DecompilerExpr.Dereference :: DecompilerExpr.FieldAccess field :: _ ->
+        Some field
+    | _ ->
+        None )
   | DecompilerExpr.Unknown _ ->
+      None
+
+
+let is_named_pulse_model_field expr =
+  match final_field expr with
+  | Some field ->
+      (* Fields added by Pulse's models are in no type environment. Their names mean nothing in
+         the source, e.g. the length of a [std::string], whose zero may be the null value.
+         Messages print the storage fields as the object that owns them, so keep those. *)
+      Fieldname.is_pulse_model field && not (Fieldname.is_cpp_library_storage field)
+  | None ->
       false
 
 
-let get_message_and_suggestion ?tenv diagnostic =
+let is_nonpointer_field_name ~name_model_fields tenv expr =
+  ((not name_model_fields) && is_named_pulse_model_field expr)
+  ||
+  let open IOption.Let_syntax in
+  let nonpointer =
+    let* tenv = tenv in
+    let* field = final_field expr in
+    let+ {Struct.typ; _} = Tenv.resolve_field_info tenv (Fieldname.get_class_name field) field in
+    not (Typ.is_pointer typ)
+  in
+  Option.value nonpointer ~default:false
+
+
+let message_and_suggestion ~name_model_fields ?tenv diagnostic =
   match diagnostic with
   | AssertionError {location} ->
       F.asprintf "assertion error at %a" Location.pp location |> no_suggestion
@@ -699,7 +711,9 @@ let get_message_and_suggestion ?tenv diagnostic =
       in
       match invalidation with
       | ConstantDereference i when IntLit.equal i IntLit.zero ->
-          (let suppress_name_and_origin = is_nonpointer_field_name tenv invalid_address in
+          (let suppress_name_and_origin =
+             is_nonpointer_field_name ~name_model_fields tenv invalid_address
+           in
            let pp_access_trace fmt (trace : Trace.t) =
              match immediate_or_first_call calling_context trace with
              | `Immediate ->
@@ -1162,6 +1176,19 @@ let get_message_and_suggestion ?tenv diagnostic =
               DecompilerExpr.pp_source_expr_as_object source_expr CopyOrigin.pp from Fieldname.pp
               field
           , Some (get_suggestion_msg source_opt) ) )
+
+
+let get_message_and_suggestion ?tenv diagnostic =
+  message_and_suggestion ~name_model_fields:false ?tenv diagnostic
+
+
+let get_message_identity ?tenv diagnostic =
+  match diagnostic with
+  | AccessToInvalidAddress {invalidation= ConstantDereference i; invalid_address}
+    when IntLit.equal i IntLit.zero && is_named_pulse_model_field invalid_address ->
+      Some (message_and_suggestion ~name_model_fields:true ?tenv diagnostic |> fst)
+  | _ ->
+      None
 
 
 let add_errlog_header ~nesting ~title location errlog =

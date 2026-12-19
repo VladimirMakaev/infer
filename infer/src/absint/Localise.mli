@@ -19,11 +19,16 @@ type error_desc =
   {descriptions: string list; suggestion: string option; tags: Tags.t; dotty: string option}
 [@@deriving compare]
 
-val verbatim_desc : ?suggestion:string -> string -> error_desc
-(** verbatim desc from a string and suggestion, not to be used for user-visible descs *)
+val verbatim_desc : ?suggestion:string -> ?identity:string -> string -> error_desc
+(** verbatim desc from a string and suggestion, not to be used for user-visible descs. [identity] is
+    the text the error is identified by when the description leaves out what told it apart from
+    others: errors are then compared, and their reports hashed, on [identity] instead. *)
 
 val error_desc_get_bucket : error_desc -> string option
 (** get the bucket value of an error_desc, if any *)
+
+val error_desc_get_identity : error_desc -> string option
+(** the [identity] the error_desc was made with, if any *)
 
 val error_desc_hash : error_desc -> int
 (** hash function for error_desc *)

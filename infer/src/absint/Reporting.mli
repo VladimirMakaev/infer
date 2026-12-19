@@ -7,14 +7,16 @@
 
 open! IStd
 
-(** Type of functions to report issues to the error_log in a spec. *)
-
+(** Type of functions to report issues to the error_log in a spec. [identity] is the text the issue
+    is identified by when its message leaves out what told it apart from others, see
+    [Localise.verbatim_desc]. *)
 type 'a log_result =
      ?loc_instantiated:Location.t
   -> ?ltr:Errlog.loc_trace
   -> ?extras:Jsonbug_t.extra
   -> ?autofix:Jsonbug_t.autofix list
   -> ?suggestion:string
+  -> ?identity:string
   -> ?dedup_key:string list
   -> Checker.t
   -> IssueType.t
@@ -29,10 +31,10 @@ val log_issue : Procdesc.t -> Errlog.t -> loc:Location.t -> log_t
 val log_issue_recorded : Procdesc.t -> Errlog.t -> loc:Location.t -> bool log_result
 (** [log_issue], saying whether the issue was really recorded. It is not when the issue is filtered
     out or suppressed, and not when the error log already holds one with the same message: the log
-    keys on the message, so two findings that read the same become one entry. A caller that
-    remembers what it has reported, to avoid reporting it twice, must remember only what this
-    returns [true] for. Remembering an issue that never reached the log makes the next report of it
-    look like a repeat, and the finding is lost. *)
+    keys on the message (or on the [identity], when given), so two findings that read the same
+    become one entry. A caller that remembers what it has reported, to avoid reporting it twice,
+    must remember only what this returns [true] for. Remembering an issue that never reached the log
+    makes the next report of it look like a repeat, and the finding is lost. *)
 
 val log_issue_external :
      Procname.t

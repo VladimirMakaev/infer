@@ -227,7 +227,7 @@ module Closures = struct
     (astate, closure_addr_hist)
 end
 
-let pulse_model_type = Typ.CStruct (QualifiedCppName.of_list ["__infer_pulse_model"])
+let pulse_model_type = Fieldname.pulse_model_type
 
 module ModeledField = struct
   let string_length = Fieldname.make pulse_model_type "__infer_model_string_length"
