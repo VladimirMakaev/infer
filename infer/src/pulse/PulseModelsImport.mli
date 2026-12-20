@@ -153,6 +153,21 @@ module Basic : sig
 
   val skip : model_no_non_disj
 
+  val assign_unless_self :
+       this:AbstractValue.t * ValueHistory.t
+    -> (AbstractValue.t * ValueHistory.t) FuncArg.t
+    -> model
+    -> model
+  (** [assign_unless_self ~this other assign] is the assignment [assign] of [other] to [this] by the
+      callee, a member [operator=]: when [other] is an lvalue of the callee's class known to be
+      [this], assigning the object to itself does nothing and returns [this], unless a class of the
+      type environment has two base subobjects of the callee's class, which Pulse gives one address,
+      that of the derived object, so that [this] and [other] may be distinct. Objects that may be
+      equal are not split: a self disjunct made inside a member assignment, between subobjects of
+      its parameters, would survive in callers whose objects are distinct. So a procedure assigning
+      one of its parameters to another keeps the assignment's effect, even when a caller passes one
+      object twice. *)
+
   val id_first_arg : desc:string -> AbstractValue.t * ValueHistory.t -> model_no_non_disj
 
   val free_or_delete : [< `Delete | `Free] -> Invalidation.t -> ValueOrigin.t FuncArg.t -> model

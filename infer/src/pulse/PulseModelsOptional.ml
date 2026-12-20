@@ -142,18 +142,6 @@ let assign_none ?marker history this ~desc : model_no_non_disj =
     location OptionalEmpty value astate
 
 
-let assign_non_empty_value history this ~desc : model_no_non_disj =
- fun {path; location} astate ->
-  (* This model marks the optional object to be non-empty *)
-  let<*> astate, (_, value) =
-    write_value path location (ValueOrigin.addr_hist this)
-      ~value:(AbstractValue.mk_fresh (), history)
-      ~engaged:true ~desc astate
-  in
-  let<++> astate = PulseArithmetic.and_positive (fst value) astate in
-  astate
-
-
 let get_template_arg typ =
   match (Typ.strip_ptr typ).desc with
   | Tstruct (CppClass {template_spec_info= Template {args= [TType typ]}}) ->
@@ -226,15 +214,34 @@ let renew_storage path location address astate =
     storage astate
 
 
-let lifetime_supported typ =
-  match typ.Typ.desc with Tstruct _ -> std_tag "unique_ptr" typ | _ -> true
+(* An optional of a reference, e.g. [boost::optional<T&>], refers to an object it does not own:
+   disengaging it neither destroys nor stores that object. *)
+let owned_payload typ =
+  match get_template_arg typ with
+  | Some {desc= Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference))} | None ->
+      None
+  | Some payload ->
+      Some payload
 
 
-let saved_storage optional astate =
-  Option.bind (post_fields optional astate) ~f:(fun (_, (flag, _)) ->
+(* the storage that the payload of an empty optional, whose [fields] were read, was destroyed in *)
+let stored_payload fields optional astate =
+  Option.bind fields ~f:(fun (_, (flag, _)) ->
       if PulseArithmetic.is_known_zero astate flag then
         Memory.find_edge_opt (fst optional) storage_access astate
       else None )
+
+
+let saved_storage optional astate = stored_payload (post_fields optional astate) optional astate
+
+(* A payload that a new one replaces in an optional, whose [fields] were read, not known to be
+   empty is assigned or destroyed by C++, which may release what it owned: that is not leaked. *)
+let release_replaced fields astate =
+  match fields with
+  | Some (payload, (flag, _)) when not (PulseArithmetic.is_known_zero astate flag) ->
+      PulseOperations.remove_allocation_attr_transitively [fst payload] astate
+  | _ ->
+      astate
 
 
 let reuse_storage path location optional address astate =
@@ -247,52 +254,298 @@ let reuse_storage path location optional address astate =
       Sat error
 
 
-let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
+(* the values held in the object at [address] and its subobjects become unknown, not what they
+   point to *)
+let forget_contents path location (address, hist) astate =
+  AbstractValue.Set.fold
+    (fun cell astate ->
+      if Option.is_some (Memory.find_edge_opt cell Dereference astate) then
+        Memory.add_edge path (cell, hist) Dereference
+          (AbstractValue.mk_fresh (), hist)
+          location astate
+      else astate )
+    (AbductiveDomain.reachable_addresses_from
+       ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+       (Seq.return address) astate `Post )
+    astate
+
+
+(* A payload made again after a reset lives in the storage of the destroyed one, where pointers to
+   the destroyed payload still point: the storage begins a new lifetime, and forgets what the
+   destroyed payload left in it, which a constructor may then write. *)
+let reuse_forgotten path location address astate =
+  renew_storage path location address astate |> forget_contents path location address
+
+
+let assign_non_empty_value history this ~desc : model_no_non_disj =
+ fun {path; location} astate ->
+  (* This model marks the optional object to be non-empty *)
+  let this = ValueOrigin.addr_hist this in
+  match saved_storage this astate with
+  | Some address ->
+      let astate = reuse_forgotten path location address astate in
+      let<+> astate, _ =
+        write_value path location this ~value:(fst address, history) ~engaged:true ~desc astate
+      in
+      astate
+  | None ->
+      let astate = release_replaced (post_fields this astate) astate in
+      let<*> astate, (_, value) =
+        write_value path location this
+          ~value:(AbstractValue.mk_fresh (), history)
+          ~engaged:true ~desc astate
+      in
+      let<++> astate = PulseArithmetic.and_positive (fst value) astate in
+      astate
+
+
+(* [optional(const optional<U>&)] constructs its payload from the payload of the other optional
+   with [T(const U&)], and [optional(optional<U>&&)] with [T(U&&)]: the payload is passed with the
+   reference kind of the optional parameter [formal], and the qualifiers of both the payload and
+   that optional. *)
+let payload_parameter formal =
+  match formal.Typ.desc with
+  | Tptr (optional, ((Pk_lvalue_reference | Pk_rvalue_reference) as kind)) ->
+      get_template_arg formal
+      |> Option.map ~f:(fun payload ->
+          let either is = is payload.Typ.quals || is optional.Typ.quals in
+          let quals =
+            Typ.mk_type_quals ~default:payload.Typ.quals ~is_const:(either Typ.is_const)
+              ~is_volatile:(either Typ.is_volatile) ()
+          in
+          Typ.mk (Tptr ({payload with Typ.quals}, kind)) )
+  | _ ->
+      None
+
+
+(* How the source passed as [actual], a reference, binds the parameter [formal] of a member:
+   [`Rank r] as C++ ranks reference bindings, lower first (0 for the same kind and qualifiers, 1 for
+   the same kind with more qualifiers, 2 for a const lvalue reference to an rvalue), [`Unranked]
+   when it may bind otherwise, e.g. by value through a copy that the model does not make, and [`No]
+   when C++ does not bind it, e.g. an rvalue reference to an lvalue or a reference dropping const. *)
+let source_binding formal actual =
+  match (formal.Typ.desc, actual.Typ.desc) with
+  | Tptr (target, _), Tptr (source, _)
+    when Typ.is_reference formal && Typ.is_reference actual && Typ.equal_ignore_quals target source
+    ->
+      let has is typ = is typ.Typ.quals in
+      let keeps is = has is target || not (has is source) in
+      let same is = Bool.equal (has is target) (has is source) in
+      if not (Typ.is_reference_on_source formal.Typ.quals) then `Unranked
+      else if not (keeps Typ.is_const && keeps Typ.is_volatile) then `No
+      else if Bool.equal (Typ.is_rvalue_reference formal) (Typ.is_rvalue_reference actual) then
+        `Rank (if same Typ.is_const && same Typ.is_volatile then 0 else 1)
+      else if
+        Typ.is_rvalue_reference actual && has Typ.is_const target
+        && not (has Typ.is_volatile target)
+      then `Rank 2
+      else `No
+  | _ ->
+      if List.exists Typ.overloading_resolution ~f:(fun binds -> binds formal actual) then `Unranked
+      else `No
+
+
+let is_member_template = function
+  | Procname.ObjC_Cpp {template_args= Template _} ->
+      true
+  | _ ->
+      false
+
+
+type candidate = {member: Procname.t; rank: int; exact: bool; implicit: bool; deleted: bool}
+
+(* The member among [members] that C++ calls with [source], when the type environment proves it:
+   the one binding [source] at rank 0, a non-template winning a tie. The type environment does not
+   list the specializations of member templates, e.g. [template <class U> T(U&&)], and one of them
+   may bind [source] better than a member binding it at rank 1 or 2, e.g. a move better than
+   [T(const T&)], but none better than a member binding it at rank 0, nor as well unless that member
+   is a template. A member with more parameters may have default arguments, so none may bind as
+   well unless the chosen one is a non-template. With [on_lvalue], a ref-qualifier, which the
+   capture does not record, could forbid the member on the payload, and a member template could run
+   instead, even when the member is the only one listed that binds [source]: it is implicit or of
+   the standard library ([standard]). Otherwise [None], and the effect of the transfer is
+   unknown. *)
+let select_member ~on_lvalue ~standard members source =
+  let bindings =
+    List.filter_map members ~f:(fun member ->
+        match IRAttributes.load member with
+        | Some {ProcAttributes.formals= _ :: (_, formal, _) :: more; is_cpp_implicit; is_cpp_deleted}
+          ->
+            Some
+              ( member
+              , source_binding formal source
+              , List.is_empty more
+              , is_cpp_implicit
+              , is_cpp_deleted )
+        | _ ->
+            None )
+  in
+  let candidates =
+    List.filter_map bindings ~f:(fun (member, binding, exact, implicit, deleted) ->
+        match binding with
+        | `Rank rank ->
+            Some {member; rank; exact; implicit; deleted}
+        | `Unranked | `No ->
+            None )
+  in
+  let unranked =
+    List.exists bindings ~f:(fun (_, binding, _, _, _) ->
+        match binding with `Unranked -> true | `Rank _ | `No -> false )
+  in
+  let exact, longer = List.partition_tf candidates ~f:(fun {exact} -> exact) in
+  let rank_zero {rank} = Int.equal rank 0 in
+  let chosen =
+    match List.filter exact ~f:rank_zero with
+    | [chosen] ->
+        Some chosen
+    | tied -> (
+      match List.filter tied ~f:(fun {member} -> not (is_member_template member)) with
+      | [chosen] ->
+          Some chosen
+      | _ ->
+          None )
+  in
+  Option.bind chosen ~f:(fun chosen ->
+      let beaten = is_member_template chosen.member && List.exists longer ~f:rank_zero in
+      let callable = (not on_lvalue) || chosen.implicit || standard in
+      Option.some_if
+        ((not unranked) && (not chosen.deleted) && (not beaten) && callable)
+        chosen.member )
+
+
+(* [*this = *other]: the payload is assigned in place, which releases what it held *)
+let assign_contained assignment ~payload ~payload_typ other : model =
+ fun {analysis_data; dispatch_call_eval_args; path; location} astate non_disj ->
+  let exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
+  let this = {FuncArg.typ= payload_typ; exp; arg_payload= ValueOrigin.unknown payload} in
+  (* the assignment returns [*this], which is not what the model of the optional returns *)
+  let ret_id = Ident.create_fresh Ident.knormal in
+  let outcomes, non_disj =
+    dispatch_call_eval_args analysis_data path (ret_id, payload_typ) exp [this; other] location
+      CallFlags.default astate non_disj (Some assignment)
+  in
+  let forget_ret : ExecutionDomain.t -> ExecutionDomain.t = function
+    | ContinueProgram astate ->
+        ContinueProgram (Stack.remove_vars [Var.of_id ret_id] astate)
+    | ExceptionRaised astate ->
+        ExceptionRaised (Stack.remove_vars [Var.of_id ret_id] astate)
+    | Stopped _ as state ->
+        state
+  in
+  (List.map outcomes ~f:(PulseResult.map ~f:forget_ret), non_disj)
+
+
+let assign_precise_value ?transfer FuncArg.{typ; arg_payload= this_payload}
     (FuncArg.{arg_payload= other_payload} as other) ~desc : model =
- (* This model marks the optional object to be non-empty by storing value. *)
- fun ({callee_procname; path; location} as model_data) astate non_disj ->
+ (* This model marks the optional object to be non-empty by storing value. With [transfer], [other]
+    is another optional, whose payload ([`Payload]) or whole self ([`Whole]) makes the payload. *)
+ fun ( { analysis_data= {tenv} as analysis_data
+       ; callee_procname
+       ; dispatch_call_eval_args
+       ; path
+       ; location
+       ; ret } as model_data ) astate non_disj ->
   let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
   let ( let<**> ) x f = bind_sat_result non_disj x f in
   match (get_template_arg typ, IRAttributes.load_formal_types callee_procname |> List.last) with
-  | Some ({desc= Tstruct class_name} as typ), Some actual ->
+  | Some ({desc= Tstruct class_name} as typ), Some actual -> (
+      let this = ValueOrigin.addr_hist this_payload in
+      let fields = post_fields this astate in
       (* A payload constructor initialises only a new or an empty optional. Over an engaged one C++
-         assigns the payload, which releases what it held: no constructor model stands for that. *)
-      let model_fallback =
+         assigns the payload, which releases what it held: no constructor stands for that. *)
+      let constructs =
         Procname.is_constructor callee_procname
-        || Option.exists
-             (post_fields (ValueOrigin.addr_hist this_payload) astate)
-             ~f:(fun (_, (flag, _)) -> PulseArithmetic.is_known_zero astate flag)
+        || Option.exists fields ~f:(fun (_, (flag, _)) -> PulseArithmetic.is_known_zero astate flag)
       in
-      (* assign the value pointer to the field of the shared_ptr *)
-      let saved = saved_storage (ValueOrigin.addr_hist this_payload) astate in
-      let<**> astate, value_address =
-        match saved with
-        | Some address ->
-            reuse_storage path location (ValueOrigin.addr_hist this_payload) address astate
-        | None ->
-            Basic.alloc_value_address ~desc typ model_data astate
-      in
-      let actual =
-        if Option.is_some saved && std_tag "optional" actual then
-          match actual.Typ.desc with Tptr (_, kind) -> Typ.mk (Tptr (typ, kind)) | _ -> actual
-        else actual
-      in
-      let<*> astate, _ =
-        write_value path location
-          (ValueOrigin.addr_hist this_payload)
-          ~value:value_address ~engaged:true ~desc astate
-      in
-      let typ = Typ.mk (Tptr (typ, Pk_pointer)) in
+      let payload_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
       (* We need an expression corresponding to the value of the argument we pass to
          the constructor. *)
       let fake_exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
-      let args : ValueOrigin.t FuncArg.t list =
-        {typ; exp= fake_exp; arg_payload= ValueOrigin.unknown value_address} :: [other]
+      let receiver address =
+        {FuncArg.typ= payload_typ; exp= fake_exp; arg_payload= ValueOrigin.unknown address}
       in
-      (* create the list of types of the actual arguments of the constructor *)
-      let actuals = [typ; actual] in
-      Basic.call_constructor ~model_fallback class_name actuals args fake_exp model_data astate
-        non_disj
+      (* assign the value pointer to the field of the shared_ptr, see [reuse_forgotten] *)
+      let engage construct =
+        let<**> astate, address =
+          match stored_payload fields this astate with
+          | Some address ->
+              Sat (Ok (reuse_forgotten path location address astate, address))
+          | None ->
+              Basic.alloc_value_address ~desc typ model_data (release_replaced fields astate)
+        in
+        let<*> astate, _ =
+          write_value path location this ~value:address ~engaged:true ~desc astate
+        in
+        construct address astate
+      in
+      let unknown _ astate = (Basic.ok_continue astate, non_disj) in
+      let source =
+        match transfer with
+        | Some `Payload ->
+            payload_parameter actual
+        | Some `Whole ->
+            Some actual
+        | None ->
+            None
+      in
+      let standard =
+        match QualifiedCppName.to_list (Typ.Name.qual_name class_name) with
+        | "std" :: _ ->
+            true
+        | _ ->
+            false
+      in
+      match (transfer, source, fields) with
+      | None, _, _ ->
+          engage (fun address astate ->
+              Basic.call_constructor ~model_fallback:constructs class_name [payload_typ; actual]
+                [receiver address; other]
+                fake_exp model_data astate non_disj )
+      | Some _, Some source, Some (payload, (flag, _))
+        when (not constructs) && is_known_engaged flag astate -> (
+          let other = {other with FuncArg.typ= source} in
+          let assignments =
+            Tenv.lookup tenv class_name
+            |> Option.value_map ~default:[] ~f:(fun {Struct.methods} ->
+                List.filter_map methods ~f:(fun method_ ->
+                    let member = Struct.name_of_tenv_method method_ in
+                    Option.some_if (String.equal (Procname.get_method member) "operator=") member ) )
+          in
+          match select_member ~on_lvalue:true ~standard assignments source with
+          | Some assignment ->
+              (* even when [other] is the payload itself: the member, or the members of the
+                 subobjects that an implicit one assigns, may change it *)
+              assign_contained assignment ~payload ~payload_typ other model_data astate non_disj
+          | None ->
+              (* The member that runs is unknown and may release what the payload owned, as an
+                 unknown call may: that is not leaked. *)
+              let astate =
+                PulseOperations.remove_allocation_attr_transitively [fst payload] astate
+              in
+              (Basic.ok_continue (forget_contents path location payload astate), non_disj) )
+      | Some transfer, Some source, _ when constructs ->
+          let other = {other with FuncArg.typ= source} in
+          let constructors = Tenv.find_cpp_constructor tenv class_name in
+          engage (fun address astate ->
+              let args = [receiver address; other] in
+              let constructor =
+                match (select_member ~on_lvalue:false ~standard constructors source, transfer) with
+                | Some constructor, _ ->
+                    Some (constructor, args)
+                | None, `Payload ->
+                    Basic.modelled_constructor model_data class_name [payload_typ; source] args
+                | None, `Whole ->
+                    None
+              in
+              match constructor with
+              | Some (constructor, args) ->
+                  dispatch_call_eval_args analysis_data path ret fake_exp args location
+                    CallFlags.default astate non_disj (Some constructor)
+              | None ->
+                  unknown address astate )
+      | Some _, _, _ ->
+          (* the engagement of the destination is unknown *)
+          engage unknown )
   | Some _, Some _ ->
       L.d_printfln "Class not found" ;
       let<**> astate, address =
@@ -341,7 +594,100 @@ let assign_value args ~desc : model =
       Basic.skip |> lift_model
 
 
-let copy_assignment (FuncArg.{arg_payload= this_payload} as this)
+let destruct FuncArg.{arg_payload= this; typ} ~desc : model =
+ fun ({path; location} as model_data) astate non_disj ->
+  let this = ValueOrigin.addr_hist this in
+  match owned_payload typ with
+  | Some typ ->
+      let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+      let ( let<**> ) x f = bind_sat_result non_disj x f in
+      let<*> astate, (value_addr, value_hist), (flag, _) =
+        read_fields path location ~value_mode:NoAccess ~flag_mode:NoAccess this astate
+      in
+      let empty, non_disj =
+        let<**> astate = prune_empty ~flag ~value:value_addr astate in
+        (Basic.ok_continue astate, non_disj)
+      in
+      let engaged, non_disj =
+        let<**> astate = prune_engaged ~flag ~pointer:value_addr astate in
+        let value_hist = Hist.add_call path location desc value_hist in
+        let deleted_arg =
+          { FuncArg.arg_payload= ValueOrigin.Unknown (value_addr, value_hist)
+          ; exp= Var (Ident.create_fresh Ident.kprimed)
+          ; typ= {desc= Tptr (typ, Pk_pointer); quals= Typ.mk_type_quals ()} }
+        in
+        Basic.free_or_delete `Delete CppDelete deleted_arg model_data astate non_disj
+      in
+      (empty @ engaged, non_disj)
+  | None ->
+      (Basic.ok_continue astate, non_disj)
+
+
+(* Disengaging an engaged optional ends the lifetime of its payload, whatever its type: dropped,
+   the payload would keep what it owns. Its storage is left to a later engagement. An optional not
+   known to be engaged only drops its payload. *)
+let destroy_engaged (FuncArg.{arg_payload= this; typ} as arg) ~desc : model =
+ fun ({path; location} as model_data) astate non_disj ->
+  match post_fields (ValueOrigin.addr_hist this) astate with
+  | Some (storage, (flag, _))
+    when Option.is_some (owned_payload typ) && is_known_engaged flag astate ->
+      let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+      let<*> astate =
+        PulseOperations.write_field path location ~ref:(ValueOrigin.addr_hist this) storage_field
+          ~obj:storage astate
+      in
+      destruct arg ~desc model_data astate non_disj
+  | _ ->
+      (Basic.ok_continue astate, non_disj)
+
+
+let on_continue outcomes ~f =
+  List.concat_map outcomes ~f:(function
+    | Ok (ContinueProgram astate) ->
+        f astate
+    | Recoverable (ContinueProgram astate, errors) ->
+        List.map (f astate) ~f:(PulseResult.append_errors errors)
+    | result ->
+        [result] )
+
+
+let disengage (FuncArg.{arg_payload= this} as arg) ~desc : model =
+ fun model_data astate non_disj ->
+  let outcomes, non_disj = destroy_engaged arg ~desc model_data astate non_disj in
+  ( on_continue outcomes ~f:(fun astate ->
+        assign_none ValueHistory.epoch this ~desc model_data astate )
+  , non_disj )
+
+
+(* The forwarding constructor and assignment of [std::optional<T>] take any [U&&], even an optional
+   when [T] can be made from that optional as a whole. So can the constructor taking a payload when
+   [T] is itself that optional. The payload is then made, or assigned over an engaged optional, from
+   the whole optional, whether it is engaged or not, and the destination is engaged. *)
+let passes_whole_optional callee FuncArg.{typ= this_typ} =
+  let name typ =
+    match typ.Typ.desc with
+    | Tptr ({desc= Tstruct name}, (Pk_lvalue_reference | Pk_rvalue_reference)) | Tstruct name ->
+        Some name
+    | _ ->
+        None
+  in
+  let forwarded =
+    match callee with
+    | Procname.ObjC_Cpp {template_args= Template {args= TType forwarded :: _}} ->
+        [forwarded]
+    | _ ->
+        []
+  in
+  match IRAttributes.load_formal_types callee |> List.last |> Option.bind ~f:name with
+  | Some other ->
+      List.exists
+        (Option.to_list (get_template_arg this_typ) @ forwarded)
+        ~f:(fun typ -> Option.exists (name typ) ~f:(Typ.Name.equal other))
+  | None ->
+      false
+
+
+let transfer_payload (FuncArg.{arg_payload= this_payload} as this)
     FuncArg.{typ; arg_payload= other_payload} ~desc : model =
  fun ({path; location} as model_data) astate non_disj ->
   let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
@@ -354,28 +700,39 @@ let copy_assignment (FuncArg.{arg_payload= this_payload} as this)
   | Some typ ->
       let assign_none, non_disj =
         let<**> astate = prune_empty ~flag:other_flag ~value:other_addr astate in
+        let outcomes, non_disj = destroy_engaged this ~desc model_data astate non_disj in
         (* share the value of [other] so that accesses to the copy, often a temporary, are reported
            in terms of [other]; only invalidate it when it is already the marker of an empty
            optional, as it may be the contained value of an engaged optional in callers *)
-        if is_empty_marker other_addr astate then
-          (assign_none ~marker:other_addr other_hist this_payload ~desc model_data astate, non_disj)
-        else
-          let<*> astate, _ =
-            write_value path location
-              (ValueOrigin.addr_hist this_payload)
-              ~value:other ~engaged:false ~desc astate
-          in
-          (Basic.ok_continue astate, non_disj)
+        ( on_continue outcomes ~f:(fun astate ->
+              if is_empty_marker other_addr astate then
+                assign_none ~marker:other_addr other_hist this_payload ~desc model_data astate
+              else
+                let<+> astate, _ =
+                  write_value path location
+                    (ValueOrigin.addr_hist this_payload)
+                    ~value:other ~engaged:false ~desc astate
+                in
+                astate )
+        , non_disj )
       in
       let assign_value, non_disj =
         let<**> astate = prune_engaged ~flag:other_flag ~pointer:other_addr astate in
-        assign_precise_value this
+        assign_precise_value ~transfer:`Payload this
           {exp= Var (Ident.create_none ()); typ; arg_payload= ValueOrigin.unknown other}
           ~desc model_data astate non_disj
       in
       (assign_none @ assign_value, non_disj)
   | None ->
       (Basic.ok_continue astate, non_disj)
+
+
+let copy_assignment this other ~desc : model =
+ fun ({callee_procname} as model_data) astate non_disj ->
+  if passes_whole_optional callee_procname this then
+    assign_precise_value ~transfer:`Whole this other ~desc:(desc ^ " (precise value)") model_data
+      astate non_disj
+  else transfer_payload this other ~desc model_data astate non_disj
 
 
 let emplace optional ~desc : model_no_non_disj =
@@ -509,35 +866,6 @@ let value_or_obj optional default return_param ~desc : model_no_non_disj =
     optional default ~desc model_data astate
 
 
-let destruct FuncArg.{arg_payload= this; typ} ~desc : model =
- fun ({path; location} as model_data) astate non_disj ->
-  let this = ValueOrigin.addr_hist this in
-  match get_template_arg typ with
-  | Some typ ->
-      let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
-      let ( let<**> ) x f = bind_sat_result non_disj x f in
-      let<*> astate, (value_addr, value_hist), (flag, _) =
-        read_fields path location ~value_mode:NoAccess ~flag_mode:NoAccess this astate
-      in
-      let empty, non_disj =
-        let<**> astate = prune_empty ~flag ~value:value_addr astate in
-        (Basic.ok_continue astate, non_disj)
-      in
-      let engaged, non_disj =
-        let<**> astate = prune_engaged ~flag ~pointer:value_addr astate in
-        let value_hist = Hist.add_call path location desc value_hist in
-        let deleted_arg =
-          { FuncArg.arg_payload= ValueOrigin.Unknown (value_addr, value_hist)
-          ; exp= Var (Ident.create_fresh Ident.kprimed)
-          ; typ= {desc= Tptr (typ, Pk_pointer); quals= Typ.mk_type_quals ()} }
-        in
-        Basic.free_or_delete `Delete CppDelete deleted_arg model_data astate non_disj
-      in
-      (empty @ engaged, non_disj)
-  | None ->
-      (Basic.ok_continue astate, non_disj)
-
-
 let forwarded_types ~in_place callee args =
   let formals =
     IRAttributes.load_formal_types callee |> fun xs -> List.drop xs (if in_place then 2 else 1)
@@ -593,7 +921,8 @@ let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload
         | Some address ->
             reuse_storage path location (ValueOrigin.addr_hist this) address astate
         | None ->
-            Basic.alloc_value_address contained_typ ~desc model_data astate
+            release_replaced (post_fields (ValueOrigin.addr_hist this) astate) astate
+            |> Basic.alloc_value_address contained_typ ~desc model_data
       in
       let<*> astate, _ =
         write_value path location (ValueOrigin.addr_hist this) ~value:address ~engaged:true ~desc
@@ -685,35 +1014,6 @@ let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload
 
 
 let std_in_place arg args ~desc = construct_contained ~in_place:true arg args ~desc
-
-let std_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
- fun model_data astate non_disj ->
-  let known_engaged =
-    post_fields (ValueOrigin.addr_hist this) astate
-    |> Option.exists ~f:(fun (_, (flag, _)) -> is_known_engaged flag astate)
-  in
-  let supported = Option.exists (get_template_arg arg.typ) ~f:lifetime_supported in
-  if not (known_engaged && supported) then
-    (assign_none ValueHistory.epoch this ~desc model_data astate, non_disj)
-  else
-    let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
-    let storage = fst (Option.value_exn (post_fields (ValueOrigin.addr_hist this) astate)) in
-    let<*> astate =
-      PulseOperations.write_field model_data.path model_data.location
-        ~ref:(ValueOrigin.addr_hist this) storage_field ~obj:storage astate
-    in
-    let outcomes, non_disj = destruct arg ~desc model_data astate non_disj in
-    ( List.concat_map outcomes ~f:(function
-        | Ok (ContinueProgram astate) ->
-            assign_none ValueHistory.epoch this ~desc model_data astate
-        | Recoverable (ContinueProgram astate, errors) ->
-            List.map
-              (assign_none ValueHistory.epoch this ~desc model_data astate)
-              ~f:(PulseResult.append_errors errors)
-        | result ->
-            [result] )
-    , non_disj )
-
 
 let std_emplace (FuncArg.{arg_payload= this; typ} as arg) args ~desc : model =
  fun ({path; location; analysis_data= {tenv}; dispatch_call_eval_args} as model_data) astate
@@ -827,10 +1127,9 @@ let matchers : matcher list =
     $--> copy_assignment ~desc:"boost::optional::optional(boost::optional<Value> arg)"
   ; -"boost" &:: "optional" &:: "optional"
     &++> assign_value ~desc:"boost::optional::optional(Value arg)"
-  ; -"boost" &:: "optional" &:: "operator=" $ capt_arg_payload
+  ; -"boost" &:: "optional" &:: "operator=" $ capt_arg
     $+ any_arg_of_typ (-"boost" &:: "none_t")
-    $--> assign_none ValueHistory.epoch ~desc:"boost::optional::operator=(none_t)"
-    |> with_non_disj
+    $--> disengage ~desc:"boost::optional::operator=(none_t)"
   ; -"boost" &:: "optional" &:: "operator=" $ capt_arg
     $+ capt_arg_of_typ (-"boost" &:: "optional")
     $--> copy_assignment ~desc:"boost::optional::operator=(boost::optional<Value> arg)"
@@ -860,9 +1159,7 @@ let matchers : matcher list =
   ; -"boost" &:: "optional" &:: "operator_bool" <>$ capt_arg_payload
     $+...$--> has_value ~desc:"boost::optional::operator_bool()"
     |> with_non_disj
-  ; -"boost" &:: "optional" &:: "reset" <>$ capt_arg_payload
-    $--> assign_none ValueHistory.epoch ~desc:"boost::optional::reset()"
-    |> with_non_disj
+  ; -"boost" &:: "optional" &:: "reset" <>$ capt_arg $--> disengage ~desc:"boost::optional::reset()"
   ; -"boost" &:: "optional" &:: "reset" &++> assign_value ~desc:"boost::optional::reset(Value arg)"
   ; -"boost" &:: "optional" &:: "get" <>$ capt_arg_payload
     $+...$--> value ~desc:"boost::optional::get()"
@@ -896,10 +1193,9 @@ let matchers : matcher list =
     $--> copy_assignment ~desc:"folly::Optional::Optional(folly::Optional<Value> arg)"
   ; -"folly" &:: "Optional" &:: "Optional"
     &++> assign_value ~desc:"folly::Optional::Optional(Value arg)"
-  ; -"folly" &:: "Optional" &:: "assign" <>$ capt_arg_payload
+  ; -"folly" &:: "Optional" &:: "assign" <>$ capt_arg
     $+ any_arg_of_typ (-"folly" &:: "None")
-    $--> assign_none ValueHistory.epoch ~desc:"folly::Optional::assign(=None)"
-    |> with_non_disj
+    $--> disengage ~desc:"folly::Optional::assign(=None)"
   ; -"folly" &:: "Optional" &:: "assign" <>$ capt_arg
     $+ capt_arg_of_typ (-"folly" &:: "Optional")
     $--> copy_assignment ~desc:"folly::Optional::assign(folly::Optional<Value> arg)"
@@ -911,9 +1207,8 @@ let matchers : matcher list =
   ; -"folly" &:: "Optional" &:: "has_value" <>$ capt_arg_payload
     $+...$--> has_value ~desc:"folly::Optional::has_value()"
     |> with_non_disj
-  ; -"folly" &:: "Optional" &:: "reset" <>$ capt_arg_payload
-    $+...$--> assign_none ValueHistory.epoch ~desc:"folly::Optional::reset()"
-    |> with_non_disj
+  ; -"folly" &:: "Optional" &:: "reset" <>$ capt_arg
+    $+...$--> disengage ~desc:"folly::Optional::reset()"
   ; -"folly" &:: "Optional" &:: "value" <>$ capt_arg_payload
     $+...$--> value ~desc:"folly::Optional::value()"
     |> with_non_disj
@@ -946,10 +1241,9 @@ let matchers : matcher list =
     $++$--> std_in_place ~desc:"std::optional::optional(in_place)"
   ; -"std" &:: "optional" &:: "optional"
     &++> assign_value ~desc:"std::optional::optional(Value arg)"
-  ; -"std" &:: "optional" &:: "operator=" $ capt_arg_payload
+  ; -"std" &:: "optional" &:: "operator=" $ capt_arg
     $+ any_arg_of_typ (-"std" &:: "nullopt_t")
-    $--> assign_none ValueHistory.epoch ~desc:"std::optional::operator=(nullopt_t)"
-    |> with_non_disj
+    $--> disengage ~desc:"std::optional::operator=(nullopt_t)"
   ; -"std" &:: "optional" &:: "operator=" $ capt_arg
     $+ capt_arg_of_typ (-"std" &:: "optional")
     $--> copy_assignment ~desc:"std::optional::operator=(std::optional<Value> arg)"
@@ -967,10 +1261,10 @@ let matchers : matcher list =
     $+...$--> has_value ~desc:"std::optional::operator_bool()"
     |> with_non_disj
   ; -"std" &:: "optional" &:: "reset" <>$ capt_arg
-    $+...$--> std_reset ~desc:"std::optional::reset()"
+    $+...$--> disengage ~desc:"std::optional::reset()"
   ; (* libc++ brings [reset] into [std::optional] from this base class with a using-declaration *)
     -"std" &:: "__optional_destruct_base" &:: "reset" <>$ capt_arg
-    $+...$--> std_reset ~desc:"std::optional::reset()"
+    $+...$--> disengage ~desc:"std::optional::reset()"
   ; -"std" &:: "optional" &:: "value" <>$ capt_arg_payload
     $+...$--> std_value ~desc:"std::optional::value()"
     |> with_non_disj

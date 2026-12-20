@@ -450,3 +450,21 @@ int nullcheck_null_bad() {
   std::shared_ptr<Owned> empty;
   return nullcheck(empty).value()->x;
 }
+
+struct OwningInt {
+  int* ptr;
+  OwningInt() : ptr(new int(1)) {}
+  OwningInt(const OwningInt& other) : ptr(new int(*other.ptr)) {}
+  OwningInt& operator=(const OwningInt&) = delete;
+  ~OwningInt() { delete ptr; }
+};
+
+// emplacing over an engaged optional destroys the payload that a copy made,
+// which releases what it owned
+int folly_emplace_after_copy_ok() {
+  folly::Optional<OwningInt> source;
+  source.emplace();
+  folly::Optional<OwningInt> object(source);
+  object.emplace();
+  return *object->ptr;
+}

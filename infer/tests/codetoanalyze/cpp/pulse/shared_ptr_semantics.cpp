@@ -6,6 +6,7 @@
  */
 
 #include <memory>
+#include <utility>
 
 namespace shared_ptr_semantics {
 struct X {
@@ -159,6 +160,34 @@ int copy_constructor3_ok() {
     return *q;
   }
   return 0;
+}
+
+// a self-assignment leaves the shared_ptr as it was, and the path goes on
+int self_assignment_then_bug_bad() {
+  std::shared_ptr<int> x(new int(1));
+  std::shared_ptr<int>& y = x;
+  x = y;
+  int* q = nullptr;
+  return *q;
+}
+
+int self_move_assignment_ok() {
+  std::shared_ptr<int> x(new int(1));
+  std::shared_ptr<int>& y = x;
+  x = std::move(y);
+  if (x.use_count() != 1) {
+    int* q = nullptr;
+    return *q;
+  }
+  return *x;
+}
+
+int self_move_assignment_then_bug_bad() {
+  std::shared_ptr<int> x(new int(1));
+  std::shared_ptr<int>& y = x;
+  x = std::move(y);
+  int* q = nullptr;
+  return *q;
 }
 
 int copy_constructor0_bad() {

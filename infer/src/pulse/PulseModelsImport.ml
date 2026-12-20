@@ -307,6 +307,56 @@ module Basic = struct
 
   let skip : model_no_non_disj = fun _ astate -> ok_continue astate
 
+  (* Whether a class of [tenv] has two base subobjects of class [name], to which Pulse gives one
+     address, that of the derived object. *)
+  let has_sibling_bases tenv name =
+    (* [Tenv.fold] holds the lock of [tenv]: read the bases first, look them up after *)
+    let supers_of = Typ.Name.Hash.create 64 in
+    Tenv.fold tenv ~init:() ~f:(fun derived (struct_ : Struct.t) () ->
+        if not (List.is_empty struct_.supers) then
+          Typ.Name.Hash.replace supers_of derived struct_.supers ) ;
+    let counts = Typ.Name.Hash.create 16 in
+    let rec bases_of_class derived =
+      match Typ.Name.Hash.find_opt counts derived with
+      | Some count ->
+          count
+      | None ->
+          Typ.Name.Hash.add counts derived 0 ;
+          let count =
+            Typ.Name.Hash.find_opt supers_of derived
+            |> Option.value_map ~default:0 ~f:(fun supers ->
+                List.fold supers ~init:0 ~f:(fun count super ->
+                    let more = if Typ.Name.equal super name then 1 else bases_of_class super in
+                    Int.min 2 (count + more) ) )
+          in
+          Typ.Name.Hash.replace counts derived count ;
+          count
+    in
+    Typ.Name.Hash.fold (fun derived _ found -> found || bases_of_class derived > 1) supers_of false
+
+
+  let assign_unless_self ~this (other : (AbstractValue.t * ValueHistory.t) FuncArg.t)
+      (assign : model) : model =
+   fun ({analysis_data= {tenv}; callee_procname; ret= ret_id, _} as model_data) astate non_disj ->
+    let rec object_typ typ = match typ.Typ.desc with Tptr (typ, _) -> object_typ typ | _ -> typ in
+    let same_class =
+      if Typ.is_rvalue_reference other.typ then None
+      else
+        match (object_typ other.typ).desc with
+        | Tstruct name ->
+            Option.filter (Procname.get_class_type_name callee_procname) ~f:(Typ.Name.equal name)
+        | _ ->
+            None
+    in
+    match same_class with
+    | Some name
+      when AbductiveDomain.is_known_equal astate (fst this) (fst other.arg_payload)
+           && not (has_sibling_bases tenv name) ->
+        (ok_continue (PulseOperations.write_id ret_id this astate), non_disj)
+    | _ ->
+        assign model_data astate non_disj
+
+
   let id_first_arg ~desc (arg_value, arg_history) : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let ret_value = (arg_value, Hist.add_call path location desc arg_history) in

@@ -92,8 +92,8 @@ int q5_payload_emplace_filled_ok() {
   return 0;
 }
 
-// q4: optional move-assignment has its own approximation, unchanged here.
-int FP_q4_in_place_move_assign_ok() {
+// q4: an optional move-assignment moves the payload with its own constructor
+int q4_in_place_move_assign_ok() {
   std::optional<Payload> source(std::in_place);
   source->values.push_back(1);
   std::optional<Payload> value;

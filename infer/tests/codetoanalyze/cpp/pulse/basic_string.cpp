@@ -339,3 +339,26 @@ char FN_data_plus_one_then_append_bad(std::string& s) {
   s.append(1000, 'x');
   return *p;
 }
+
+// a copy assignment of a string to itself does nothing: data() stays valid
+char self_copy_assign_keeps_data_ok() {
+  std::string s("abc");
+  const char* p = s.c_str();
+  const std::string& same = s;
+  s = same;
+  return *p;
+}
+
+struct LeftWide : std::wstring {};
+struct RightWide : std::wstring {};
+struct BothWide : LeftWide, RightWide {};
+
+// two base subobjects of one object, which Pulse gives one address, are distinct
+wchar_t sibling_bases_copy_assign_invalidates_data_bad() {
+  BothWide both;
+  std::wstring& dest = static_cast<LeftWide&>(both);
+  const std::wstring& source = static_cast<RightWide&>(both);
+  const wchar_t* p = dest.c_str();
+  dest = source;
+  return *p;
+}

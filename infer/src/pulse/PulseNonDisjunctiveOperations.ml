@@ -167,6 +167,12 @@ let get_copied_and_source ({PathContext.timestamp} as path) rest_args node locat
   , source_addr_typ_opt )
 
 
+(* [x = x] copies nothing: assigning an object to itself leaves it as it was *)
+let is_copy_onto_itself astate copy_addr source_addr_typ_opt =
+  Option.exists source_addr_typ_opt ~f:(fun (source_addr, _, _) ->
+      AbductiveDomain.is_known_equal astate copy_addr source_addr )
+
+
 let is_modeled_as_cheap_to_copy tenv actual_typ =
   match actual_typ with
   | {Typ.desc= Tptr ({desc= Tstruct actual_name}, _)} ->
@@ -465,7 +471,8 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
     ~astates_before (astate_n, astate) =
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
-  | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
+  | (((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)) as copy_exp), copy_type)
+    :: ((_, source_typ) :: _ as rest_args)
     when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
          && not (NonDisjDomain.is_locked astate_n) ->
       let copied_var = Var.of_pvar copy_pvar in
@@ -473,12 +480,24 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
         get_copied_and_source path rest_args node location from astate
       in
       let* _, source_expr, _ = source_addr_typ_opt in
+      let* copy_addr = Stack.find_opt copied_var astate |> Option.map ~f:ValueOrigin.value in
+      let is_onto_itself =
+        match copy_exp with
+        | Lindex _ ->
+            (* the element written, not the array *)
+            try_eval path location copy_exp astate
+            |> Option.exists ~f:(fun (astate, element) ->
+                is_copy_onto_itself astate element source_addr_typ_opt )
+        | _ ->
+            is_copy_onto_itself astate copy_addr source_addr_typ_opt
+      in
       let* () =
         Option.some_if
           (not
-             (is_unmovable_copy_into_conditional_result ~is_captured_by_ref
-                ~is_reached_through_pointer tenv proc_desc node from source_typ source_addr_typ_opt
-                proc_lvalue_ref_parameters ~astates_before ) )
+             ( is_onto_itself
+             || is_unmovable_copy_into_conditional_result ~is_captured_by_ref
+                  ~is_reached_through_pointer tenv proc_desc node from source_typ
+                  source_addr_typ_opt proc_lvalue_ref_parameters ~astates_before ) )
           ()
       in
       let copy_into_source_opt : (Attribute.CopiedInto.t * DecompilerExpr.source_expr option) option
@@ -530,9 +549,6 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                 not (is_const_captured_source proc_desc source_typ source_expr) )
       in
       Option.map copy_into_source_opt ~f:(fun (copy_into, source_opt) ->
-          let copy_addr =
-            Option.value_exn (Stack.find_opt copied_var astate) |> ValueOrigin.value
-          in
           let astate' =
             Option.value_map source_addr_typ_opt ~default:astate
               ~f:(fun (source_addr, _, source_typ) ->
@@ -564,9 +580,10 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
             get_copied_and_source path rest_args node location from astate
           in
           if
-            is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
-              ~is_reached_through_pointer ~is_intermediate:false source_addr_typ_opt ~from
-              proc_lvalue_ref_parameters ~astates_before
+            is_copy_onto_itself astate copy_addr source_addr_typ_opt
+            || is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
+                 ~is_reached_through_pointer ~is_intermediate:false source_addr_typ_opt ~from
+                 proc_lvalue_ref_parameters ~astates_before
             || Typ.is_pointer_to_const source_typ
                && is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
                     ~is_reached_through_pointer ~is_intermediate:true source_addr_typ_opt ~from
