@@ -477,7 +477,7 @@ class MyValueOr {
     return x;
   }
 
-  void suppress_intentional_cpy_under_lock(Arr src) {
+  void cpy_never_read_under_lock_bad(Arr src) {
     auto l = lock();
     auto tgt = src;
   }

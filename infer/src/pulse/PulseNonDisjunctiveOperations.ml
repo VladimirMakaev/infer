@@ -295,13 +295,24 @@ let continue_fold_map astates ~init ~f =
 
 
 (* [astates_before] represents the state after we eval the args but before we apply the callee. This is needed so that we can distinguish if source points to an unowned address ( this, global or reference parameter) before the copy is executed. *)
-let is_address_reachable_from_unowned source_addr ~astates_before proc_lvalue_ref_parameters : bool
-    =
+let is_address_reachable_from_unowned ?(skip_model_fields = false) source_addr ~astates_before
+    proc_lvalue_ref_parameters : bool =
   List.exists astates_before ~f:(fun astate_before ->
       let reachable_addresses_from_source =
         let reachable =
           AbductiveDomain.reachable_addresses_from (Seq.return source_addr)
-            ~edge_filter:(function Dereference -> false | _ -> true)
+            ~edge_filter:(function
+              | Dereference ->
+                  false
+              | FieldAccess field ->
+                  (* the models of a copy share their internal values with the copied object,
+                     so these values do not tell whether the source is borrowed *)
+                  not
+                    ( skip_model_fields
+                    && Typ.Name.equal (Fieldname.get_class_name field)
+                         PulseOperations.pulse_model_type )
+              | ArrayAccess _ ->
+                  true )
             astate_before `Post
         in
         (* the values of array indices are not part of the source object, and constant indices in
@@ -334,8 +345,24 @@ let is_address_reachable_from_unowned source_addr ~astates_before proc_lvalue_re
         astate_before )
 
 
-let is_copied_from_address_reachable_from_unowned ~is_captured_by_ref ~is_reached_through_pointer
-    ~is_intermediate ~from source_addr_typ_opt proc_lvalue_ref_parameters ~astates_before =
+(* the expression of the source names an object that the procedure does not own *)
+let is_unowned_source_expr ~is_captured_by_ref ~is_reached_through_pointer ~astates_before
+    (source_addr, (source_expr : DecompilerExpr.t), _) =
+  match source_expr with
+  | SourceExpr ((PVar pvar, rev_accesses), _) ->
+      Pvar.is_this pvar || Pvar.is_global pvar || is_captured_by_ref pvar
+      || is_reached_through_pointer pvar rev_accesses source_addr ~astates_before
+  | SourceExpr ((ReturnValue (Call pname), _), _) when Procname.is_std_move pname ->
+      (* When [std::move] is used explicitly, we can say the source is owned. *)
+      false
+  | _ ->
+      (* When the source is unclear, we conservatively conclude it is unowned. *)
+      true
+
+
+let is_copied_from_address_reachable_from_unowned ?skip_model_fields ~is_captured_by_ref
+    ~is_reached_through_pointer ~is_intermediate ~from source_addr_typ_opt
+    proc_lvalue_ref_parameters ~astates_before =
   ( is_intermediate
   ||
   match (from : Attribute.CopyOrigin.t) with
@@ -343,19 +370,10 @@ let is_copied_from_address_reachable_from_unowned ~is_captured_by_ref ~is_reache
       true
   | CopyCtor | CopyInGetDefault ->
       false )
-  && Option.exists source_addr_typ_opt ~f:(fun (source_addr, source_expr, _) ->
-      ( match source_expr with
-        | DecompilerExpr.SourceExpr ((PVar pvar, rev_accesses), _) ->
-            Pvar.is_this pvar || Pvar.is_global pvar || is_captured_by_ref pvar
-            || is_reached_through_pointer pvar rev_accesses source_addr ~astates_before
-        | DecompilerExpr.SourceExpr ((ReturnValue (Call pname), _), _)
-          when Procname.is_std_move pname ->
-            (* When [std::move] is used explicitly, we can say the source is owned. *)
-            false
-        | _ ->
-            (* When the source is unclear, we conservatively conclude it is unowned. *)
-            true )
-      || is_address_reachable_from_unowned source_addr ~astates_before proc_lvalue_ref_parameters )
+  && Option.exists source_addr_typ_opt ~f:(fun ((source_addr, _, _) as source) ->
+      is_unowned_source_expr ~is_captured_by_ref ~is_reached_through_pointer ~astates_before source
+      || is_address_reachable_from_unowned ?skip_model_fields source_addr ~astates_before
+           proc_lvalue_ref_parameters )
 
 
 (* The attributes of a constructor are only captured when the translation unit uses it, so a
@@ -461,13 +479,12 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
 
 
 let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-    ~astates_before (astate_n, astate) =
+    ~is_field_source_reached_through_pointer proc_lvalue_ref_parameters integer_type_widths tenv
+    proc_desc node path location from args ~astates_before (astate_n, astate) =
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
-    when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
-         && not (NonDisjDomain.is_locked astate_n) ->
+    when not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type) ->
       let copied_var = Var.of_pvar copy_pvar in
       let get_copy_spec, astate, source_addr_typ_opt =
         get_copied_and_source path rest_args node location from astate
@@ -522,10 +539,16 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
               Some (IntoIntermediate {copied_var}, Some source_expr)
       in
       let copy_into_source_opt =
-        Option.filter copy_into_source_opt ~f:(fun (copy_into, _) ->
+        Option.filter copy_into_source_opt ~f:(fun (copy_into, source_opt) ->
             match (copy_into : Attribute.CopiedInto.t) with
             | IntoVar _ ->
+                (* judged when reported, against the reads after its locks are released *)
                 true
+            | IntoIntermediate _
+              when Option.is_none source_opt && NonDisjDomain.is_lock_held astate_n ->
+                (* the tests above did not find the source of this argument in the frame: while a
+                   lock is held, it may be a snapshot of the state the lock protects *)
+                false
             | IntoField _ | IntoIntermediate _ ->
                 not (is_const_captured_source proc_desc source_typ source_expr) )
       in
@@ -551,6 +574,20 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                 |> AddressAttributes.add_one copy_addr
                      (SourceOriginOfCopy {source= source_addr; is_unmovable_source}) )
           in
+          (* a copy of a source the frame owns cannot be a snapshot of shared state; a string copy's
+             model shares its source's internal values, which does not make it shared *)
+          let astate_n =
+            match (copy_into : Attribute.CopiedInto.t) with
+            | IntoVar {copied_var}
+              when NonDisjDomain.is_lock_held astate_n
+                   && ( Option.is_none source_opt
+                      || is_copied_from_address_reachable_from_unowned ~skip_model_fields:true
+                           ~is_captured_by_ref ~is_reached_through_pointer ~is_intermediate:true
+                           source_addr_typ_opt ~from proc_lvalue_ref_parameters ~astates_before ) ->
+                NonDisjDomain.protect_copy copied_var astate_n
+            | _ ->
+                astate_n
+          in
           ( NonDisjDomain.add_var copy_into ~copy_addr
               ~source_addr_opt:(Option.map source_addr_typ_opt ~f:fst3)
               (get_copy_spec source_opt) astate_n
@@ -571,15 +608,24 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                && is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
                     ~is_reached_through_pointer ~is_intermediate:true source_addr_typ_opt ~from
                     proc_lvalue_ref_parameters ~astates_before
+            || Option.exists source_addr_typ_opt ~f:(fun ((source_addr, _, _) as source) ->
+                is_unowned_source_expr ~is_captured_by_ref
+                  ~is_reached_through_pointer:is_field_source_reached_through_pointer
+                  ~astates_before source
+                || is_address_reachable_from_unowned ~skip_model_fields:true source_addr
+                     ~astates_before proc_lvalue_ref_parameters )
             || Option.exists source_addr_typ_opt ~f:(fun (_, source_expr, source_typ) ->
                 is_const_captured_source proc_desc source_typ source_expr )
             || is_unmovable_copy_into_conditional_result ~is_captured_by_ref
                  ~is_reached_through_pointer tenv proc_desc node from source_typ source_addr_typ_opt
                  proc_lvalue_ref_parameters ~astates_before
           then
-            (* An owning field needs its own value: a borrowed const source cannot be moved,
-               and replacing the field with a reference changes its ownership. An owned const
-               value is different, since its declaration can lose const before its last use. *)
+            (* An owning field needs its own value: a borrowed source cannot be moved, since its
+               owner may still read it, whether or not it is const, and replacing the field with a
+               reference changes its ownership. An owned const value is different, since its
+               declaration can lose const before its last use. A local that is itself a copy is
+               owned, although its model shares internal values with the object it was copied
+               from. *)
             None
           else
             let astate', source_addr_opt, source_expr_opt =
@@ -614,18 +660,26 @@ let get_copied_return_addr proc_desc path location copy_var astate =
   if AbstractValue.equal copy_addr return_addr then Some (copy_addr, astate) else None
 
 
-let add_copies_to_return integer_type_widths tenv proc_desc path location from args
-    (astate_n, astate) =
+let add_copies_to_return ~is_unowned_source integer_type_widths tenv proc_desc path location from
+    args (astate_n, astate) =
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | (Var copy_var, copy_type) :: (source_exp, source_typ) :: _
     when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
          && (not (Typ.is_pointer_to_smart_pointer copy_type))
          && (not (has_copy_in_name (Procdesc.get_proc_name proc_desc)))
-         && (not (NonDisjDomain.is_locked astate_n))
          && not (is_local_variable source_exp) ->
       let* copy_addr, astate = get_copied_return_addr proc_desc path location copy_var astate in
-      let+ astate, source = try_eval path location source_exp astate in
+      let* astate, source = try_eval path location source_exp astate in
+      (* the caller reads the returned copy after the guards of this procedure release the lock: a
+         copy of the state the lock protects is a snapshot *)
+      let+ () =
+        Option.some_if
+          (not
+             ( NonDisjDomain.is_lock_held astate_n
+             && is_unowned_source (source, Decompiler.find source astate, source_typ) ) )
+          ()
+      in
       let astate =
         AddressAttributes.add_copied_return copy_addr ~source
           ~is_const_ref:(Typ.is_const_reference_on_source source_typ)
@@ -647,8 +701,106 @@ let remove_optional_copies_to_return proc_desc path location pname args (astate_
       None
 
 
-let add_copies integer_type_widths tenv proc_desc node path location pname actuals ~astates_before
-    default =
+type ownership_tests =
+  { is_captured_by_ref: Pvar.t -> bool
+  ; is_reached_through_pointer:
+         Pvar.t
+      -> DecompilerExpr.access list
+      -> AbstractValue.t
+      -> astates_before:AbductiveDomain.t list
+      -> bool
+  ; is_field_source_reached_through_pointer:
+         Pvar.t
+      -> DecompilerExpr.access list
+      -> AbstractValue.t
+      -> astates_before:AbductiveDomain.t list
+      -> bool
+  ; proc_lvalue_ref_parameters: (Pvar.t * Typ.t) list }
+
+(* The object an accessor is called on can be a handle onto shared state: a pointer, a smart pointer,
+   an iterator, a view, or another object that holds a pointer. A container or a string owns what
+   its accessors return, whatever pointers its representation holds. *)
+let may_be_handle tenv (typ : Typ.t) =
+  match typ.desc with
+  | Tptr _ ->
+      true
+  | Tstruct name -> (
+      let qualified = String.lowercase (Typ.Name.name name) in
+      let qualified =
+        match String.lsplit2 qualified ~on:'<' with Some (prefix, _) -> prefix | None -> qualified
+      in
+      let last =
+        match String.rsplit2 qualified ~on:':' with Some (_, last) -> last | None -> qualified
+      in
+      if
+        List.exists ["ptr"; "iterator"; "view"; "span"; "handle"] ~f:(fun substring ->
+            String.is_substring last ~substring )
+      then true
+      else if
+        List.exists
+          [ "map"
+          ; "set"
+          ; "vector"
+          ; "string"
+          ; "list"
+          ; "deque"
+          ; "array"
+          ; "queue"
+          ; "stack"
+          ; "optional"
+          ; "tuple"
+          ; "pair"
+          ; "variant"
+          ; "function" ] ~f:(fun suffix -> String.is_suffix last ~suffix )
+      then false
+      else
+        match Tenv.lookup tenv name with
+        | Some {fields} ->
+            List.exists fields ~f:(fun (field : Struct.field) ->
+                match field.typ.Typ.desc with Tptr _ -> true | _ -> false )
+        | None ->
+            true )
+  | _ ->
+      false
+
+
+let declared_type proc_desc pvar =
+  let name = Pvar.get_name pvar in
+  match
+    List.find (Procdesc.get_formals proc_desc) ~f:(fun (formal, _, _) -> Mangled.equal formal name)
+  with
+  | Some (_, typ, _) ->
+      Some typ
+  | None -> (
+    match
+      List.find (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name= local} ->
+          Mangled.equal local name )
+    with
+    | Some {ProcAttributes.typ} ->
+        Some typ
+    | None ->
+        List.find_map (Procdesc.get_captured proc_desc) ~f:(fun {CapturedVar.pvar= captured; typ} ->
+            Option.some_if (Pvar.equal captured pvar) typ ) )
+
+
+let make_ownership_tests tenv proc_desc ~is_lock_held =
+  (* the receiver of the first accessor in the source expression can be a handle *)
+  let receiver_may_be_handle pvar (rev_accesses : DecompilerExpr.access list) =
+    let before_call =
+      List.take_while (List.rev rev_accesses) ~f:(function
+        | DecompilerExpr.MethodCall _ ->
+            false
+        | _ ->
+            true )
+    in
+    match (before_call, declared_type proc_desc pvar) with
+    | [], Some typ ->
+        may_be_handle tenv typ
+    | [Dereference], Some {Typ.desc= Tptr (typ, _)} ->
+        may_be_handle tenv typ
+    | _ ->
+        true
+  in
   let is_captured_by_ref =
     let captured_by_ref = Procdesc.get_captured_by_ref proc_desc in
     fun pvar -> List.mem captured_by_ref pvar ~equal:Pvar.equal
@@ -656,11 +808,22 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
   (* The decompiled source dereferences the value of [pvar] first when [pvar] holds a pointer, a
      reference, or a class object passed by value: only the latter, and rvalue references, are
      owned. *)
-  let is_reached_through_pointer =
+  let make_is_reached_through_pointer ~inside_owned_containers =
     let owned_pointers =
       Procdesc.get_passed_by_value_formals proc_desc
       @ List.filter (Procdesc.get_passed_by_ref_formals proc_desc) ~f:(fun (_, typ) ->
           Typ.is_rvalue_reference typ )
+      @
+      if inside_owned_containers then
+        (* A lambda owns the objects it captures by value, like a function its by-value
+           parameters; the body reaches them through a reference to the closure's copy. A captured
+           pointer is a copy of the pointer only. *)
+        List.filter_map (Procdesc.get_captured proc_desc)
+          ~f:(fun {CapturedVar.pvar; typ; capture_mode} ->
+            Option.some_if
+              (CapturedVar.equal_capture_mode capture_mode ByValue && Typ.is_reference typ)
+              (pvar, typ) )
+      else []
     in
     let is_local_variable pvar =
       Pvar.is_local pvar
@@ -674,8 +837,41 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
       (* the attribute is lost when the object is passed to some callees *)
       || ValueHistory.exists hist ~f:(function Allocation _ -> true | _ -> false)
     in
+    let is_model_field field =
+      Typ.Name.equal (Fieldname.get_class_name field) PulseOperations.pulse_model_type
+    in
+    (* The fields and array elements of [roots], and the arrays that back the modelled containers
+       among them: the elements of a local vector belong to the procedure as much as the vector
+       does. An iterator only points into its container, through another internal field. *)
+    let addresses_inside roots astate =
+      let rec walk ((plain, backing) as inside) = function
+        | [] ->
+            AbstractValue.Set.union plain backing
+        | (addr, is_backing_pointer) :: rest ->
+            let seen = if is_backing_pointer then backing else plain in
+            if AbstractValue.Set.mem addr seen then walk inside rest
+            else
+              let inside =
+                if is_backing_pointer then (plain, AbstractValue.Set.add addr backing)
+                else (AbstractValue.Set.add addr plain, backing)
+              in
+              Memory.fold_edges addr astate ~init:rest ~f:(fun rest (access, (dest, _)) ->
+                  match (access : Access.t) with
+                  | FieldAccess field ->
+                      (dest, Fieldname.equal field PulseModelsGenericArrayBackedCollection.field)
+                      :: rest
+                  | ArrayAccess _ ->
+                      (dest, false) :: rest
+                  | Dereference ->
+                      if is_backing_pointer then (dest, false) :: rest else rest )
+              |> walk inside
+      in
+      walk
+        (AbstractValue.Set.empty, AbstractValue.Set.empty)
+        (List.map roots ~f:(fun root -> (root, false)))
+    in
     (* the pointer may point inside an object that the procedure owns, e.g. [T* p = &local] or
-       [T* p = new T] *)
+       [T* p = new T], or, with [inside_owned_containers], [T& r = by_value_parameter] *)
     let is_inside_owned_object source_addr astate =
       let owned_roots =
         Stack.fold
@@ -688,47 +884,90 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
                     cell :: pointee :: roots
                 | _ ->
                     cell :: roots )
+            | ProgramVar pvar
+              when inside_owned_containers && List.Assoc.mem owned_pointers ~equal:Pvar.equal pvar
+              -> (
+              (* the object a by-value parameter points to belongs to the procedure *)
+              match Memory.find_edge_opt (ValueOrigin.value vo) Dereference astate with
+              | Some (pointee, _) ->
+                  pointee :: roots
+              | None ->
+                  roots )
             | _ ->
                 roots )
           astate []
       in
-      AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq owned_roots)
-        ~edge_filter:(function Dereference -> false | _ -> true)
-        astate `Post
+      ( if inside_owned_containers then addresses_inside owned_roots astate
+        else
+          AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq owned_roots)
+            ~edge_filter:(function Dereference -> false | _ -> true)
+            astate `Post )
       |> AbstractValue.Set.mem source_addr
     in
-    let is_model_field field =
-      Typ.Name.equal (Fieldname.get_class_name field) PulseOperations.pulse_model_type
-    in
+    (* Under a lock, the object an accessor returns is taken to be the shared state the lock
+       protects when the receiver can be a handle, such as a view, an iterator or a locked pointer,
+       even a local one. *)
     fun pvar (rev_accesses : DecompilerExpr.access list) source_addr ~astates_before ->
       (* the internal pointers of the modelled containers and smart pointers stay in the object *)
-      let derefs, _ =
-        List.fold (List.rev rev_accesses) ~init:(0, false)
-          ~f:(fun (derefs, after_model_field) (access : DecompilerExpr.access) ->
+      let derefs, method_calls, _ =
+        List.fold (List.rev rev_accesses) ~init:(0, 0, false)
+          ~f:(fun (derefs, method_calls, after_model_field) (access : DecompilerExpr.access) ->
             match access with
             | Dereference ->
-                ((if after_model_field then derefs else derefs + 1), false)
+                ((if after_model_field then derefs else derefs + 1), method_calls, false)
             | FieldAccess field ->
-                (derefs, is_model_field field)
-            | CaptureFieldAccess _ | ArrayAccess _ | MethodCall _ ->
-                (derefs, false) )
+                (derefs, method_calls, is_model_field field)
+            | MethodCall _ ->
+                (derefs, method_calls + 1, false)
+            | CaptureFieldAccess _ | ArrayAccess _ ->
+                (derefs, method_calls, false) )
       in
       let owned_derefs = if List.Assoc.mem owned_pointers ~equal:Pvar.equal pvar then 1 else 0 in
-      derefs > owned_derefs
+      ( derefs > owned_derefs
+      || (is_lock_held && method_calls > 0 && receiver_may_be_handle pvar rev_accesses) )
       && not (List.exists astates_before ~f:(is_inside_owned_object source_addr))
   in
+  let is_reached_through_pointer = make_is_reached_through_pointer ~inside_owned_containers:false in
+  (* A field copy keeps its advice when its source is inside an object the procedure owns. The
+     other copies keep the narrower test, under which they were already advised. *)
+  let is_field_source_reached_through_pointer =
+    make_is_reached_through_pointer ~inside_owned_containers:true
+  in
+  let proc_lvalue_ref_parameters =
+    Procdesc.get_passed_by_ref_formals proc_desc
+    |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
+  in
+  { is_captured_by_ref
+  ; is_reached_through_pointer
+  ; is_field_source_reached_through_pointer
+  ; proc_lvalue_ref_parameters }
+
+
+(* the source of a copy is not known to belong to this frame; a string copy's model shares its
+   source's internal values, which does not make it shared *)
+let is_unowned_source {is_captured_by_ref; is_reached_through_pointer; proc_lvalue_ref_parameters}
+    ~astates_before source =
+  is_copied_from_address_reachable_from_unowned ~skip_model_fields:true ~is_captured_by_ref
+    ~is_reached_through_pointer ~is_intermediate:true (Some source) ~from:CopyCtor
+    proc_lvalue_ref_parameters ~astates_before
+
+
+let add_copies
+    ( { is_captured_by_ref
+      ; is_reached_through_pointer
+      ; is_field_source_reached_through_pointer
+      ; proc_lvalue_ref_parameters } as ownership_tests ) integer_type_widths tenv proc_desc node
+    path location pname actuals ~astates_before default =
   let aux copy_check_fn args_map_fn default =
     Option.bind (copy_check_fn pname) ~f:(fun from ->
         let ( |-> ) = IOption.continue ~default in
         let args = args_map_fn actuals in
-        let proc_lvalue_ref_parameters =
-          Procdesc.get_passed_by_ref_formals proc_desc
-          |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
-        in
         add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-          ~astates_before default
-        |-> add_copies_to_return integer_type_widths tenv proc_desc path location from args
+          ~is_field_source_reached_through_pointer proc_lvalue_ref_parameters integer_type_widths
+          tenv proc_desc node path location from args ~astates_before default
+        |-> add_copies_to_return
+              ~is_unowned_source:(is_unowned_source ownership_tests ~astates_before)
+              integer_type_widths tenv proc_desc path location from args
         (* Ignore optional copies to return value to avoid false positives w.r.t. RVO/NRVO *)
         |-> remove_optional_copies_to_return proc_desc path location pname args )
   in
@@ -740,11 +979,150 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
   |-> aux (fun pname -> get_element_copy_by_optional pname actuals) Fn.id
 
 
-let is_lock pname =
+let is_struct_named ~suffix (typ : Typ.t) =
+  match typ.desc with
+  | Tstruct name | Tptr ({desc= Tstruct name}, _) ->
+      String.is_suffix (Typ.Name.name name) ~suffix
+  | _ ->
+      false
+
+
+let is_guard_type (typ : Typ.t) =
+  match typ.desc with
+  | Tstruct name | Tptr ({desc= Tstruct name}, _) ->
+      let name = String.lowercase (Typ.Name.name name) in
+      String.is_substring name ~substring:"lock" || String.is_substring name ~substring:"guard"
+  | _ ->
+      false
+
+
+(* A method of a mutex or of a synchronized object that locks it, or the constructor of a guard that
+   holds a mutex for its lifetime ([std::unique_lock], [std::scoped_lock] and [std::shared_lock]
+   end in [_lock], and so do their destructors). Another call whose name ends in [_lock] and that
+   returns an object other than a guard, e.g. [get_state_with_lock()], is a getter.
+   [std::weak_ptr::lock] makes a shared pointer, and a guard built with [std::defer_lock] does not
+   lock yet. *)
+let is_lock_acquisition pname actuals =
   let method_name = Procname.get_method pname in
-  String.equal method_name "lock" || String.equal method_name "rlock"
-  || String.is_suffix method_name ~suffix:"_lock"
-  || String.is_suffix method_name ~suffix:"_trylock"
+  let is_lock_name =
+    List.mem ["lock"; "rlock"; "wlock"; "ulock"; "lock_guard"] method_name ~equal:String.equal
+  in
+  ( is_lock_name
+  || ( String.is_suffix method_name ~suffix:"_lock"
+     || String.is_suffix method_name ~suffix:"_trylock" )
+     && (not (Procname.is_destructor pname))
+     && ( Procname.is_constructor pname
+        ||
+        match (IRAttributes.load pname, List.last actuals) with
+        | Some {ProcAttributes.has_added_return_param= true}, Some (_, returned) ->
+            is_guard_type returned
+        | _ ->
+            true ) )
+  && (not
+        (Option.exists (Procname.get_class_type_name pname) ~f:(fun name ->
+             String.is_suffix (Typ.Name.name name) ~suffix:"weak_ptr" ) ) )
+  && not (List.exists actuals ~f:(fun (_, typ) -> is_struct_named ~suffix:"defer_lock_t" typ))
+
+
+let is_lock_release pname =
+  let method_name = Procname.get_method pname in
+  String.is_prefix method_name ~prefix:"unlock" || String.is_suffix method_name ~suffix:"_unlock"
+
+
+(* the methods of a guard that hand its lock over or let it go *)
+let is_lock_handover pname =
+  Procname.is_cpp_assignment_operator pname
+  || List.mem ["swap"; "release"] (Procname.get_method pname) ~equal:String.equal
+
+
+(* A lock is named by the source expression of the object that holds it: a guard, or the mutex. It
+   is read off the expression and the decompiler without evaluating anything, which would allocate
+   abstract values. *)
+let rec lock_key_of_exp astate (exp : Exp.t) : DecompilerExpr.source_expr option =
+  match exp with
+  | Lvar pvar ->
+      Some (PVar pvar, [])
+  | Var id -> (
+    match PulseOperations.read_id id astate with
+    | Some (value, _) -> (
+      match Decompiler.find value astate with
+      | SourceExpr (source_expr, _) ->
+          Some source_expr
+      | Unknown _ ->
+          None )
+    | None ->
+        None )
+  | Lfield ({exp= base}, field, _) ->
+      Option.map (lock_key_of_exp astate base) ~f:(fun (root, rev_accesses) ->
+          (root, DecompilerExpr.FieldAccess field :: rev_accesses) )
+  | Cast (_, exp) ->
+      lock_key_of_exp astate exp
+  | _ ->
+      None
+
+
+let lock_key ~astates_before exp : DecompilerExpr.source_expr =
+  List.find_map astates_before ~f:(fun astate -> lock_key_of_exp astate exp)
+  |> Option.value ~default:(DecompilerExpr.Block "unknown lock", [])
+
+
+(* Where the key model cannot follow a release, it fails closed: the copies the lock may protect are
+   taken to be snapshots from then on. *)
+let record_lock_events path pname actuals ~astates_before astate_n =
+  let timestamp = path.PathContext.timestamp in
+  let key exp = lock_key ~astates_before exp in
+  let is_lock_held = NonDisjDomain.is_lock_held astate_n in
+  let is_method_of (typ : Typ.t) =
+    match typ.desc with
+    | Tptr ({desc= Tstruct name}, _) ->
+        Option.exists (Procname.get_class_type_name pname) ~f:(Typ.Name.equal name)
+    | _ ->
+        false
+  in
+  match actuals with
+  | (target, _) :: (source, source_typ) :: _
+    when Procname.is_constructor pname && is_method_of source_typ ->
+      (* a copy or move constructor, e.g. of a guard from the temporary an acquisition returns: it
+         takes the lock over and is not an acquisition itself *)
+      if is_lock_held then NonDisjDomain.transfer_lock ~from:(key source) ~to_:(key target) astate_n
+      else astate_n
+  | (receiver, _) :: _ when is_lock_acquisition pname actuals ->
+      (* the guard a constructor builds, the one an acquisition returns, or the mutex itself *)
+      let holder =
+        match (IRAttributes.load pname, List.last actuals) with
+        | ( Some {ProcAttributes.has_added_return_param= true}
+          , Some (returned, {Typ.desc= Tptr ({desc= Tstruct _}, _)}) )
+          when not (Procname.is_constructor pname) ->
+            returned
+        | _ ->
+            receiver
+      in
+      NonDisjDomain.acquire_lock (key holder) astate_n
+  | _ when not is_lock_held ->
+      astate_n
+  | (receiver, _) :: _ when is_lock_release pname ->
+      NonDisjDomain.unlock timestamp (key receiver) astate_n
+  | (receiver, _) :: _ when Procname.is_destructor pname ->
+      NonDisjDomain.release_lock timestamp (key receiver) astate_n
+  | _ ->
+      (* A call may release a lock and take it again, as a wait does, when it receives its holder or
+         an object the holder is reached from: a guard handed to a callee, [this] for [this->mu_].
+         The guard's own accessors do not, but its assignment, [swap] and [release] do. *)
+      let roots =
+        List.filter_map actuals ~f:(fun (actual, (typ : Typ.t)) ->
+            match typ.desc with
+            | Tptr _ ->
+                let root = key actual in
+                if
+                  is_method_of typ
+                  && (not (is_lock_handover pname))
+                  && NonDisjDomain.holds_lock root astate_n
+                then None
+                else Some root
+            | _ ->
+                None )
+      in
+      NonDisjDomain.may_release_locks timestamp ~roots astate_n
 
 
 let get_copied_into copied_var : Attribute.CopiedInto.t =
@@ -806,50 +1184,73 @@ let mark_copies_of_shared_object ~address astate astate_n =
               astate_n ) )
 
 
-let add_copied_return node path location pname actuals (astate_n, astate) =
+let add_copied_return ownership_tests ~astates_before node path location pname actuals
+    (astate_n, astate) =
   let open IOption.Let_syntax in
-  if is_lock pname then Some (NonDisjDomain.set_locked astate_n, astate)
-  else if not (NonDisjDomain.is_locked astate_n) then
-    match (IRAttributes.load pname, List.last actuals) with
-    | Some attrs, Some ((Exp.Lvar ret_pvar as ret), copy_type) when attrs.has_added_return_param ->
-        let copied_var = Var.of_pvar ret_pvar in
-        if is_copy_into_local copied_var then
-          let* astate, ret_addr = try_eval path location ret astate in
-          let+ source, is_const_ref, from, copied_location =
-            AddressAttributes.get_copied_return ret_addr astate
-          in
-          let into = get_copied_into copied_var in
-          let source_opt =
-            match Decompiler.find source astate with
-            | SourceExpr (source_expr, _) ->
-                Some source_expr
-            | _ ->
-                None
-          in
-          let astate =
-            AddressAttributes.remove_copied_return ret_addr astate
-            |> AddressAttributes.add_one source (CopiedInto into)
-            |> AddressAttributes.add_one ret_addr
-                 (SourceOriginOfCopy {source; is_unmovable_source= is_const_ref})
-          in
-          let astate_n =
-            NonDisjDomain.add_var into ~copy_addr:ret_addr ~source_addr_opt:(Some source)
-              (Copied
-                 { heap= (astate.post :> BaseDomain.t).heap
-                 ; source_typ= Some (Typ.strip_ptr copy_type)
-                 ; source_opt
-                 ; node
-                 ; location
-                 ; copied_location= Some (pname, copied_location)
-                 ; from
-                 ; timestamp= path.PathContext.timestamp } )
-              astate_n
-          in
-          (astate_n, astate)
-        else None
-    | _, _ ->
-        None
-  else None
+  let is_unowned source astate =
+    is_unowned_source ownership_tests ~astates_before
+      (source, Decompiler.find source astate, StdTyp.void)
+  in
+  match (IRAttributes.load pname, List.last actuals) with
+  | Some attrs, Some (ret, _)
+    when attrs.has_added_return_param
+         && (not
+               ( match ret with
+               | Exp.Lvar ret_pvar ->
+                   is_copy_into_local (Var.of_pvar ret_pvar)
+               | _ ->
+                   false ) )
+         && NonDisjDomain.is_lock_held astate_n ->
+      (* The callee, e.g. the callback of a helper that runs it under a lock, returns a copy of the
+         shared state while this procedure holds the lock, and the copy is not kept in a local
+         variable: it goes on to the caller, which reads it after the lock is released. *)
+      let* astate, ret_addr = try_eval path location ret astate in
+      let* source, _, _, _ = AddressAttributes.get_copied_return ret_addr astate in
+      let+ () = Option.some_if (is_unowned source astate) () in
+      (astate_n, AddressAttributes.remove_copied_return ret_addr astate)
+  | Some attrs, Some ((Exp.Lvar ret_pvar as ret), copy_type) when attrs.has_added_return_param ->
+      let copied_var = Var.of_pvar ret_pvar in
+      if is_copy_into_local copied_var then
+        let* astate, ret_addr = try_eval path location ret astate in
+        let+ source, is_const_ref, from, copied_location =
+          AddressAttributes.get_copied_return ret_addr astate
+        in
+        let into = get_copied_into copied_var in
+        let source_opt =
+          match Decompiler.find source astate with
+          | SourceExpr (source_expr, _) ->
+              Some source_expr
+          | _ ->
+              None
+        in
+        let astate =
+          AddressAttributes.remove_copied_return ret_addr astate
+          |> AddressAttributes.add_one source (CopiedInto into)
+          |> AddressAttributes.add_one ret_addr
+               (SourceOriginOfCopy {source; is_unmovable_source= is_const_ref})
+        in
+        let astate_n =
+          NonDisjDomain.add_var into ~copy_addr:ret_addr ~source_addr_opt:(Some source)
+            (Copied
+               { heap= (astate.post :> BaseDomain.t).heap
+               ; source_typ= Some (Typ.strip_ptr copy_type)
+               ; source_opt
+               ; node
+               ; location
+               ; copied_location= Some (pname, copied_location)
+               ; from
+               ; timestamp= path.PathContext.timestamp } )
+            astate_n
+        in
+        let astate_n =
+          if NonDisjDomain.is_lock_held astate_n && is_unowned source astate then
+            NonDisjDomain.protect_copy copied_var astate_n
+          else astate_n
+        in
+        (astate_n, astate)
+      else None
+  | _, _ ->
+      None
 
 
 let is_alive_variable var astate =
@@ -933,12 +1334,16 @@ let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~as
         | _ ->
             astate_n
       in
+      let astate_n = record_lock_events path pname actuals ~astates_before astate_n in
+      let ownership_tests =
+        make_ownership_tests tenv proc_desc ~is_lock_held:(NonDisjDomain.is_lock_held astate_n)
+      in
       continue_fold_map astates ~init:astate_n ~f:(fun astate_n astate ->
           let default = (astate_n, astate) in
           let ( |-> ) = IOption.continue ~default in
-          add_copies integer_type_widths tenv proc_desc node path loc pname actuals ~astates_before
-            default
-          |-> add_copied_return node path loc pname actuals
+          add_copies ownership_tests integer_type_widths tenv proc_desc node path loc pname actuals
+            ~astates_before default
+          |-> add_copied_return ownership_tests ~astates_before node path loc pname actuals
           |-> mark_copies_of_moved_sources path loc pname actuals )
   | _ ->
       (astate_n, astates)

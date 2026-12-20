@@ -192,7 +192,124 @@ module ReachedEnd = AbstractDomain.FiniteSet (CopyVar)
 (** the intermediates whose source is used by another argument of the call they are passed to *)
 module SharedIntermediates = AbstractDomain.FiniteSet (Var)
 
-module Locked = AbstractDomain.BooleanOr
+(** The locks the procedure holds, and the copies of shared state taken under them. Such a copy that
+    is read after one of its locks is released is a snapshot, which a reference could not replace.
+*)
+module Locks = struct
+  (** a lock, named by the object that holds it: a guard, or the mutex itself *)
+  module Key = struct
+    type t = DecompilerExpr.source_expr [@@deriving compare]
+
+    let pp = DecompilerExpr.pp_source_expr
+  end
+
+  module Keys = AbstractDomain.FiniteSet (Key)
+
+  module Timestamps = AbstractDomain.FiniteSet (struct
+    type t = Timestamp.t [@@deriving compare]
+
+    let pp = Timestamp.pp
+  end)
+
+  (** the locks held when the copy in the variable was taken *)
+  module Protected = AbstractDomain.Map (Var) (Keys)
+
+  (** when those locks were released afterwards *)
+  module Released = AbstractDomain.Map (Var) (Timestamps)
+
+  (** [held] are the locks held on some path: a release on one path leaves the others' holds *)
+  type t = {held: Keys.t; protected: Protected.t; released: Released.t} [@@deriving abstract_domain]
+
+  let pp fmt {held; protected; released} =
+    F.fprintf fmt "@[held: %a,@ protected copies: %a,@ released after: %a@]" Keys.pp held
+      Protected.pp protected Released.pp released
+
+
+  let bottom = {held= Keys.empty; protected= Protected.empty; released= Released.empty}
+
+  let is_bottom {held; protected; released} =
+    Keys.is_empty held && Protected.is_bottom protected && Released.is_bottom released
+
+
+  let is_held {held} = not (Keys.is_empty held)
+
+  let acquire key locks = {locks with held= Keys.add key locks.held}
+
+  (** the locks in [keys] may be released at [timestamp]: the copies they protect are snapshots when
+      read afterwards *)
+  let stamp timestamp keys ({protected; released} as locks) =
+    if Keys.is_empty keys then locks
+    else
+      let released =
+        Protected.fold
+          (fun var protectors released ->
+            if Keys.is_empty (Keys.inter keys protectors) then released
+            else
+              let timestamps =
+                Released.find_opt var released |> Option.value ~default:Timestamps.empty
+              in
+              Released.add var (Timestamps.add timestamp timestamps) released )
+          protected released
+      in
+      {locks with released}
+
+
+  let held_among keys {held} = Keys.inter keys held
+
+  (** only the object that holds a lock releases it *)
+  let release timestamp key locks =
+    let keys = held_among (Keys.singleton key) locks in
+    {(stamp timestamp keys locks) with held= Keys.diff locks.held keys}
+
+
+  (** an unlock through a name that holds no lock, e.g. another name for the same mutex, may release
+      any of them *)
+  let unlock timestamp key locks =
+    if Keys.mem key locks.held then release timestamp key locks
+    else stamp timestamp locks.held locks
+
+
+  (** a call that may release the locks and take them again before returning, e.g. a wait or a
+      callee handed the guard: the copies made before are snapshots, the later ones stay protected
+  *)
+  let wait timestamp keys locks = stamp timestamp (held_among keys locks) locks
+
+  (** the held locks whose holder is reached from [root], e.g. [this->mu_] from [this] *)
+  let rooted_at ((_, root_rev_accesses) as root : DecompilerExpr.source_expr) {held} =
+    Keys.filter
+      (fun ((base, rev_accesses) : Key.t) ->
+        let extra = List.length rev_accesses - List.length root_rev_accesses in
+        Int.(extra >= 0) && Int.equal (Key.compare root (base, List.drop rev_accesses extra)) 0 )
+      held
+
+
+  (** a guard takes the lock over from another, e.g. a temporary returned by an acquisition, whose
+      destruction then releases nothing *)
+  let transfer ~from ~to_ ({held; protected} as locks) =
+    if Keys.mem from held then
+      let replace keys =
+        if Keys.mem from keys then Keys.add to_ (Keys.remove from keys) else keys
+      in
+      { locks with
+        held= replace held
+      ; protected=
+          Protected.fold
+            (fun var keys acc -> Protected.add var (replace keys) acc)
+            protected Protected.empty }
+    else locks
+
+
+  let protect var ({held; protected} as locks) =
+    if Keys.is_empty held then locks
+    else
+      let keys = Protected.find_opt var protected |> Option.value ~default:Keys.empty in
+      {locks with protected= Protected.add var (Keys.union keys held) protected}
+
+
+  let released_after var {released} =
+    Released.find_opt var released |> Option.value ~default:Timestamps.empty
+end
+
 module TrackedLoc = AbstractDomain.FiniteMultiMap (Location) (Timestamp)
 
 module CapturedSource = struct
@@ -322,7 +439,7 @@ module IntraDomElt = struct
     ; closure_captures: ClosureCaptures.t
     ; escaped_sources: CapturedSources.t
     ; escaped_copies: EscapedCopies.t
-    ; locked: Locked.t
+    ; locks: Locks.t
     ; loads: Loads.t
     ; stores: Stores.t
     ; passed_to: PassedTo.t
@@ -340,7 +457,7 @@ module IntraDomElt = struct
       ; closure_captures
       ; escaped_sources
       ; escaped_copies
-      ; locked
+      ; locks
       ; loads
       ; passed_to
       ; reached_end
@@ -349,11 +466,11 @@ module IntraDomElt = struct
       ; suspensions } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
-       %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
+       %a@],@ @[locks: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
        intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
        @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
-      Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
+      Captured.pp captured Locks.pp locks Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
       intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
       escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
@@ -367,7 +484,7 @@ module IntraDomElt = struct
     ; closure_captures= ClosureCaptures.bottom
     ; escaped_sources= CapturedSources.empty
     ; escaped_copies= EscapedCopies.empty
-    ; locked= Locked.bottom
+    ; locks= Locks.bottom
     ; loads= Loads.bottom
     ; stores= Stores.bottom
     ; passed_to= PassedTo.bottom
@@ -385,7 +502,7 @@ module IntraDomElt = struct
       ; closure_captures
       ; escaped_sources
       ; escaped_copies
-      ; locked
+      ; locks
       ; loads
       ; stores
       ; passed_to
@@ -399,7 +516,7 @@ module IntraDomElt = struct
     && SharedIntermediates.is_bottom intermediates_with_moved_source
     && ParameterMap.is_bottom parameter_map
     && DestructorChecked.is_bottom destructor_checked
-    && Captured.is_bottom captured && Locked.is_bottom locked && Loads.is_bottom loads
+    && Captured.is_bottom captured && Locks.is_bottom locks && Loads.is_bottom loads
     && Stores.is_bottom stores && PassedTo.is_bottom passed_to
     && ClosureCaptures.is_bottom closure_captures
     && CapturedSources.is_bottom escaped_sources
@@ -560,7 +677,8 @@ module IntraDomElt = struct
         ; reached_end
         ; shared_intermediates
         ; intermediates_with_moved_source
-        ; suspensions } as astate_n ) =
+        ; suspensions
+        ; locks } as astate_n ) =
     let modified =
       CopyMap.fold
         (fun CopyVar.{copied_into} (copy_spec : CopySpec.t) acc ->
@@ -666,6 +784,15 @@ module IntraDomElt = struct
                Each condition is load-bearing: a synchronous function cannot be interrupted, a
                source the frame owns cannot change under it, and a copy that is not read after the
                suspension could have been a reference after all. *)
+            acc
+        | IntoVar {copied_var}, Copied {timestamp= copied_timestamp}
+          when Locks.Timestamps.exists
+                 (fun (release : Timestamp.t) ->
+                   (copied_timestamp :> int) < (release :> int) && is_read_after release copied_var )
+                 (Locks.released_after copied_var locks) ->
+            (* The copy is taken from shared state while a lock is held, and read after that lock is
+               released: it is a snapshot, and a reference would read the state unprotected. A copy
+               that is only read while its locks are still held could have been a reference. *)
             acc
         | _, Copied {node; location; copied_location; source_typ; source_opt; from} ->
             (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
@@ -975,9 +1102,33 @@ module IntraDomElt = struct
       |> record_capture_uses loc timestamp ~escapes:true escaped_sources astate
 
 
-  let set_locked astate_n = {astate_n with locked= true}
+  let acquire_lock key astate_n = {astate_n with locks= Locks.acquire key astate_n.locks}
 
-  let is_locked {locked} = locked
+  let release_lock timestamp key astate_n =
+    {astate_n with locks= Locks.release timestamp key astate_n.locks}
+
+
+  let unlock timestamp key astate_n =
+    {astate_n with locks= Locks.unlock timestamp key astate_n.locks}
+
+
+  let may_release_locks timestamp ~roots astate_n =
+    let keys =
+      List.fold roots ~init:Locks.Keys.empty ~f:(fun keys root ->
+          Locks.Keys.union keys (Locks.rooted_at root astate_n.locks) )
+    in
+    {astate_n with locks= Locks.wait timestamp keys astate_n.locks}
+
+
+  let holds_lock key {locks} = Locks.Keys.mem key locks.Locks.held
+
+  let transfer_lock ~from ~to_ astate_n =
+    {astate_n with locks= Locks.transfer ~from ~to_ astate_n.locks}
+
+
+  let protect_copy var astate_n = {astate_n with locks= Locks.protect var astate_n.locks}
+
+  let is_lock_held {locks} = Locks.is_held locks
 
   let set_load loc tstamp ident var astate_n =
     {astate_n with loads= Loads.add loc tstamp ident var astate_n.loads}
@@ -1097,9 +1248,21 @@ module IntraDom = struct
       (IntraDomElt.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate)
 
 
-  let set_locked = map IntraDomElt.set_locked
+  let acquire_lock key = map (IntraDomElt.acquire_lock key)
 
-  let is_locked = function Top -> true | NonTop elt -> IntraDomElt.is_locked elt
+  let release_lock timestamp key = map (IntraDomElt.release_lock timestamp key)
+
+  let unlock timestamp key = map (IntraDomElt.unlock timestamp key)
+
+  let may_release_locks timestamp ~roots = map (IntraDomElt.may_release_locks timestamp ~roots)
+
+  let holds_lock key = get ~default:false (IntraDomElt.holds_lock key)
+
+  let transfer_lock ~from ~to_ = map (IntraDomElt.transfer_lock ~from ~to_)
+
+  let protect_copy var = map (IntraDomElt.protect_copy var)
+
+  let is_lock_held = get ~default:true IntraDomElt.is_lock_held
 
   let set_load loc tstamp ident var = map (IntraDomElt.set_load loc tstamp ident var)
 
@@ -1336,9 +1499,21 @@ let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect a
     (IntraDom.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate)
 
 
-let set_locked = map_intra IntraDom.set_locked
+let acquire_lock key = map_intra (IntraDom.acquire_lock key)
 
-let is_locked {intra} = IntraDom.is_locked intra
+let release_lock timestamp key = map_intra (IntraDom.release_lock timestamp key)
+
+let unlock timestamp key = map_intra (IntraDom.unlock timestamp key)
+
+let may_release_locks timestamp ~roots = map_intra (IntraDom.may_release_locks timestamp ~roots)
+
+let holds_lock key {intra} = IntraDom.holds_lock key intra
+
+let transfer_lock ~from ~to_ = map_intra (IntraDom.transfer_lock ~from ~to_)
+
+let protect_copy var = map_intra (IntraDom.protect_copy var)
+
+let is_lock_held {intra} = IntraDom.is_lock_held intra
 
 let set_load loc tstamp ident var astate_n =
   if Ident.is_none ident then astate_n
