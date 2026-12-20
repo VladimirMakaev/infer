@@ -254,4 +254,8 @@ val forget_function_applications_equal_to : Var.t -> t -> t
 (** forget that [v] is the result of applying some unknown function to some arguments, so that
     applying the same function to the same arguments again does not yield [v] *)
 
+val fold_function_application_actuals : (t, Var.t, 'acc) Container.fold
+(** the variables passed as arguments to the unknown functions whose applications the formula
+    records, e.g. [x] in [f(x) = y] *)
+
 val join : t -> t -> t

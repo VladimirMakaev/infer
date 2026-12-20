@@ -461,8 +461,8 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
 
 
 let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-    ~astates_before (astate_n, astate) =
+    ~is_reached_through_borrowed_pointer proc_lvalue_ref_parameters integer_type_widths tenv
+    proc_desc node path location from args ~astates_before (astate_n, astate) =
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
@@ -487,10 +487,22 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
         match (source_expr : DecompilerExpr.t) with
         | SourceExpr (source_expr, _) when is_copy_into_local copied_var ->
             (* case 1: we copy into a local variable that occurs in the code with a known source  *)
+            let is_borrowed_move_source () =
+              (* the advice is to move from the source, so the source must be an object this
+                 procedure owns, wherever the pointer it is reached through points *)
+              NonDisjDomain.copy_remedy_is_a_move ~from ~copied_into:(IntoVar {copied_var}) node
+              &&
+              match (source_expr, source_addr_typ_opt) with
+              | (PVar pvar, rev_accesses), Some (source_addr, _, _) ->
+                  is_reached_through_borrowed_pointer pvar rev_accesses source_addr ~astates_before
+              | _ ->
+                  false
+            in
             if
               is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
                 ~is_reached_through_pointer ~is_intermediate:false source_addr_typ_opt ~from
                 proc_lvalue_ref_parameters ~astates_before
+              || is_borrowed_move_source ()
             then None
             else Some (IntoVar {copied_var}, Some source_expr)
         | SourceExpr (((PVar pvar, _) as source_expr), _) ->
@@ -656,12 +668,7 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
   (* The decompiled source dereferences the value of [pvar] first when [pvar] holds a pointer, a
      reference, or a class object passed by value: only the latter, and rvalue references, are
      owned. *)
-  let is_reached_through_pointer =
-    let owned_pointers =
-      Procdesc.get_passed_by_value_formals proc_desc
-      @ List.filter (Procdesc.get_passed_by_ref_formals proc_desc) ~f:(fun (_, typ) ->
-          Typ.is_rvalue_reference typ )
-    in
+  let reached_through_pointer ~owned_pointers =
     let is_local_variable pvar =
       Pvar.is_local pvar
       && (not (Pvar.is_frontend_tmp pvar))
@@ -717,6 +724,19 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
       derefs > owned_derefs
       && not (List.exists astates_before ~f:(is_inside_owned_object source_addr))
   in
+  let owned_pointers =
+    Procdesc.get_passed_by_value_formals proc_desc
+    @ List.filter (Procdesc.get_passed_by_ref_formals proc_desc) ~f:(fun (_, typ) ->
+        Typ.is_rvalue_reference typ )
+  in
+  let is_reached_through_pointer = reached_through_pointer ~owned_pointers in
+  (* a pointer passed by value is the caller's: only what it points to inside an object of this
+     procedure is owned, e.g. after [p = &local] *)
+  let is_reached_through_borrowed_pointer =
+    reached_through_pointer
+      ~owned_pointers:
+        (List.filter owned_pointers ~f:(fun (_, typ) -> not (Typ.is_strong_pointer typ)))
+  in
   let aux copy_check_fn args_map_fn default =
     Option.bind (copy_check_fn pname) ~f:(fun from ->
         let ( |-> ) = IOption.continue ~default in
@@ -726,8 +746,8 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
           |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
         in
         add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-          ~astates_before default
+          ~is_reached_through_borrowed_pointer proc_lvalue_ref_parameters integer_type_widths tenv
+          proc_desc node path location from args ~astates_before default
         |-> add_copies_to_return integer_type_widths tenv proc_desc path location from args
         (* Ignore optional copies to return value to avoid false positives w.r.t. RVO/NRVO *)
         |-> remove_optional_copies_to_return proc_desc path location pname args )

@@ -35,6 +35,12 @@ module PathContext = PulsePathContext
 *)
 open AbstractDomain.Types
 
+let copy_remedy_is_a_move ~from ~copied_into node =
+  PulseDiagnostic.unnecessary_copy_remedy_is_a_move ~from ~copied_into
+    ~in_conditional_arm:
+      (Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node) (Stmt_node ConditionalStmtBranch))
+
+
 module MakeDomainFromTotalOrder (M : AbstractDomain.Comparable) = struct
   type t = M.t
 
@@ -469,6 +475,49 @@ module IntraDomElt = struct
                 {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
           | _ ->
               copy_spec )
+        copy_map
+    in
+    {astate_n with copy_map}
+
+
+  (* copies made here into a local from a variable or a part of it, whose remedy is to move from
+     that source, which stays right only as long as nothing reads the source; a copy made by a
+     callee, e.g. into its return value, is about the callee's source *)
+  let get_move_advice_sources {copy_map} =
+    CopyMap.fold
+      (fun CopyVar.{copied_into; source_addr_opt} (spec : CopySpec.t) sources ->
+        match (copied_into, source_addr_opt, spec) with
+        | ( IntoVar _
+          , Some source
+          , Copied {node; from; source_opt= Some (PVar _, _); copied_location= None} )
+          when copy_remedy_is_a_move ~from ~copied_into node ->
+            (copied_into, source) :: sources
+        | _ ->
+            sources )
+      copy_map []
+
+
+  let mark_move_source_read ~get_repr ~copied_into ~source ({copy_map} as astate_n) =
+    let copy_map =
+      CopyMap.mapi
+        (fun CopyVar.{copied_into= into; source_addr_opt} (spec : CopySpec.t) : CopySpec.t ->
+          match spec with
+          | Copied
+              { source_typ
+              ; source_opt
+              ; node
+              ; location
+              ; copied_location
+              ; from
+              ; timestamp= copied_timestamp }
+            when Attribute.CopiedInto.equal into copied_into
+                 && Option.exists source_addr_opt ~f:(fun addr ->
+                     AbstractValue.equal (get_repr addr) (get_repr source) )
+                 && copy_remedy_is_a_move ~from ~copied_into node ->
+              Modified
+                {source_typ; source_opt; node; location; copied_location; from; copied_timestamp}
+          | _ ->
+              spec )
         copy_map
     in
     {astate_n with copy_map}
@@ -1043,6 +1092,12 @@ module IntraDom = struct
 
   let mark_copies_into_var_as_modified var = map (IntraDomElt.mark_copies_into_var_as_modified var)
 
+  let get_move_advice_sources = get ~default:[] IntraDomElt.get_move_advice_sources
+
+  let mark_move_source_read ~get_repr ~copied_into ~source =
+    map (IntraDomElt.mark_move_source_read ~get_repr ~copied_into ~source)
+
+
   let get_unmodified_copy_vars = get ~default:[] IntraDomElt.get_unmodified_copy_vars
 
   let mark_parameter_as_modified ~is_modified ~var =
@@ -1280,6 +1335,87 @@ let mark_copy_as_modified ?reached_end ?copy_addr ?get_repr ~is_modified ~copied
 
 
 let mark_copies_into_var_as_modified var = map_intra (IntraDom.mark_copies_into_var_as_modified var)
+
+(* only the copies made on the path of [astate]: a read on this path says nothing about the copies
+   made on other paths *)
+let move_advice_sources_on_path astate {intra} =
+  IntraDom.get_move_advice_sources intra
+  |> List.filter ~f:(fun (copied_into, source) ->
+      AbductiveDomain.AddressAttributes.get_copied_into source astate
+      |> Option.exists ~f:(Attribute.CopiedInto.equal copied_into) )
+
+
+type move_sources = (Attribute.CopiedInto.t * AbstractValue.t) list
+
+let no_move_sources = []
+
+let is_empty_move_sources = List.is_empty
+
+let mark_move_sources_read ?sources ?destroyed ?(looked_into = []) ?(handed_over = []) astate
+    non_disj =
+  match
+    match sources with
+    | Some sources ->
+        sources
+    | None ->
+        move_advice_sources_on_path astate non_disj
+  with
+  | [] ->
+      non_disj
+  | sources ->
+      let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+      let is_part : Access.t -> bool = function
+        | FieldAccess field ->
+            (* the fields Pulse's models add hold values, e.g. the length of a string, which a copy
+               shares with its source, not parts of the object *)
+            not (Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class)
+        | ArrayAccess _ ->
+            true
+        | Dereference ->
+            false
+      in
+      (* the values reachable from [addrs] *)
+      let reach ?(edge_filter = fun _ -> true) addrs =
+        let rec aux reached = function
+          | [] ->
+              reached
+          | addr :: to_visit ->
+              if AbstractValue.Set.mem addr reached then aux reached to_visit
+              else
+                AbductiveDomain.Memory.fold_edges addr astate ~init:to_visit
+                  ~f:(fun to_visit (access, (dest, _)) ->
+                    if edge_filter access then get_repr dest :: to_visit else to_visit )
+                |> aux (AbstractValue.Set.add addr reached)
+        in
+        aux AbstractValue.Set.empty (List.map addrs ~f:get_repr)
+      in
+      (* destroying an object reads it, and its parts, only to release them, which a moved-from
+         object allows; what the destructor reads through the references it holds is read *)
+      let not_destroyed =
+        match destroyed with
+        | None ->
+            Fn.const true
+        | Some destroyed ->
+            let destroyed_parts = reach ~edge_filter:is_part [destroyed] in
+            fun value -> not (AbstractValue.Set.mem value destroyed_parts)
+      in
+      let looked_into = List.map looked_into ~f:get_repr |> List.filter ~f:not_destroyed in
+      let handed_over = List.map handed_over ~f:get_repr |> List.filter ~f:not_destroyed in
+      let reads = looked_into @ handed_over in
+      let reached_from_handed_over = lazy (reach handed_over) in
+      List.fold sources ~init:non_disj ~f:(fun non_disj (copied_into, source) ->
+          let source = get_repr source in
+          let is_read =
+            (let parts = reach ~edge_filter:is_part [source] in
+             List.exists reads ~f:(fun read -> AbstractValue.Set.mem read parts) )
+            || AbstractValue.Set.mem source (Lazy.force reached_from_handed_over)
+          in
+          if is_read then (
+            Logging.d_printfln_escaped "source %a of the copy into %a is read here" AbstractValue.pp
+              source Attribute.CopiedInto.pp copied_into ;
+            map_intra (IntraDom.mark_move_source_read ~get_repr ~copied_into ~source) non_disj )
+          else non_disj )
+
 
 let get_unmodified_copy_vars {intra} = IntraDom.get_unmodified_copy_vars intra
 

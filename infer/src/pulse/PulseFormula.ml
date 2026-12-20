@@ -1453,6 +1453,24 @@ let forget_function_applications_equal_to v formula =
   if phys_equal phi formula.phi then formula else {formula with phi}
 
 
+let fold_function_application_actuals {phi} ~init ~f =
+  Formula.term_eqs_fold
+    (fun (t : Term.t) _ acc ->
+      match t with
+      | FunctionApplication {actuals} ->
+          List.fold actuals ~init:acc ~f:(fun acc (actual : Term.t) ->
+              match actual with
+              | Var v ->
+                  f acc v
+              | Linear l ->
+                  Option.value_map (LinArith.get_as_var l) ~default:acc ~f:(f acc)
+              | _ ->
+                  acc )
+      | _ ->
+          acc )
+    phi init
+
+
 (* This relies on the idea that two formulas for the same procedure must be different only because
    the path conditions are different. All other variables not involved in the path conditions are
    the results of being created fresh to hold some intermediate values created by the program and so

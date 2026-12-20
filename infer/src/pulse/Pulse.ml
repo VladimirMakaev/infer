@@ -1718,6 +1718,24 @@ module PulseTransferFunctions = struct
             in
             PulseOperations.conservatively_initialize_args arg_values astate
           in
+          let non_disj =
+            (* a model of a const member function, e.g. [size()], observes the object it is called
+               on even when it reads none of its fields *)
+            match func_args with
+            | {FuncArg.arg_payload= receiver} :: _ when not path.PathContext.is_non_disj ->
+                let sources = NonDisjDomain.move_advice_sources_on_path astate non_disj in
+                if
+                  (not (NonDisjDomain.is_empty_move_sources sources))
+                  && Option.exists (IRAttributes.load callee_procname) ~f:(fun attrs ->
+                      attrs.ProcAttributes.is_cpp_const_member_fun )
+                then
+                  NonDisjDomain.mark_move_sources_read ~sources
+                    ~looked_into:[ValueOrigin.value receiver]
+                    astate non_disj
+                else non_disj
+            | _ ->
+                non_disj
+          in
           let astates, non_disj =
             model
               { analysis_data
@@ -2436,6 +2454,23 @@ module PulseTransferFunctions = struct
                  load_non_disj := NonDisjDomain.record_closure_load ~src ~dst astate !load_non_disj
              | _ ->
                  () ) ;
+             (* reading a field of the source of a copy, e.g. [s.count], is a read of the source; a
+                load whose result is thrown away is how the frontend materialises an object at the
+                end of its scope, not a read *)
+             ( if not (path.PathContext.is_non_disj || Ident.is_none lhs_id) then
+                 let loaded =
+                   match (rhs_vo : ValueOrigin.t) with
+                   | InMemory {src= src, _} ->
+                       Some src
+                   | OnStack {var} ->
+                       Stack.find_opt var astate |> Option.map ~f:ValueOrigin.value
+                   | Unknown _ ->
+                       None
+                 in
+                 Option.iter loaded ~f:(fun loaded ->
+                     load_non_disj :=
+                       NonDisjDomain.mark_move_sources_read ~looked_into:[loaded] astate
+                         !load_non_disj ) ) ;
              and_type_info tenv path loc typ rhs_exp rhs_vo astate
              >>|| PulseOperations.write_load_id lhs_id rhs_vo )
             |> SatUnsat.to_list

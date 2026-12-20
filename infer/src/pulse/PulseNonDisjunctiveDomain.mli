@@ -120,6 +120,32 @@ val checked_via_destructor : Var.t -> t -> t
 val mark_copies_into_var_as_modified : Var.t -> t -> t
 (** the copies into the variable are modified, e.g. it is assigned to *)
 
+type move_sources
+
+val no_move_sources : move_sources
+
+val is_empty_move_sources : move_sources -> bool
+
+val move_advice_sources_on_path : AbductiveDomain.t -> t -> move_sources
+(** the sources of the copies into locals made on the path of the given state whose remedy is to
+    move from their source and that are still reportable *)
+
+val mark_move_sources_read :
+     ?sources:move_sources
+  -> ?destroyed:AbstractValue.t
+  -> ?looked_into:AbstractValue.t list
+  -> ?handed_over:AbstractValue.t list
+  -> AbductiveDomain.t
+  -> t
+  -> t
+(** In the state of one path, an instruction reads the values [looked_into], and hands over the
+    values [handed_over] to code that may read everything they reach. Withhold the advice to move
+    from the source of a copy into a local made on this path ([sources], by default computed from
+    the state) when this reads the source: one of these values is the source or a part of it, or a
+    value handed over reaches the source. The parts of an object are what its fields and elements
+    hold without a dereference, so an object a field points to is not a part. A destructor of
+    [destroyed] reads that object and its parts only to release them, which is not a read. *)
+
 val get_unmodified_copy_vars : t -> Var.t list
 (** Variables with a copy snapshot that can still require a modification witness. *)
 
@@ -149,6 +175,11 @@ val get_copied :
      * (Procname.t * Location.t) option
      * Attribute.CopyOrigin.t )
      list
+
+val copy_remedy_is_a_move :
+  from:Attribute.CopyOrigin.t -> copied_into:Attribute.CopiedInto.t -> Procdesc.Node.t -> bool
+(** the advice for a copy made at this node is to move from its source rather than to bind a
+    reference to it *)
 
 val get_const_refable_parameters : t -> (Var.t * Typ.t * Location.t) list
 

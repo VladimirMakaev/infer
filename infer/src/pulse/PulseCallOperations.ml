@@ -773,7 +773,7 @@ let copy_uninitialized_fields tenv ~is_assignment class_name ~src ~dst astate =
   visit class_name ~src ~dst astate
 
 
-let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
+let apply_callee ?on_summary_applied ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     ({PathContext.timestamp} as path) callee_proc_name call_loc call_flags callee_exec_state
     ~(ret : Ident.t * Typ.t) ~captured_formals ~captured_actuals ~formals ~actuals
     ~(tb_arg_exps : Exp.t list) ~implicit_copy astate =
@@ -863,6 +863,8 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     in
     let sat_unsat =
       let** post, return_val_opt, subst, hist_map = sat_unsat in
+      Option.iter on_summary_applied ~f:(fun on_summary_applied ->
+          on_summary_applied callee_summary subst post ) ;
       let post = unbind_variadic_actuals variadic_globals post in
       let post =
         match (implicit_copy, actuals) with
@@ -1109,6 +1111,54 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
+(** What one pre/post pair of a callee that applied reads of the caller's memory, as values of the
+    caller through the substitution of that application: the values it dereferences or reads a model
+    field of (looked into), and the values it passes to unknown code without the right to change
+    them, i.e. the arguments of the unknown function applications its formula records (handed over).
+    A value whose address the callee only computes, stores or returns is not read. Passing a value
+    to unknown code that may change it is a write, which the copy checks already see. *)
+let callee_reads (callee_summary : AbductiveDomain.Summary.t) subst =
+  let callee = (callee_summary :> AbductiveDomain.t) in
+  let to_caller values value =
+    match AbstractValue.Map.find_opt value subst with
+    | Some (caller_value, _) ->
+        caller_value :: values
+    | None ->
+        values
+  in
+  let is_read : Access.t -> bool = function
+    | Dereference ->
+        true
+    | FieldAccess field ->
+        Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class
+    | ArrayAccess _ ->
+        false
+  in
+  let pre_values =
+    let roots =
+      AbductiveDomain.Stack.fold ~pre_or_post:`Pre
+        (fun _ vo roots -> Seq.cons (ValueOrigin.value vo) roots)
+        callee Seq.empty
+    in
+    AbductiveDomain.reachable_addresses_from roots callee `Pre
+  in
+  let looked_into =
+    AbstractValue.Set.fold
+      (fun value looked_into ->
+        if
+          AbductiveDomain.Memory.exists_edge ~pre_or_post:`Pre value callee ~f:(fun (access, _) ->
+              is_read access )
+        then to_caller looked_into value
+        else looked_into )
+      pre_values []
+  in
+  let handed_over =
+    Formula.fold_function_application_actuals callee.AbductiveDomain.path_condition ~init:[]
+      ~f:to_caller
+  in
+  (looked_into, handed_over)
+
+
 let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
     callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
@@ -1140,6 +1190,27 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
     NonDisjDomain.apply_summary ~callee_pname ~call_loc ~skip_transitive_accesses non_disj_caller
       non_disj_callee
   in
+  (* the sources of copies into locals whose advice is to move from them: a pre/post pair of the
+     callee that applies on this path and reads one of them withholds that advice *)
+  let move_sources =
+    if path.PathContext.is_non_disj then NonDisjDomain.no_move_sources
+    else NonDisjDomain.move_advice_sources_on_path astate non_disj
+  in
+  let non_disj_with_reads = ref non_disj in
+  let on_summary_applied =
+    Option.some_if
+      (not (NonDisjDomain.is_empty_move_sources move_sources))
+      (fun callee_summary subst post ->
+        let looked_into, handed_over = callee_reads callee_summary subst in
+        let destroyed =
+          if Procname.is_destructor callee_pname then
+            List.hd actuals |> Option.map ~f:(fun ((receiver, _), _) -> receiver)
+          else None
+        in
+        non_disj_with_reads :=
+          NonDisjDomain.mark_move_sources_read ~sources:move_sources ?destroyed ~looked_into
+            ~handed_over post !non_disj_with_reads )
+  in
   (* call {!AbductiveDomain.PrePost.apply} on each pre/post pair in the summary, and to the
      over-approximate pre/post if we are currently executing the over-approximate part of the
      current state *)
@@ -1167,9 +1238,9 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
               *)
           Timer.check_timeout () ;
           match
-            apply_callee analysis_data path callee_pname call_loc call_flags callee_exec_state
-              ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps ~implicit_copy ~ret
-              astate
+            apply_callee ?on_summary_applied analysis_data path callee_pname call_loc call_flags
+              callee_exec_state ~captured_formals ~captured_actuals ~formals ~actuals ~tb_arg_exps
+              ~implicit_copy ~ret astate
           with
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
@@ -1178,6 +1249,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           | Sat post, new_contradiction ->
               (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
   in
+  let non_disj = !non_disj_with_reads in
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result
      directly into the non-disjunctive part of the state, which will be joined with the results from
@@ -1295,6 +1367,12 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
   if not (is_trusted_callable_destructor tenv callee_pname actuals astate) then
     PulseReport.note_unknown_actuals tenv actuals astate ;
   let arg_values = List.map actuals ~f:(fun ((value, _), _) -> value) in
+  let non_disj_caller =
+    if path.PathContext.is_non_disj then non_disj_caller
+    else
+      let destroyed = if Procname.is_destructor callee_pname then List.hd arg_values else None in
+      NonDisjDomain.mark_move_sources_read ?destroyed ~handed_over:arg_values astate non_disj_caller
+  in
   let ( let<**> ) = bind_sat_result (non_disj_caller, None) in
   let<**> astate_unknown =
     let=* astate =
