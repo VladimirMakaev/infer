@@ -671,6 +671,14 @@ module Internal = struct
       map_post_attrs astate ~f:(BaseAddressAttributes.remove_copied_return addr)
 
 
+    let get_erased_handle_target addr astate =
+      BaseAddressAttributes.get_erased_handle_target addr (astate.post :> base_domain).attrs
+
+
+    let remove_erased_handle_target addr astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.remove_erased_handle_target addr)
+
+
     let get_must_be_valid addr astate =
       BaseAddressAttributes.get_must_be_valid addr (astate.pre :> base_domain).attrs
 
@@ -3589,6 +3597,14 @@ module AddressAttributes = struct
 
   let remove_copied_return v astate =
     SafeAttributes.remove_copied_return (CanonValue.canon' astate v) astate
+
+
+  let get_erased_handle_target v astate =
+    SafeAttributes.get_erased_handle_target (CanonValue.canon' astate v) astate
+
+
+  let remove_erased_handle_target v astate =
+    SafeAttributes.remove_erased_handle_target (CanonValue.canon' astate v) astate
 
 
   let get_source_origin_of_copy v astate =

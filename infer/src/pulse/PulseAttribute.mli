@@ -260,6 +260,12 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | ErasedHandleTarget of CallEvent.t * ValueHistory.t
+      (** the given call has no summary and was given, by value or through a pointer to const, an
+          object holding this address in a non-const [void*] field: the callee may have written the
+          object at this address, but such an argument is not havoc'd. A trivial destructor of an
+          object holding the address in such a field applies the effect the call would have had on a
+          pointer to it. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -299,6 +305,10 @@ module Attributes : sig
   val get_unknown_effect : t -> (CallEvent.t * ValueHistory.t) option
 
   val get_ownership_transferred : t -> (CallEvent.t * ValueHistory.t) option
+
+  val get_erased_handle_target : t -> (CallEvent.t * ValueHistory.t) option
+
+  val remove_erased_handle_target : t -> t
 
   val get_file_descriptor_ownership_transferred : t -> (CallEvent.t * ValueHistory.t) option
 

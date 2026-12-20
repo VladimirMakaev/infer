@@ -299,6 +299,10 @@ let get_copied_return = get_attribute Attributes.get_copied_return
 
 let remove_copied_return = remove_attribute Attributes.remove_copied_return
 
+let get_erased_handle_target = get_attribute Attributes.get_erased_handle_target
+
+let remove_erased_handle_target = remove_attribute Attributes.remove_erased_handle_target
+
 let get_source_origin_of_copy address attrs =
   get_attribute Attributes.get_source_origin_of_copy address attrs |> Option.map ~f:fst
 
@@ -521,6 +525,10 @@ module type S = sig
     key -> t -> (AbstractValue.t * bool * Attribute.CopyOrigin.t * Location.t) option
 
   val remove_copied_return : key -> t -> t
+
+  val get_erased_handle_target : key -> t -> (CallEvent.t * ValueHistory.t) option
+
+  val remove_erased_handle_target : key -> t -> t
 
   val get_source_origin_of_copy : key -> t -> AbstractValue.t option
 

@@ -354,6 +354,12 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | ErasedHandleTarget of CallEvent.t * ValueHistory.t
+      (* [v -> ErasedHandleTarget (call, hist)]: [call], a call with no summary, was given an
+         object by value or through a pointer to const that holds [v] in a non-const [void*]
+         field, so the callee may have written the object at [v]; such an argument is not
+         havoc'd, and the effect is applied when a trivial destructor runs on an object holding
+         [v] in such a field. Post-only; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -389,6 +395,8 @@ module Attribute = struct
   let dict_read_const_keys_rank = Variants.dictreadconstkeys.rank
 
   let end_of_collection_rank = Variants.endofcollection.rank
+
+  let erased_handle_target_rank = Variants.erasedhandletarget.rank
 
   let global_initializer_called_rank = Variants.globalinitializercalled.rank
 
@@ -578,6 +586,8 @@ module Attribute = struct
           ValueHistory.pp hist
     | OwnershipTransferred (call, hist) ->
         F.fprintf f "OwnershipTransferred(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
+    | ErasedHandleTarget (call, hist) ->
+        F.fprintf f "ErasedHandleTarget(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
     | UnknownEffect (call, hist) ->
         F.fprintf f "UnknownEffect(@[%a,@ %a)@]" CallEvent.pp call ValueHistory.pp hist
     | UnreachableAt location ->
@@ -611,6 +621,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ErasedHandleTarget _
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +683,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ErasedHandleTarget _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -728,6 +740,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ErasedHandleTarget _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -858,6 +871,8 @@ module Attribute = struct
         FileDescriptorOwnershipTransferred (call, add_call_to_history hist)
     | OwnershipTransferred (call, hist) ->
         OwnershipTransferred (call, add_call_to_history hist)
+    | ErasedHandleTarget (call, hist) ->
+        ErasedHandleTarget (call, add_call_to_history hist)
     | UnknownEffect (call, hist) ->
         UnknownEffect (call, add_call_to_history hist)
     | StdVectorErased trace ->
@@ -996,6 +1011,7 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | ErasedHandleTarget _
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1382,6 +1398,13 @@ module Attributes = struct
     get_by_rank Attribute.ownership_transferred_rank ~dest:(function[@warning "-partial-match"]
         | OwnershipTransferred (call, hist) -> (call, hist) )
 
+
+  let get_erased_handle_target =
+    get_by_rank Attribute.erased_handle_target_rank ~dest:(function[@warning "-partial-match"]
+        | ErasedHandleTarget (call, hist) -> (call, hist) )
+
+
+  let remove_erased_handle_target = remove_by_rank Attribute.erased_handle_target_rank
 
   let get_file_descriptor_ownership_transferred =
     get_by_rank Attribute.file_descriptor_ownership_transferred_rank

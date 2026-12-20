@@ -106,6 +106,33 @@ let is_trusted_callable_destructor tenv callee_pname actuals astate =
 
 let is_ptr_to_const formal_typ_opt = Option.exists formal_typ_opt ~f:Typ.is_ptr_to_const
 
+(** The non-const [void*] fields of a class and of its bases. Such a field says nothing about what
+    it points to: it is how a handle lends an object of any type to the code it is given to. *)
+let rec erased_pointer_fields tenv class_name =
+  match Tenv.lookup tenv class_name with
+  | None ->
+      []
+  | Some {Struct.fields; supers} ->
+      let own =
+        List.filter_map fields ~f:(fun {Struct.name; typ} ->
+            match typ.Typ.desc with
+            | Tptr ({desc= Tvoid; quals}, Pk_pointer) when not (Typ.is_const quals) ->
+                Some name
+            | _ ->
+                None )
+      in
+      List.fold supers ~init:own ~f:(fun fields super -> erased_pointer_fields tenv super @ fields)
+
+
+(** The pointer stored in field [field] of the object at [obj], if the state has it: a field access
+    leads to the field's cell, and the cell holds the value. *)
+let field_value obj field astate =
+  let open IOption.Let_syntax in
+  let* cell, _ = Memory.find_edge_opt obj (FieldAccess field) astate in
+  let+ value, _ = Memory.find_edge_opt cell Dereference astate in
+  value
+
+
 let add_returned_from_unknown callee_pname_opt ret_val actuals astate =
   if
     (Config.pulse_experimental_track_all_unknown_calls || not (List.is_empty actuals))
@@ -444,6 +471,31 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
        in
        AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
   in
+  (* A class argument given by value or through a pointer to const is not havoc'd. A non-const
+     [void*] field of it still lends the callee the object it points to, which the callee may
+     fill: mark that object, and a trivial destructor of an object holding it in such a field
+     applies the effect (see [apply_erased_handle_effects]). *)
+  let mark_erased_handle_targets actual actual_typ formal_typ_opt astate =
+    let class_name =
+      match actual_typ.Typ.desc with
+      | _ when not Config.pulse_havoc_arguments ->
+          None
+      | Tstruct (CppClass _ as class_name) ->
+          Some class_name
+      | Tptr ({desc= Tstruct (CppClass _ as class_name)}, _) when is_ptr_to_const formal_typ_opt ->
+          Some class_name
+      | _ ->
+          None
+    in
+    Option.value_map class_name ~default:astate ~f:(fun class_name ->
+        erased_pointer_fields tenv class_name
+        |> List.fold ~init:astate ~f:(fun astate field ->
+            match field_value actual field astate0 with
+            | Some target when not (PulseArithmetic.is_known_zero astate0 target) ->
+                AddressAttributes.add_one target (ErasedHandleTarget (reason, hist)) astate
+            | _ ->
+                astate ) )
+  in
   let havoc_actual_if_ptr ~index ((actual, _), actual_typ) formal_opt astate =
     let fold_on_reachable_from_arg astate f =
       let reachable_from_arg =
@@ -543,7 +595,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                   acc
                 else AddressAttributes.add_all reachable_actual written_attrs acc )
     | `DoNotHavoc ->
-        astate
+        mark_erased_handle_targets actual actual_typ (Option.map ~f:snd formal_opt) astate
     | `ShouldOnlyHavocResources ->
         let astate =
           AddressAttributes.add_all actual
@@ -1523,6 +1575,38 @@ let is_trivial_destructor tenv callee_pname =
       Tenv.is_trivially_copyable tenv (Typ.mk_struct name) )
 
 
+(** A trivial destructor does nothing itself. But a call with no summary may have filled an object
+    that a handle lent it through a [void*] field, a write [unknown_call] leaves out because the
+    handle was passed by value or through a pointer to const; [unknown_call] then marks the object.
+    When a handle holding a marked object in such a field is destroyed, give that object the effect
+    of an unknown call on a pointer to it, and only it, once. Before trivial destructors were
+    no-ops, the unknown call to the handle's destructor havocked everything the handle reached: this
+    keeps that effect where a call may have written, and drops it everywhere else. *)
+let apply_erased_handle_effects tenv callee_pname ~actuals astate =
+  match (actuals, Procname.get_class_type_name callee_pname) with
+  | ((this, _), _) :: _, Some class_name ->
+      erased_pointer_fields tenv class_name
+      |> List.fold ~init:astate ~f:(fun astate field ->
+          let marked =
+            let open IOption.Let_syntax in
+            let* target = field_value this field astate in
+            let+ reason, hist = AddressAttributes.get_erased_handle_target target astate in
+            (target, reason, hist)
+          in
+          match marked with
+          | None ->
+              astate
+          | Some (target, reason, hist) ->
+              L.d_printfln "applying the effect of %a on %a, lent through %a" CallEvent.pp reason
+                AbstractValue.pp target Fieldname.pp field ;
+              AddressAttributes.remove_erased_handle_target target astate
+              |> AbductiveDomain.apply_unknown_effect hist target
+              |> AddressAttributes.add_all target
+                   (Attributes.singleton (UnknownEffect (reason, hist))) )
+  | _ ->
+      astate
+
+
 let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags astate non_disj_caller =
   let res, (non_disj, contradiction) =
@@ -1921,6 +2005,10 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
     when is_trivial_destructor analysis_data.InterproceduralAnalysis.tenv callee_pname ->
       L.d_printfln_escaped "%a is the trivial destructor of a trivially copyable class: no effect"
         Procname.pp callee_pname ;
+      let astate =
+        apply_erased_handle_effects analysis_data.InterproceduralAnalysis.tenv callee_pname ~actuals
+          astate
+      in
       ([Ok (ContinueProgram astate)], non_disj_caller, None, `KnownCall)
   | Error no_summary ->
       (* no spec found for some reason (unknown function, ...) *)

@@ -334,6 +334,10 @@ module AddressAttributes : sig
 
   val remove_copied_return : AbstractValue.t -> t -> t
 
+  val get_erased_handle_target : AbstractValue.t -> t -> (CallEvent.t * ValueHistory.t) option
+
+  val remove_erased_handle_target : AbstractValue.t -> t -> t
+
   val get_source_origin_of_copy : AbstractValue.t -> t -> AbstractValue.t option
 
   val get_taint_sources_and_sanitizers :

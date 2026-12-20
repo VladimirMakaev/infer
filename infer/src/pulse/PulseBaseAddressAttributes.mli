@@ -74,6 +74,10 @@ module type S = sig
 
   val remove_copied_return : key -> t -> t
 
+  val get_erased_handle_target : key -> t -> (CallEvent.t * ValueHistory.t) option
+
+  val remove_erased_handle_target : key -> t -> t
+
   val get_source_origin_of_copy : key -> t -> AbstractValue.t option
 
   val is_copied_from_unmovable_source : key -> t -> bool
