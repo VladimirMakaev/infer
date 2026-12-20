@@ -518,21 +518,24 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     mk_trans_result (mk_fresh_void_exp_typ ()) {empty_control with root_nodes= succ_nodes}
 
 
+  (** add the name of the local variable that [decl_pointer] points to, if any, to [vars] *)
+  let add_local_var context vars decl_pointer =
+    match CAst_utils.get_decl decl_pointer with
+    | Some (Clang_ast_t.VarDecl (_, _, _, {Clang_ast_t.vdi_is_global= false}) as var_decl) ->
+        let procname = Procdesc.get_proc_name context.CContext.procdesc in
+        Mangled.Set.add (Pvar.get_name (CVar_decl.sil_var_of_decl context var_decl procname)) vars
+    | _ ->
+        vars
+
+
   (** add the names of the local variables that [stmt] references to [vars] *)
   let rec add_referenced_local_vars context vars stmt =
     let vars =
       match (stmt : Clang_ast_t.stmt) with
       | `DeclRefExpr
           (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_kind= `Var; dr_decl_pointer}})
-        -> (
-        match CAst_utils.get_decl dr_decl_pointer with
-        | Some (Clang_ast_t.VarDecl (_, _, _, {Clang_ast_t.vdi_is_global= false}) as var_decl) ->
-            let procname = Procdesc.get_proc_name context.CContext.procdesc in
-            Mangled.Set.add
-              (Pvar.get_name (CVar_decl.sil_var_of_decl context var_decl procname))
-              vars
-        | _ ->
-            vars )
+        ->
+          add_local_var context vars dr_decl_pointer
       | _ ->
           vars
     in
@@ -3186,9 +3189,13 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           if IntLit.iszero cond_value then (else_branch, Some if_stmt_info.isi_then)
           else (Some if_stmt_info.isi_then, else_branch)
         in
+        let vars = context.CContext.vars_in_discarded_branches in
         Option.iter discarded_branch ~f:(fun stmt_ptr ->
-            let vars = context.CContext.vars_in_discarded_branches in
             vars := add_referenced_local_vars context !vars (get_stmt stmt_ptr) ) ;
+        (* a template instantiation empties the discarded branch; the exporter lists the locals
+           whose initial value that branch of the template certainly reads *)
+        List.iter if_stmt_info.isi_discarded_branch_reads ~f:(fun {Clang_ast_t.dr_decl_pointer} ->
+            vars := add_local_var context !vars dr_decl_pointer ) ;
         let stmts =
           List.filter_opt
             [ Option.map if_stmt_info.isi_init ~f:get_stmt
@@ -7103,9 +7110,16 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
                 () )
           context.CContext.procdesc ) ;
     let vars_in_discarded_branches = !(context.CContext.vars_in_discarded_branches) in
+    (* a name that several locals share (sibling declarations at one position, as in one macro
+       expansion or under one #line) cannot say which of them the branch reads *)
+    let is_unique name =
+      Int.equal 1
+        (List.count attributes.locals ~f:(fun (other : ProcAttributes.var_data) ->
+             Mangled.equal other.name name ) )
+    in
     attributes.locals <-
       List.map attributes.locals ~f:(fun (local : ProcAttributes.var_data) ->
-          if Mangled.Set.mem local.name vars_in_discarded_branches then
+          if Mangled.Set.mem local.name vars_in_discarded_branches && is_unique local.name then
             {local with is_declared_unused= true}
           else local ) ;
     (* Atomic builtins can lower to loads/stores and lose their node kind when merged into a

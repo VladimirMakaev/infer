@@ -281,6 +281,893 @@ struct TupleSizeBase {
   }
 };
 
+// The locals of a template instantiation whose initial value a discarded
+// `if constexpr` branch reads. Clang leaves that branch empty in the
+// instantiation, so the read survives only in the template pattern, where it
+// is looked for. A local is listed only when its initializer certainly reaches
+// the read in an instantiation that takes the branch; anything not proven
+// declines:
+//  - the local and the `if constexpr` are statements of one block, the local
+//    first, and every statement between them has no side effects;
+//  - the condition is a bool template parameter P or !P that nothing in the
+//    translation unit constrains, so another instantiation takes the branch;
+//  - in that branch the read comes before any side effect: statements are
+//    walked in order up to the first one with side effects, and a read counts
+//    only when its operand is certainly evaluated and nothing evaluated with or
+//    before it has side effects;
+//  - the local has automatic storage, a scalar or reference type and a
+//    non-dependent initializer, and the instantiation does not use it
+//    otherwise, so that initializer is its only store;
+//  - the template names the local nowhere outside that branch: a mention
+//    elsewhere, even one that reads nothing such as a decltype, keeps the
+//    store reported (the conservative side when its mentions disagree), and
+//    so does any construct outside the branch that the search for mentions
+//    does not look into (see Mentions).
+// Everything is decided once per pattern branch and kept: an instantiation
+// costs a scan of the children of each of its blocks.
+class DiscardedBranchReads {
+ public:
+  using Locals = std::vector<const VarDecl *>;
+  using Listed = llvm::DenseMap<const Stmt *, Locals>;
+
+ private:
+  // The locals named under a statement, one entry per reference, with the
+  // types written there: declarations (variables, typedefs, aliases), casts,
+  // sizeof and alignof, new, typeid, temporaries, compound literals, template
+  // arguments, qualifiers, and lambdas (captures, body, parameters and return
+  // type); a decltype or typeof names a local without reading it. Opaque
+  // counts the constructs it does not look into, as they could name a local:
+  // any other statement, expression, declaration or type form, such as a local
+  // class or enum, a requires expression, a type trait, offsetof, an attribute
+  // with arguments, a constrained auto or an explicitly templated lambda.
+  // Each switch below has established the class it casts to.
+  struct Mentions {
+    Locals Found;
+    unsigned Opaque = 0;
+
+    static unsigned count(const Locals &Vars, const VarDecl *Var) {
+      unsigned N = 0;
+      for (const VarDecl *Each : Vars) {
+        N += Each == Var;
+      }
+      return N;
+    }
+
+    void add(const TypeSourceInfo *Info) {
+      if (Info) {
+        add(Info->getTypeLoc());
+      }
+    }
+
+    void add(NestedNameSpecifierLoc Qualifier) {
+      for (; Qualifier; Qualifier = Qualifier.getPrefix()) {
+        add(Qualifier.getTypeLoc());
+      }
+    }
+
+    void add(ArrayRef<TemplateArgumentLoc> Args) {
+      for (const TemplateArgumentLoc &Arg : Args) {
+        switch (Arg.getArgument().getKind()) {
+        case TemplateArgument::Type:
+          add(Arg.getTypeSourceInfo());
+          break;
+        case TemplateArgument::Expression:
+          add(Arg.getSourceExpression());
+          break;
+        case TemplateArgument::Template:
+        case TemplateArgument::TemplateExpansion:
+          add(Arg.getTemplateQualifierLoc());
+          break;
+        case TemplateArgument::Pack:
+          ++Opaque;
+          break;
+        default: // a constant, a declaration or null
+          break;
+        }
+      }
+    }
+
+    void add(TypeLoc Loc) {
+      for (; Loc; Loc = Loc.getNextTypeLoc()) {
+        const Type *Written = Loc.getTypePtr();
+        switch (Loc.getTypeLocClass()) {
+        case TypeLoc::Builtin:
+        case TypeLoc::Record:
+        case TypeLoc::Enum:
+        case TypeLoc::Typedef:
+        case TypeLoc::Using:
+        case TypeLoc::TemplateTypeParm:
+        case TypeLoc::SubstTemplateTypeParm:
+        case TypeLoc::InjectedClassName:
+        case TypeLoc::DeducedTemplateSpecialization:
+        case TypeLoc::Qualified:
+        case TypeLoc::Pointer:
+        case TypeLoc::LValueReference:
+        case TypeLoc::RValueReference:
+        case TypeLoc::Paren:
+        case TypeLoc::MacroQualified:
+        case TypeLoc::Adjusted:
+        case TypeLoc::Decayed:
+        case TypeLoc::PackExpansion:
+          break; // a leaf, or a wrapper of the next type
+        case TypeLoc::ConstantArray:
+        case TypeLoc::IncompleteArray:
+        case TypeLoc::VariableArray:
+        case TypeLoc::DependentSizedArray:
+          add(Loc.castAs<ArrayTypeLoc>().getSizeExpr());
+          break;
+        case TypeLoc::FunctionProto: {
+          auto Function = Loc.castAs<FunctionProtoTypeLoc>();
+          ExceptionSpecificationType Spec =
+              Function.getTypePtr()->getExceptionSpecType();
+          if (Spec != EST_None && Spec != EST_BasicNoexcept) {
+            ++Opaque;
+            return;
+          }
+          for (const ParmVarDecl *Param : Function.getParams()) {
+            if (!Param || Param->hasUnparsedDefaultArg() ||
+                Param->hasUninstantiatedDefaultArg()) {
+              ++Opaque;
+              return;
+            }
+            add(Param->getTypeSourceInfo());
+            if (Param->hasDefaultArg()) {
+              add(Param->getDefaultArg());
+            }
+          }
+          break;
+        }
+        case TypeLoc::Elaborated:
+          add(Loc.castAs<ElaboratedTypeLoc>().getQualifierLoc());
+          break;
+        case TypeLoc::DependentName:
+          add(Loc.castAs<DependentNameTypeLoc>().getQualifierLoc());
+          break;
+        case TypeLoc::TemplateSpecialization: {
+          auto Spec = Loc.castAs<TemplateSpecializationTypeLoc>();
+          for (unsigned I = 0, N = Spec.getNumArgs(); I < N; ++I) {
+            add(Spec.getArgLoc(I));
+          }
+          break;
+        }
+        case TypeLoc::Decltype:
+          add(static_cast<const DecltypeType *>(Written)->getUnderlyingExpr());
+          break;
+        case TypeLoc::TypeOfExpr:
+          add(static_cast<const TypeOfExprType *>(Written)
+                  ->getUnderlyingExpr());
+          break;
+        case TypeLoc::Auto:
+          if (!static_cast<const AutoType *>(Written)->isConstrained()) {
+            break;
+          }
+          [[fallthrough]];
+        default:
+          ++Opaque;
+          return;
+        }
+      }
+    }
+
+    void addLocal(const ValueDecl *D) {
+      if (D->getKind() >= Decl::firstVar && D->getKind() <= Decl::lastVar &&
+          static_cast<const VarDecl *>(D)->hasLocalStorage()) {
+        Found.push_back(static_cast<const VarDecl *>(D));
+      }
+    }
+
+    // a declaration of a statement, false when it is not looked into
+    bool addDecl(const Decl *D) {
+      for (const Attr *A : D->attrs()) {
+        if (A->getKind() != attr::Unused) {
+          return false;
+        }
+      }
+      switch (D->getKind()) {
+      case Decl::Var:
+      case Decl::Decomposition: // the initializer is a child
+        add(static_cast<const VarDecl *>(D)->getTypeSourceInfo());
+        return true;
+      case Decl::Typedef:
+      case Decl::TypeAlias:
+        add(static_cast<const TypedefNameDecl *>(D)->getTypeSourceInfo());
+        return true;
+      case Decl::Using:
+      case Decl::UsingDirective:
+      case Decl::NamespaceAlias:
+        return true;
+      default:
+        return false;
+      }
+    }
+
+    // the written types of S, false when S is not looked into
+    bool addOwn(const Stmt *S) {
+      switch (S->getStmtClass()) {
+      case Stmt::CompoundStmtClass:
+      case Stmt::NullStmtClass:
+      case Stmt::ReturnStmtClass:
+      case Stmt::IfStmtClass:
+      case Stmt::WhileStmtClass:
+      case Stmt::DoStmtClass:
+      case Stmt::ForStmtClass:
+      case Stmt::CXXForRangeStmtClass:
+      case Stmt::BreakStmtClass:
+      case Stmt::ContinueStmtClass:
+      case Stmt::SwitchStmtClass:
+      case Stmt::CaseStmtClass:
+      case Stmt::DefaultStmtClass:
+      case Stmt::LabelStmtClass:
+      case Stmt::GotoStmtClass:
+      case Stmt::CXXTryStmtClass:
+      case Stmt::IntegerLiteralClass:
+      case Stmt::FloatingLiteralClass:
+      case Stmt::CharacterLiteralClass:
+      case Stmt::StringLiteralClass:
+      case Stmt::CXXBoolLiteralExprClass:
+      case Stmt::CXXNullPtrLiteralExprClass:
+      case Stmt::UserDefinedLiteralClass:
+      case Stmt::PredefinedExprClass:
+      case Stmt::SourceLocExprClass:
+      case Stmt::GNUNullExprClass:
+      case Stmt::ParenExprClass:
+      case Stmt::ParenListExprClass:
+      case Stmt::UnaryOperatorClass:
+      case Stmt::BinaryOperatorClass:
+      case Stmt::CompoundAssignOperatorClass:
+      case Stmt::ConditionalOperatorClass:
+      case Stmt::BinaryConditionalOperatorClass:
+      case Stmt::CXXRewrittenBinaryOperatorClass:
+      case Stmt::ImplicitCastExprClass:
+      case Stmt::CallExprClass:
+      case Stmt::CXXMemberCallExprClass:
+      case Stmt::CXXOperatorCallExprClass:
+      case Stmt::ArraySubscriptExprClass:
+      case Stmt::InitListExprClass:
+      case Stmt::DesignatedInitExprClass:
+      case Stmt::ImplicitValueInitExprClass:
+      case Stmt::NoInitExprClass:
+      case Stmt::CXXConstructExprClass:
+      case Stmt::CXXParenListInitExprClass:
+      case Stmt::CXXStdInitializerListExprClass:
+      case Stmt::MaterializeTemporaryExprClass:
+      case Stmt::CXXBindTemporaryExprClass:
+      case Stmt::ExprWithCleanupsClass:
+      case Stmt::ConstantExprClass:
+      case Stmt::ArrayInitLoopExprClass:
+      case Stmt::ArrayInitIndexExprClass:
+      case Stmt::CXXDefaultArgExprClass:
+      case Stmt::CXXDefaultInitExprClass:
+      case Stmt::CXXThisExprClass:
+      case Stmt::CXXThrowExprClass:
+      case Stmt::CXXDeleteExprClass:
+      case Stmt::CXXNoexceptExprClass:
+      case Stmt::SubstNonTypeTemplateParmExprClass:
+      case Stmt::SizeOfPackExprClass:
+      case Stmt::PackExpansionExprClass:
+      case Stmt::CXXFoldExprClass:
+      case Stmt::StmtExprClass:
+        return true; // nothing but its children
+      case Stmt::OpaqueValueExprClass: // no children: its source may be shared
+        add(static_cast<const OpaqueValueExpr *>(S)->getSourceExpr());
+        return true;
+      case Stmt::DeclStmtClass:
+        for (const Decl *D : static_cast<const DeclStmt *>(S)->decls()) {
+          if (!addDecl(D)) {
+            return false;
+          }
+        }
+        return true;
+      case Stmt::CXXCatchStmtClass: {
+        const VarDecl *Caught =
+            static_cast<const CXXCatchStmt *>(S)->getExceptionDecl();
+        return !Caught || addDecl(Caught);
+      }
+      case Stmt::AttributedStmtClass:
+        for (const Attr *A :
+             static_cast<const AttributedStmt *>(S)->getAttrs()) {
+          if (A->getKind() != attr::FallThrough &&
+              A->getKind() != attr::Likely && A->getKind() != attr::Unlikely) {
+            return false;
+          }
+        }
+        return true;
+      case Stmt::DeclRefExprClass: {
+        const auto *Ref = static_cast<const DeclRefExpr *>(S);
+        addLocal(Ref->getDecl());
+        add(Ref->getQualifierLoc());
+        add(Ref->template_arguments());
+        return true;
+      }
+      case Stmt::MemberExprClass: {
+        const auto *Member = static_cast<const MemberExpr *>(S);
+        add(Member->getQualifierLoc());
+        add(Member->template_arguments());
+        return true;
+      }
+      case Stmt::UnresolvedLookupExprClass:
+      case Stmt::UnresolvedMemberExprClass: {
+        const auto *Overload = static_cast<const OverloadExpr *>(S);
+        add(Overload->getQualifierLoc());
+        add(Overload->template_arguments());
+        return true;
+      }
+      case Stmt::DependentScopeDeclRefExprClass: {
+        const auto *Ref = static_cast<const DependentScopeDeclRefExpr *>(S);
+        add(Ref->getQualifierLoc());
+        add(Ref->template_arguments());
+        return true;
+      }
+      case Stmt::CXXDependentScopeMemberExprClass: {
+        const auto *Member =
+            static_cast<const CXXDependentScopeMemberExpr *>(S);
+        add(Member->getQualifierLoc());
+        add(Member->template_arguments());
+        return true;
+      }
+      case Stmt::CStyleCastExprClass:
+      case Stmt::CXXFunctionalCastExprClass:
+      case Stmt::CXXStaticCastExprClass:
+      case Stmt::CXXDynamicCastExprClass:
+      case Stmt::CXXReinterpretCastExprClass:
+      case Stmt::CXXConstCastExprClass:
+      case Stmt::BuiltinBitCastExprClass:
+        add(static_cast<const ExplicitCastExpr *>(S)->getTypeInfoAsWritten());
+        return true;
+      case Stmt::UnaryExprOrTypeTraitExprClass: {
+        const auto *Trait = static_cast<const UnaryExprOrTypeTraitExpr *>(S);
+        if (Trait->isArgumentType()) {
+          add(Trait->getArgumentTypeInfo());
+        }
+        return true;
+      }
+      case Stmt::CXXTypeidExprClass: {
+        const auto *Typeid = static_cast<const CXXTypeidExpr *>(S);
+        if (Typeid->isTypeOperand()) {
+          add(Typeid->getTypeOperandSourceInfo());
+        }
+        return true;
+      }
+      case Stmt::CXXNewExprClass:
+        add(static_cast<const CXXNewExpr *>(S)->getAllocatedTypeSourceInfo());
+        return true;
+      case Stmt::CXXTemporaryObjectExprClass:
+        add(static_cast<const CXXTemporaryObjectExpr *>(S)
+                ->getTypeSourceInfo());
+        return true;
+      case Stmt::CXXUnresolvedConstructExprClass:
+        add(static_cast<const CXXUnresolvedConstructExpr *>(S)
+                ->getTypeSourceInfo());
+        return true;
+      case Stmt::CXXScalarValueInitExprClass:
+        add(static_cast<const CXXScalarValueInitExpr *>(S)
+                ->getTypeSourceInfo());
+        return true;
+      case Stmt::CompoundLiteralExprClass:
+        add(static_cast<const CompoundLiteralExpr *>(S)->getTypeSourceInfo());
+        return true;
+      case Stmt::LambdaExprClass: {
+        // captures and body are children
+        const auto *Lambda = static_cast<const LambdaExpr *>(S);
+        if (!Lambda->getExplicitTemplateParameters().empty() ||
+            Lambda->getTrailingRequiresClause()) {
+          return false;
+        }
+        add(Lambda->getCallOperator()->getTypeSourceInfo());
+        return true;
+      }
+      default:
+        return false;
+      }
+    }
+
+    void add(const Stmt *S) {
+      if (!S) {
+        return;
+      }
+      if (!addOwn(S)) {
+        ++Opaque;
+        return;
+      }
+      for (const Stmt *Child : S->children()) {
+        add(Child);
+      }
+    }
+  };
+
+  // A pattern function body: its blocks by left brace (null when two share
+  // one, or when the block is under a compile-time `if`), the lambdas under a
+  // compile-time `if`, and whether it has a static_assert. Once a local of it
+  // is about to be listed: the mentions in it, sorted.
+  struct Body {
+    llvm::DenseMap<SourceLocation::UIntTy, const CompoundStmt *> Blocks;
+    std::vector<const CXXRecordDecl *> LambdasUnderIf;
+    bool HasStaticAssert = false;
+    bool Counted = false;
+    Mentions All;
+  };
+
+  const ASTContext &Context;
+  llvm::DenseMap<const FunctionDecl *, std::unique_ptr<Body>> Bodies;
+  // per branch of a pattern `if constexpr`: the pattern locals to list when an
+  // instantiation discards that branch
+  Listed BranchLocals;
+
+  static void walk(const Stmt *S, bool UnderIf, bool InLambda, Body &B) {
+    if (!S) {
+      return;
+    }
+    if (const auto *Block = dyn_cast<CompoundStmt>(S)) {
+      if (!InLambda) {
+        auto Entry = B.Blocks.try_emplace(Block->getLBracLoc().getRawEncoding(),
+                                          UnderIf ? nullptr : Block);
+        if (!Entry.second) {
+          Entry.first->second = nullptr;
+        }
+      }
+    } else if (const auto *If = dyn_cast<IfStmt>(S)) {
+      UnderIf |= If->isConstexpr() || If->isConsteval();
+    } else if (const auto *Lambda = dyn_cast<LambdaExpr>(S)) {
+      if (UnderIf) {
+        B.LambdasUnderIf.push_back(Lambda->getLambdaClass());
+      }
+      InLambda = true;
+    } else if (const auto *Decls = dyn_cast<DeclStmt>(S)) {
+      for (const Decl *D : Decls->decls()) {
+        B.HasStaticAssert |= isa<StaticAssertDecl>(D);
+      }
+    }
+    for (const Stmt *Child : S->children()) {
+      walk(Child, UnderIf, InLambda, B);
+    }
+  }
+
+  Body &body(const FunctionDecl *Function) {
+    std::unique_ptr<Body> &Slot = Bodies[Function];
+    if (!Slot) {
+      Slot = std::make_unique<Body>();
+      walk(Function->getBody(), false, false, *Slot);
+    }
+    return *Slot;
+  }
+
+  // keeps the Vars that Function names nowhere outside Branch, none when a
+  // construct outside Branch is not looked into
+  void namedOnlyIn(const FunctionDecl *Function,
+                   const Stmt *Branch,
+                   Locals &Vars) {
+    Body &B = body(Function);
+    if (!B.Counted) {
+      B.Counted = true;
+      B.All.add(Function->getBody());
+    }
+    Mentions Inside;
+    Inside.add(Branch);
+    Locals Kept;
+    if (Inside.Opaque == B.All.Opaque) {
+      for (const VarDecl *Var : Vars) {
+        if (Mentions::count(B.All.Found, Var) ==
+            Mentions::count(Inside.Found, Var)) {
+          Kept.push_back(Var);
+        }
+      }
+    }
+    Vars = std::move(Kept);
+  }
+
+  // whether evaluating E may have a side effect or leave E other than by
+  // completing; clang's HasSideEffects does not look at the statements of a
+  // statement expression, such as a goto
+  bool mayAffect(const Expr *E) const {
+    if (E->HasSideEffects(Context)) {
+      return true;
+    }
+    llvm::SmallVector<const Stmt *, 16> Work{E};
+    while (!Work.empty()) {
+      const Stmt *S = Work.pop_back_val();
+      if (isa_and_nonnull<StmtExpr, CoroutineSuspendExpr, DependentCoawaitExpr>(
+              S)) {
+        return true;
+      }
+      if (S) {
+        Work.append(S->child_begin(), S->child_end());
+      }
+    }
+    return false;
+  }
+
+  bool inertDecl(const Decl *D) const {
+    const auto *Var = dyn_cast<VarDecl>(D);
+    if (!Var) {
+      return true; // no run-time code
+    }
+    const Expr *Init = Var->getInit();
+    return !Var->getType()->isVariablyModifiedType() &&
+           (!Init || !mayAffect(Init));
+  }
+
+  // whether S certainly completes without side effects
+  bool inert(const Stmt *S) const {
+    if (isa<NullStmt>(S)) {
+      return true;
+    }
+    if (const auto *Decls = dyn_cast<DeclStmt>(S)) {
+      return llvm::all_of(Decls->decls(),
+                          [this](const Decl *D) { return inertDecl(D); });
+    }
+    const auto *E = dyn_cast<Expr>(S);
+    return E && !mayAffect(E);
+  }
+
+  static bool candidate(const Decl *D) {
+    const auto *Var = dyn_cast<VarDecl>(D);
+    if (!Var) {
+      return false;
+    }
+    QualType Type = Var->getType();
+    const Expr *Init = Var->getInit();
+    if (!Var->hasLocalStorage() || isa<ParmVarDecl, DecompositionDecl>(Var) ||
+        !Init || Init->isInstantiationDependent() || Type->isDependentType() ||
+        Type->isVariablyModifiedType() ||
+        !(Type->isScalarType() || Type->isReferenceType())) {
+      return false;
+    }
+    const auto *Cleanups = dyn_cast<ExprWithCleanups>(Init);
+    return !Cleanups || !Cleanups->cleanupsHaveSideEffects();
+  }
+
+  // the locals declared in Block before its child I that reach it through
+  // statements without side effects
+  Locals candidates(const CompoundStmt *Block, unsigned I) const {
+    Locals Found;
+    while (I-- > 0) {
+      const Stmt *S = Block->body_begin()[I];
+      const auto *Decls = dyn_cast<DeclStmt>(S);
+      if (!Decls) {
+        if (inert(S)) {
+          continue;
+        }
+        break;
+      }
+      // a declarator whose initializer has side effects cuts off the ones
+      // before it, not itself: its store comes after its initializer
+      Locals Reaching;
+      bool Cut = false;
+      for (const Decl *D : Decls->decls()) {
+        if (!inertDecl(D)) {
+          Reaching.clear();
+          Cut = true;
+        }
+        if (candidate(D)) {
+          Reaching.push_back(cast<VarDecl>(D));
+        }
+      }
+      Found.insert(Found.end(), Reaching.begin(), Reaching.end());
+      if (Cut) {
+        break;
+      }
+    }
+    return Found;
+  }
+
+  // expressions that evaluate all their operands, before their own effect
+  static bool evaluatesOperands(const Expr *E) {
+    return isa<ParenExpr,
+               CastExpr,
+               UnaryOperator,
+               BinaryOperator,
+               CallExpr,
+               CXXConstructExpr,
+               InitListExpr,
+               ArraySubscriptExpr,
+               MemberExpr,
+               MaterializeTemporaryExpr,
+               CXXBindTemporaryExpr,
+               ExprWithCleanups>(E);
+  }
+
+  // Adds the locals that E reads by an lvalue-to-rvalue conversion whose
+  // operand is certainly evaluated with nothing that has side effects
+  // evaluated before it.
+  void expressionReads(const Expr *Root, Locals &Found) const {
+    llvm::SmallVector<const Stmt *, 16> Work{Root};
+    while (!Work.empty()) {
+      const auto *E = dyn_cast_or_null<Expr>(Work.pop_back_val());
+      if (!E) {
+        continue;
+      }
+      if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E);
+          Cast && Cast->getCastKind() == CK_LValueToRValue) {
+        const auto *Ref =
+            dyn_cast<DeclRefExpr>(Cast->getSubExpr()->IgnoreParens());
+        if (const auto *Var =
+                Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr) {
+          Found.push_back(Var);
+          continue;
+        }
+      }
+      // operands evaluated first, before anything else of E
+      if (const auto *Op = dyn_cast<BinaryOperator>(E);
+          Op && (Op->isLogicalOp() || Op->isCommaOp())) {
+        Work.push_back(Op->getLHS());
+        continue;
+      }
+      if (const auto *Op = dyn_cast<ConditionalOperator>(E)) {
+        Work.push_back(Op->getCond());
+        continue;
+      }
+      // operands evaluated in no fixed order, before E's own effect: each
+      // counts only when no other operand has side effects
+      if (const auto *Call = dyn_cast<CallExpr>(E);
+          (Call && Call->getBuiltinCallee()) || !evaluatesOperands(E)) {
+        continue;
+      }
+      const Stmt *Effectful = nullptr;
+      unsigned Effects = 0;
+      for (const Stmt *Child : E->children()) {
+        const auto *Operand = dyn_cast_or_null<Expr>(Child);
+        if (Child && (!Operand || mayAffect(Operand))) {
+          Effectful = Child;
+          ++Effects;
+        }
+      }
+      for (const Stmt *Child : E->children()) {
+        if (Effects == 0 || (Effects == 1 && Child == Effectful)) {
+          Work.push_back(Child);
+        }
+      }
+    }
+  }
+
+  void statementReads(const Stmt *S, Locals &Found) const {
+    if (const auto *Return = dyn_cast<ReturnStmt>(S)) {
+      if (const Expr *Value = Return->getRetValue()) {
+        expressionReads(Value, Found);
+      }
+    } else if (const auto *Decls = dyn_cast<DeclStmt>(S)) {
+      for (const Decl *D : Decls->decls()) {
+        const auto *Var = dyn_cast<VarDecl>(D);
+        if (Var && Var->getInit()) {
+          expressionReads(Var->getInit(), Found);
+        }
+        if (!inertDecl(D)) {
+          return; // later initializers run after its side effects
+        }
+      }
+    } else if (const auto *E = dyn_cast<Expr>(S)) {
+      expressionReads(E, Found);
+    }
+  }
+
+  // the locals a pattern branch reads before any side effect
+  Locals branchReads(const Stmt *Branch) const {
+    Locals Found;
+    if (const auto *Block = dyn_cast<CompoundStmt>(Branch)) {
+      for (const Stmt *S : Block->body()) {
+        statementReads(S, Found);
+        if (!inert(S)) {
+          break;
+        }
+      }
+    } else {
+      statementReads(Branch, Found);
+    }
+    return Found;
+  }
+
+  // no constraint, default template argument, explicit or partial
+  // specialization, or class-scope static_assert that could exclude a value
+  static bool unconstrained(const TemplateDecl *Owner) {
+    if (Owner->hasAssociatedConstraints()) {
+      return false;
+    }
+    for (const NamedDecl *Param : *Owner->getTemplateParameters()) {
+      if (const auto *P = dyn_cast<TemplateTypeParmDecl>(Param);
+          P && P->hasDefaultArgument()) {
+        return false;
+      }
+      if (const auto *P = dyn_cast<NonTypeTemplateParmDecl>(Param);
+          P && P->hasDefaultArgument()) {
+        return false;
+      }
+      if (const auto *P = dyn_cast<TemplateTemplateParmDecl>(Param);
+          P && P->hasDefaultArgument()) {
+        return false;
+      }
+    }
+    if (const auto *Function = dyn_cast<FunctionTemplateDecl>(Owner)) {
+      return llvm::none_of(Function->specializations(),
+                           [](const FunctionDecl *Spec) {
+                             return Spec->getTemplateSpecializationKind() ==
+                                    TSK_ExplicitSpecialization;
+                           });
+    }
+    const auto *Class = dyn_cast<ClassTemplateDecl>(Owner);
+    if (!Class) {
+      return false;
+    }
+    llvm::SmallVector<ClassTemplatePartialSpecializationDecl *, 4> Partial;
+    Class->getPartialSpecializations(Partial);
+    return Partial.empty() &&
+           llvm::none_of(Class->specializations(),
+                         [](const ClassTemplateSpecializationDecl *Spec) {
+                           return Spec->isExplicitSpecialization();
+                         }) &&
+           llvm::none_of(Class->getTemplatedDecl()->decls(), [](const Decl *D) {
+             return isa<StaticAssertDecl>(D);
+           });
+  }
+
+  static bool declares(const TemplateDecl *Owner,
+                       const NonTypeTemplateParmDecl *Param) {
+    return Owner && llvm::is_contained(*Owner->getTemplateParameters(), Param);
+  }
+
+  // whether an instantiation of Function takes the other side of If: its
+  // condition is a bool template parameter P or !P that nothing constrains
+  bool viable(const FunctionDecl *Function, const IfStmt *If) {
+    if (If->getInit() || If->getConditionVariable()) {
+      return false;
+    }
+    const Expr *Cond = If->getCond()->IgnoreParenImpCasts();
+    if (const auto *Not = dyn_cast<UnaryOperator>(Cond);
+        Not && Not->getOpcode() == UO_LNot) {
+      Cond = Not->getSubExpr()->IgnoreParenImpCasts();
+    }
+    const auto *Ref = dyn_cast<DeclRefExpr>(Cond);
+    const auto *Param =
+        Ref ? dyn_cast<NonTypeTemplateParmDecl>(Ref->getDecl()) : nullptr;
+    if (!Param || Param->isParameterPack() ||
+        !Param->getType()->isBooleanType()) {
+      return false;
+    }
+    // from a lambda to the function the template parameter belongs to; the
+    // lambda must not be under a compile-time `if` there
+    for (;;) {
+      const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+      if (!Method || !Method->getParent()->isLambda()) {
+        break;
+      }
+      const auto *Enclosing =
+          dyn_cast<FunctionDecl>(Method->getParent()->getDeclContext());
+      if (!Enclosing || Method->getDescribedFunctionTemplate() ||
+          Method->getTrailingRequiresClause() ||
+          llvm::is_contained(body(Enclosing).LambdasUnderIf,
+                             Method->getParent())) {
+        return false;
+      }
+      Function = Enclosing;
+    }
+    if (Function->getType()->isDependentType() ||
+        body(Function).HasStaticAssert) {
+      return false;
+    }
+    const TemplateDecl *Own = Function->getDescribedFunctionTemplate();
+    if (Own && !unconstrained(Own)) {
+      return false;
+    }
+    if (declares(Own, Param)) {
+      return true;
+    }
+    const auto *Method = dyn_cast<CXXMethodDecl>(Function);
+    const TemplateDecl *Class =
+        Method ? Method->getParent()->getDescribedClassTemplate() : nullptr;
+    return !Function->getTrailingRequiresClause() && declares(Class, Param) &&
+           unconstrained(Class);
+  }
+
+  // the pattern locals to list when an instantiation discards Branch of If,
+  // the child I of Block in Pattern
+  const Locals &branchLocals(const FunctionDecl *Pattern,
+                             const CompoundStmt *Block,
+                             unsigned I,
+                             const IfStmt *If,
+                             const Stmt *Branch) {
+    auto Entry = BranchLocals.try_emplace(Branch);
+    Locals &Result = Entry.first->second;
+    if (!Entry.second) {
+      return Result;
+    }
+    Locals Candidates = candidates(Block, I);
+    if (Candidates.empty() || !viable(Pattern, If)) {
+      return Result;
+    }
+    Locals Reads = branchReads(Branch);
+    for (const VarDecl *Var : Candidates) {
+      if (llvm::is_contained(Reads, Var)) {
+        Result.push_back(Var);
+      }
+    }
+    if (!Result.empty()) {
+      namedOnlyIn(Pattern, Branch, Result);
+    }
+    return Result;
+  }
+
+  // the instantiation's own declaration of a pattern local declared before
+  // the child I of Block, when it is not used there
+  static const VarDecl *instantiated(const CompoundStmt *Block,
+                                     unsigned I,
+                                     const VarDecl *Local) {
+    while (I-- > 0) {
+      const auto *Decls = dyn_cast<DeclStmt>(Block->body_begin()[I]);
+      if (!Decls) {
+        continue;
+      }
+      for (const Decl *D : Decls->decls()) {
+        const auto *Var = dyn_cast<VarDecl>(D);
+        if (Var && Var->getLocation() == Local->getLocation()) {
+          return Var->hasLocalStorage() && Var->isThisDeclarationReferenced() &&
+                         !Var->isUsed()
+                     ? Var
+                     : nullptr;
+        }
+      }
+    }
+    return nullptr;
+  }
+
+  // whether If is an `if constexpr` whose discarded branch the instantiation
+  // left empty, and which side it took
+  static bool emptiedBranch(const IfStmt *If, bool &Taken) {
+    if (!If->isConstexpr() || If->getInit() || If->getConditionVariable()) {
+      return false;
+    }
+    const auto *Cond = dyn_cast_or_null<ConstantExpr>(If->getCond());
+    if (!Cond || Cond->getResultAPValueKind() != APValue::Int) {
+      return false;
+    }
+    Taken = Cond->getResultAsAPSInt().getBoolValue();
+    const auto *Discarded =
+        dyn_cast_or_null<CompoundStmt>(Taken ? If->getElse() : If->getThen());
+    return Discarded && Discarded->body_empty();
+  }
+
+ public:
+  explicit DiscardedBranchReads(const ASTContext &Context) : Context(Context) {}
+
+  // For a block of the body of an instantiation of Pattern: the locals to list
+  // on each of its `if constexpr` children whose discarded branch was emptied.
+  void scanBlock(const FunctionDecl *Pattern,
+                 const CompoundStmt *Block,
+                 Listed &Out) {
+    const CompoundStmt *PatternBlock = nullptr;
+    for (unsigned I = 0, N = Block->size(); I < N; ++I) {
+      const auto *If = dyn_cast<IfStmt>(Block->body_begin()[I]);
+      bool Taken = false;
+      if (!If || !emptiedBranch(If, Taken)) {
+        continue;
+      }
+      if (!PatternBlock) {
+        const Body &B = body(Pattern);
+        auto Found = B.Blocks.find(Block->getLBracLoc().getRawEncoding());
+        PatternBlock = Found == B.Blocks.end() ? nullptr : Found->second;
+        if (!PatternBlock || PatternBlock->size() != N) {
+          return;
+        }
+      }
+      const auto *PatternIf = dyn_cast<IfStmt>(PatternBlock->body_begin()[I]);
+      if (!PatternIf || PatternIf->getIfLoc() != If->getIfLoc()) {
+        continue;
+      }
+      const Stmt *Branch = Taken ? PatternIf->getElse() : PatternIf->getThen();
+      if (!Branch) {
+        continue;
+      }
+      Locals Vars;
+      for (const VarDecl *Local :
+           branchLocals(Pattern, PatternBlock, I, PatternIf, Branch)) {
+        if (const VarDecl *Var = instantiated(Block, I, Local)) {
+          Vars.push_back(Var);
+        }
+      }
+      if (!Vars.empty()) {
+        Out[If] = std::move(Vars);
+      }
+    }
+  }
+};
+
 typedef ATDWriter::JsonWriter<raw_ostream> JsonWriter;
 
 template <class ATDWriter = JsonWriter>
@@ -342,6 +1229,12 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
   // The \c FullComment parent of the comment being dumped.
   const FullComment *FC;
 
+  // While the body of a template instantiation is dumped, its pattern; the
+  // locals listed on the `if constexpr` statements of the blocks being dumped.
+  const FunctionDecl *CurrentPattern = nullptr;
+  DiscardedBranchReads BranchReads;
+  DiscardedBranchReads::Listed PendingBranchReads;
+
   NamePrinter<ATDWriter> NamePrint;
 
  public:
@@ -368,6 +1261,7 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
         ExaminedFinalLineStart(~0U),
         ExaminedValid(false),
         FC(0),
+        BranchReads(Context),
         NamePrint(Context.getSourceManager(), OF) {}
 
   void dumpDecl(const Decl *D);
@@ -480,6 +1374,14 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
 
   // Stmts
   DECLARE_VISITOR(Stmt)
+  // a block is dumped as any statement; in an instantiation it is first
+  // scanned for the locals to list on its `if constexpr` children
+  void VisitCompoundStmt(const CompoundStmt *Node) {
+    if (CurrentPattern) {
+      BranchReads.scanBlock(CurrentPattern, Node, PendingBranchReads);
+    }
+    VisitStmt(Node);
+  }
   DECLARE_VISITOR(AttributedStmt)
   DECLARE_VISITOR(CapturedStmt)
   DECLARE_VISITOR(OMPExecutableDirective)
@@ -1930,7 +2832,10 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
     const Stmt *Body = D->getBody();
     if (Body) {
       OF.emitTag("body");
+      const FunctionDecl *Enclosing = CurrentPattern;
+      CurrentPattern = D->getTemplateInstantiationPattern();
       dumpStmt(Body);
+      CurrentPattern = Enclosing;
     }
   }
   if (TemplateDecl) {
@@ -3442,7 +4347,10 @@ int ASTExporter<ATDWriter>::IfStmtTupleSize() {
 //@atd   ~is_constexpr : bool;
 //@atd   ~is_consteval : bool;
 //@atd   ~is_negated_consteval : bool;
+//@atd   ~discarded_branch_reads : decl_ref list;
 //@atd } <ocaml field_prefix="isi_">
+// discarded_branch_reads: in a template instantiation, the locals whose
+// initial value the discarded branch of the template pattern certainly reads.
 template <class ATDWriter>
 void ASTExporter<ATDWriter>::VisitIfStmt(const IfStmt *Node) {
   VisitStmt(Node);
@@ -3454,9 +4362,19 @@ void ASTExporter<ATDWriter>::VisitIfStmt(const IfStmt *Node) {
   // evaluation, so the frontend needs to know which form this is.
   bool IsConsteval = Node->isConsteval();
   bool IsNegatedConsteval = Node->isNegatedConsteval();
+  // found when the block holding Node was dumped
+  std::vector<const VarDecl *> DiscardedReads;
+  if (!PendingBranchReads.empty()) {
+    auto Listed = PendingBranchReads.find(Node);
+    if (Listed != PendingBranchReads.end()) {
+      DiscardedReads = std::move(Listed->second);
+      PendingBranchReads.erase(Listed);
+    }
+  }
   ObjectScope Scope(OF,
-                    2 + (bool)Init + (bool)CondVar + hasElseStorage + IsConstexpr + IsConsteval +
-                        IsNegatedConsteval);
+                    2 + (bool)Init + (bool)CondVar + hasElseStorage +
+                        IsConstexpr + IsConsteval + IsNegatedConsteval +
+                        !DiscardedReads.empty());
   if (Init) {
     OF.emitTag("init");
     dumpPointer(Init);
@@ -3478,6 +4396,13 @@ void ASTExporter<ATDWriter>::VisitIfStmt(const IfStmt *Node) {
   OF.emitFlag("is_constexpr", IsConstexpr);
   OF.emitFlag("is_consteval", IsConsteval);
   OF.emitFlag("is_negated_consteval", IsNegatedConsteval);
+  if (!DiscardedReads.empty()) {
+    OF.emitTag("discarded_branch_reads");
+    ArrayScope Reads(OF, DiscardedReads.size());
+    for (const VarDecl *Var : DiscardedReads) {
+      dumpDeclRef(*Var);
+    }
+  }
 }
 
 template <class ATDWriter>

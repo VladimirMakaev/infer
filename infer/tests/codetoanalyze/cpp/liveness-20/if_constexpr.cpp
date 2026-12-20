@@ -66,17 +66,43 @@ void FN_dead_store_after_discarded_branch_bad(int* p) {
 }
 
 // clang replaces the discarded branch of a template instantiation by an empty
-// statement, so the read is lost
+// statement, so the read is gone from the instantiation
 template <bool Debug>
-void FP_read_in_discarded_branch_of_instantiation_ok(int* p) {
+void read_in_discarded_branch_of_instantiation_ok(int* p) {
   int v = *p;
   if constexpr (Debug) {
     log_int(v);
   }
 }
 
+// `v` is read only in the discarded branch, next to a local that is read after
+// it
+template <bool Debug>
+void read_in_discarded_branch_next_to_live_local_ok(int* p) {
+  int v = *p;
+  int w = *p;
+  if constexpr (Debug) {
+    log_int(v);
+  }
+  log_int(w);
+}
+
+// `w` is named nowhere, so its store stays dead whatever the discarded branch
+// reads
+template <bool Debug>
+void not_read_in_discarded_branch_of_instantiation_bad(int* p) {
+  int v = *p;
+  int w = *p;
+  if constexpr (Debug) {
+    log_int(v);
+  }
+  log_int(v);
+}
+
 void call_instantiation(int* p) {
-  FP_read_in_discarded_branch_of_instantiation_ok<false>(p);
+  read_in_discarded_branch_of_instantiation_ok<false>(p);
+  read_in_discarded_branch_next_to_live_local_ok<false>(p);
+  not_read_in_discarded_branch_of_instantiation_bad<false>(p);
 }
 
 } // namespace if_constexpr

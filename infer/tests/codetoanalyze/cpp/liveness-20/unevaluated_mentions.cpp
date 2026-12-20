@@ -12,27 +12,97 @@
 // only there leaves nothing behind. The declaration's referenced-but-not-used
 // pair of bits is the only remaining sign of it -- and the same pair describes
 // a local named only in `decltype`, which is a dead store and must be
-// reported. The two are not distinguishable here: `decltype` keeps no
-// expression in the exported AST, and the template pattern, where the read
-// does survive, is not exported either. So the bits cannot be acted on, and
-// every case below except the first must keep reporting.
-//
-// The first case is the false positive that costs: it is live in the <true>
-// instantiation. Silencing it is only worth doing if the rest stay reported.
+// reported. The exporter tells them apart: for each discarded arm it lists the
+// locals that the same arm of the template certainly reads, so only such a
+// read is forgiven and every unevaluated mention below keeps reporting.
 
 namespace unevaluated_mentions {
 
 void consume(int);
 
-// FALSE POSITIVE: the read of `value` is in the arm this instantiation
-// discarded, so the store is live in `live_in_one_ok<true>`.
+// the read of `value` is in the arm this instantiation discarded, so the store
+// is live in `live_in_one_ok<true>`
 template <bool B>
-int FP_live_in_one_ok(int* p) {
+int live_in_one_ok(int* p) {
   int value = *p;
   if constexpr (B) {
     consume(value);
   }
   return 0;
+}
+
+// the same with the read in a discarded `else`
+template <bool B>
+int live_in_else_ok(int* p) {
+  int value = *p;
+  if constexpr (B) {
+    consume(0);
+  } else {
+    consume(value);
+  }
+  return 0;
+}
+
+// LIMITATION: the discarded arm is in a lambda of the instantiation, which no
+// longer captures `value`; a lambda's arms are looked at for the lambda's own
+// locals only, so this is still reported
+template <bool B>
+int FP_captured_in_discarded_arm_ok(int* p) {
+  int value = *p;
+  [&]() {
+    if constexpr (B) {
+      consume(value);
+    }
+  }();
+  return 0;
+}
+
+// a local of a lambda in the instantiation, read in the lambda's discarded arm
+template <bool B>
+int lambda_local_ok(int* p) {
+  return [p]() {
+    int value = *p;
+    if constexpr (B) {
+      consume(value);
+    }
+    return 0;
+  }();
+}
+
+// named only by decltype, and only in the arm this instantiation discards:
+// no instantiation reads it, so the store is dead
+template <bool B>
+int type_only_in_discarded_arm_bad(int* p) {
+  int never_read = *p;
+  if constexpr (B) {
+    decltype(never_read) other = 0;
+    consume(other);
+  }
+  return 0;
+}
+
+// only assigned in the discarded arm: the first store is dead in every
+// instantiation
+template <bool B>
+int assigned_in_discarded_arm_bad(int* p) {
+  int value = *p;
+  if constexpr (B) {
+    value = 1;
+  }
+  return 0;
+}
+
+// LIMITATION: read only in the discarded arm, but also named by a decltype
+// outside it; a local named outside the arm is kept reported, the conservative
+// side when its mentions disagree, although the decltype reads nothing
+template <bool B>
+int FP_type_and_discarded_read_ok(int* p) {
+  int value = *p;
+  decltype(value) result = 0;
+  if constexpr (B) {
+    consume(value);
+  }
+  return result;
 }
 
 // `never_read` is named only by decltype, which evaluates nothing: the
@@ -58,6 +128,43 @@ int nested_type_only_bad(int* p) {
     }
   }
   return result;
+}
+
+// decltype in a template argument
+template <class T>
+struct box {
+  T t;
+};
+
+template <bool B>
+int template_argument_type_only_bad(int* p) {
+  int never_read = *p;
+  box<decltype(never_read)> result{*p + 1};
+  if constexpr (B) {
+    consume(0);
+  }
+  return result.t;
+}
+
+// the GNU spelling of decltype
+template <bool B>
+int typeof_only_bad(int* p) {
+  int never_read = *p;
+  __typeof__(never_read) result = *p + 1;
+  if constexpr (B) {
+    consume(0);
+  }
+  return result;
+}
+
+// a requires-expression is unevaluated as well
+template <bool B>
+int requires_only_bad(int* p) {
+  int never_read = *p;
+  if constexpr (B && requires { never_read + 1; }) {
+    consume(0);
+  }
+  return 0;
 }
 
 // noexcept is unevaluated too, but unlike decltype it is an expression, so the
@@ -165,8 +272,17 @@ int cxx20_arm_attestation_bad(int* p) {
 #endif
 
 int instantiate(int* p) {
-  FP_live_in_one_ok<true>(p);
-  FP_live_in_one_ok<false>(p);
+  live_in_one_ok<true>(p);
+  live_in_one_ok<false>(p);
+  live_in_else_ok<true>(p);
+  FP_captured_in_discarded_arm_ok<false>(p);
+  lambda_local_ok<false>(p);
+  type_only_in_discarded_arm_bad<false>(p);
+  assigned_in_discarded_arm_bad<false>(p);
+  FP_type_and_discarded_read_ok<false>(p);
+  template_argument_type_only_bad<false>(p);
+  typeof_only_bad<false>(p);
+  requires_only_bad<false>(p);
   dead_in_all_bad<true>(p);
   dead_in_all_bad<false>(p);
   overwritten_bad<false>(p);
