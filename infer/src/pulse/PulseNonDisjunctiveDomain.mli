@@ -136,10 +136,20 @@ val mark_copy_as_modified :
 val mark_parameter_as_modified :
   is_modified:(BaseMemory.t -> Timestamp.t -> bool) -> var:Var.t -> t -> t
 
+(** The control-flow order of one procedure, as the unnecessary-copy checker needs it to tell a
+    later use of a copy's source from a use on another path. Built once per procedure; its parts are
+    computed on first use. *)
+module CopyOrder : sig
+  type t
+
+  val make : Procdesc.t -> t
+end
+
 val get_copied :
      ref_formals:(Pvar.t * Typ.t) list
   -> ptr_formals:(Pvar.t * Typ.t) list
   -> ref_captures:Pvar.t list
+  -> copy_order:CopyOrder.t
   -> t
   -> ( Attribute.CopiedInto.t
      * Typ.t option

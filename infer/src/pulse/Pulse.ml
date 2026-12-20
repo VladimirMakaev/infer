@@ -193,13 +193,13 @@ let is_copy_of_pointer_free_type tenv copied_into (from : Attribute.CopyOrigin.t
     found, inside the move operation's own body, a member it copies instead of moving, so no
     syntactic pattern is needed here. Only that body is read, and only one copy of it is kept: a
     copy the operation delegates to a helper belongs to the helper and is not seen here. *)
-let move_operation_copies proc_desc pname non_disj_astate =
+let move_operation_copies ~copy_order proc_desc pname non_disj_astate =
   is_move_operation proc_desc pname
   && PulseNonDisjunctiveDomain.get_copied
        ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
        ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
        ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
-       non_disj_astate
+       ~copy_order non_disj_astate
      |> List.exists ~f:(fun (copied_into, _, _, _, _, _, _) ->
          match (copied_into : Attribute.CopiedInto.t) with
          | IntoField _ | IntoIntermediate _ ->
@@ -611,7 +611,7 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
-let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
+let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored ~copy_order
     ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   let reported = ref [] in
@@ -622,7 +622,7 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
       ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
       ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
       ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
-      non_disj_astate
+      ~copy_order non_disj_astate
     |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _) ->
         (* Only where the analysis abandoned states. A branch it refuted is not a gap: it proved
            that code cannot run, which is a sound gain in precision and must not cost a report --
@@ -3335,6 +3335,7 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
   let invariant_map = DisjunctiveAnalyzer.exec_pdesc analysis_data ~initial proc_desc in
   if Config.source_debug then python_register_info_per_source_lines proc_desc initial invariant_map ;
   let is_node_unexplored = mk_is_node_unexplored proc_desc invariant_map in
+  let copy_order = PulseNonDisjunctiveDomain.CopyOrder.make proc_desc in
   log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
   if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
   let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
@@ -3390,10 +3391,14 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
            resolving a callee that never returns -- which only happens when its own unit is in
            the same results directory -- silently deletes the report. *)
         report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
-          analysis_data non_disj_astate ;
+          ~copy_order analysis_data non_disj_astate ;
         if not has_0_continue_program then
           report_unnecessary_parameter_copies analysis_data non_disj_astate ;
-        if move_operation_copies proc_desc (Procdesc.get_proc_name proc_desc) non_disj_astate then
+        if
+          move_operation_copies ~copy_order proc_desc
+            (Procdesc.get_proc_name proc_desc)
+            non_disj_astate
+        then
           { summary with
             non_disj=
               PulseNonDisjunctiveDomain.Summary.set_move_operation_copies true
