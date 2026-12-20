@@ -34,6 +34,11 @@ type t =
         (** true if the compiler evaluates this call, as in the operand of a C++ [ConstantExpr] such
             as an immediate invocation of a [consteval] function: the program compiled, so the call
             returned normally *)
+  ; cf_unsequenced_sibling_read: bool
+        (** true on a C++ copy-constructor call that the clang frontend found within one argument of
+            an enclosing call while another argument of that call, not sequenced before this one,
+            may read memory or call a function: moving instead of copying could let that argument
+            read the moved-from source *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that
@@ -52,6 +57,7 @@ let pp f
      ; cf_return_null_checked
      ; cf_optional_value_caught
      ; cf_constant_evaluated
+     ; cf_unsequenced_sibling_read
      ; cf_caller_ret_annots }
      [@warning "+missing-record-field-pattern"] ) =
   if cf_assign_last_arg then F.pp_print_string f " assign_last" ;
@@ -63,6 +69,7 @@ let pp f
   if cf_return_null_checked then F.pp_print_string f " return_null_checked" ;
   if cf_optional_value_caught then F.pp_print_string f " optional_value_caught" ;
   if cf_constant_evaluated then F.pp_print_string f " constant_evaluated" ;
+  if cf_unsequenced_sibling_read then F.pp_print_string f " unsequenced_sibling_read" ;
   if not (List.is_empty cf_caller_ret_annots) then
     F.fprintf f " caller_ret_annots=%a" Annot.Item.pp cf_caller_ret_annots ;
   ()
@@ -78,4 +85,5 @@ let default =
   ; cf_return_null_checked= false
   ; cf_optional_value_caught= false
   ; cf_constant_evaluated= false
+  ; cf_unsequenced_sibling_read= false
   ; cf_caller_ret_annots= Annot.Item.empty }

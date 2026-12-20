@@ -143,6 +143,11 @@ type t =
       ; from: PulseAttribute.CopyOrigin.t
       ; has_no_move_operations: bool
             (** the copied type has no move operations, so moving would copy too *)
+      ; source_may_be_read_by_sibling: bool
+            (** the copy is made within one argument of a call while another argument of the SAME
+                call, not sequenced before it, may read memory or call a function, so suggesting
+                [std::move] could leave that argument reading a moved-from object. Affects the
+                suggestion only. *)
       ; move_copies: bool
             (** the copied type's own move operation was found, by analysing its body, to copy
                 rather than move, so [std::move] saves nothing *)

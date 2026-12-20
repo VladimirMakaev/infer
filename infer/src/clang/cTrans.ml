@@ -1995,10 +1995,12 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let result_trans_params =
       let instruction' = exec_with_glvalue_as_reference instruction in
       let callee_ms_opt = res_trans_callee.method_signature in
-      List.mapi
-        ~f:(fun i param_stmt ->
-          instruction' (add_block_as_arg_attributes trans_state_param callee_ms_opt i) param_stmt )
-        params_stmt
+      List.zip_exn params_stmt (unsequenced_sibling_reads trans_state_param params_stmt)
+      |> List.mapi ~f:(fun i (param_stmt, unsequenced_sibling_read) ->
+          instruction'
+            { (add_block_as_arg_attributes trans_state_param callee_ms_opt i) with
+              unsequenced_sibling_read }
+            param_stmt )
     in
     match
       ( Option.bind callee_pname_opt
@@ -2062,9 +2064,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       ~return:res_trans_call.return all_res_trans
 
 
-  and cxx_method_construct_call_trans trans_state_pri result_trans_callee params_stmt si
-      function_type ~is_cpp_call_virtual ~is_injected_destructor extra_res_trans ~is_inherited_ctor
-      =
+  and cxx_method_construct_call_trans ?(is_unsequenced_copy = false) trans_state_pri
+      result_trans_callee params_stmt si function_type ~is_cpp_call_virtual ~is_injected_destructor
+      extra_res_trans ~is_inherited_ctor =
     let context = trans_state_pri.context in
     let sil_loc = CLocation.location_of_stmt_info context.translation_unit_context.source_file si in
     let callee_pname = Option.value_exn result_trans_callee.method_name in
@@ -2075,15 +2077,14 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
       let instruction' = exec_with_glvalue_as_reference instruction in
       let res_trans_p =
-        List.mapi
-          ~f:(fun i param_stmt ->
+        List.zip_exn params_stmt (unsequenced_sibling_reads trans_state_param params_stmt)
+        |> List.mapi ~f:(fun i (param_stmt, unsequenced_sibling_read) ->
             let trans_state_param =
               (* We don't need to check the `this` parameter *)
               if i > 0 then add_block_as_arg_attributes trans_state_param callee_ms_opt i
               else trans_state_param
             in
-            instruction' trans_state_param param_stmt )
-          params_stmt
+            instruction' {trans_state_param with unsequenced_sibling_read} param_stmt )
       in
       result_trans_callee :: res_trans_p
     in
@@ -2100,7 +2101,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let call_flags =
           { CallFlags.default with
             cf_virtual= is_cpp_call_virtual
-          ; cf_injected_destructor= is_injected_destructor }
+          ; cf_injected_destructor= is_injected_destructor
+          ; cf_unsequenced_sibling_read= is_unsequenced_copy }
         in
         let res_trans_call =
           create_call_instr trans_state_pri function_type sil_method actual_params sil_loc
@@ -2146,7 +2148,11 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let res_trans_args =
       match use with
       | `Call args ->
-          List.map args ~f:instruction'
+          List.map2_exn args (unsequenced_sibling_reads trans_state_param args)
+            ~f:(fun arg unsequenced_sibling_read ->
+              exec_with_glvalue_as_reference instruction
+                {trans_state_param with unsequenced_sibling_read}
+                arg )
       | `Read | `Access | `Assign _ ->
           []
     in
@@ -2333,9 +2339,12 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         {res_trans_callee with control= {res_trans_callee.control with instrs}}
       in
       let res_trans =
-        cxx_method_construct_call_trans trans_state_pri res_trans_callee params_stmt si StdTyp.void
-          ~is_injected_destructor:false ~is_cpp_call_virtual:false (Some tmp_res_trans)
-          ~is_inherited_ctor
+        cxx_method_construct_call_trans
+          ~is_unsequenced_copy:
+            ( trans_state.unsequenced_sibling_read
+            && cxx_constr_info.Clang_ast_t.xcei_is_copy_constructor )
+          trans_state_pri res_trans_callee params_stmt si StdTyp.void ~is_injected_destructor:false
+          ~is_cpp_call_virtual:false (Some tmp_res_trans) ~is_inherited_ctor
       in
       {res_trans with return= tmp_res_trans.return}
 

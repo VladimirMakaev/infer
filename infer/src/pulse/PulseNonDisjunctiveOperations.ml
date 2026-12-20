@@ -897,10 +897,19 @@ let mark_copies_of_moved_sources path location pname actuals (astate_n, astate) 
       None
 
 
-let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~astates_before astates
-    astate_n =
+let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~call_flags
+    ~astates_before astates astate_n =
   match (call_exp : Exp.t) with
   | Const (Cfun pname) | Closure {name= pname} ->
+      let astate_n =
+        (* the clang frontend sets this flag on copy-constructor calls only, whose first actual is
+           the object being constructed *)
+        match actuals with
+        | (Exp.Lvar pvar, _) :: _ when call_flags.CallFlags.cf_unsequenced_sibling_read ->
+            NonDisjDomain.mark_intermediate_unsequenced_with_read (Var.of_pvar pvar) astate_n
+        | _ ->
+            astate_n
+      in
       let astate_n =
         if List.length actuals < 2 || not (NonDisjDomain.has_intermediate_copies astate_n) then
           astate_n

@@ -253,6 +253,9 @@ type t =
       ; location_instantiated: Location.t option
       ; from: PulseAttribute.CopyOrigin.t
       ; has_no_move_operations: bool
+      ; source_may_be_read_by_sibling: bool
+            (** another argument of the same call may read the copy's source, so [std::move] is not
+                suggested *)
       ; move_copies: bool
             (** the type's own move operation was found to copy, so [std::move] saves nothing *)
       ; in_conditional_arm: bool }
@@ -349,6 +352,7 @@ let pp fmt diagnostic =
       ; from
       ; location_instantiated
       ; has_no_move_operations
+      ; source_may_be_read_by_sibling
       ; in_conditional_arm } ->
       F.fprintf fmt
         "UnnecessaryCopy {@[copied_into=%a;@;\
@@ -356,7 +360,8 @@ let pp fmt diagnostic =
          source_opt=%a;@;\
          location:%a;@;\
          copied_location:%a@;\
-         from=%a;loc_instantiated=%a;has_no_move_operations=%b;in_conditional_arm=%b@]}"
+         from=%a;loc_instantiated=%a;has_no_move_operations=%b;@;\
+         source_may_be_read_by_sibling=%b;in_conditional_arm=%b@]}"
         PulseAttribute.CopiedInto.pp copied_into
         (Pp.option (Typ.pp_full Pp.text))
         source_typ
@@ -368,7 +373,8 @@ let pp fmt diagnostic =
           | Some (callee, location) ->
               F.fprintf fmt "%a,%a" Procname.pp callee Location.pp location )
         copied_location PulseAttribute.CopyOrigin.pp from (Pp.option Location.pp)
-        location_instantiated has_no_move_operations in_conditional_arm
+        location_instantiated has_no_move_operations source_may_be_read_by_sibling
+        in_conditional_arm
 
 
 let get_location = function
@@ -1047,6 +1053,7 @@ let get_message_and_suggestion ?tenv diagnostic =
       ; copied_location= None
       ; from
       ; has_no_move_operations
+      ; source_may_be_read_by_sibling
       ; in_conditional_arm } -> (
       let open PulseAttribute in
       let is_from_const = is_from_const source_typ in
@@ -1077,6 +1084,14 @@ let get_message_and_suggestion ?tenv diagnostic =
             reason remedy
         else
           match (copied_into : PulseAttribute.CopiedInto.t) with
+          | IntoIntermediate _ when source_may_be_read_by_sibling ->
+              (* Another argument of this same call may read memory or call a function, and it is
+                 not sequenced before this one: with a `std::move` here it could read a moved-from
+                 object, and the advice would introduce a bug to save a copy. The copy is still
+                 unnecessary, so the report stands with the remedy that is always safe. *)
+              "To avoid the copy, " ^ const_ref_callee
+              ^ ". `std::move` is not suggested here because another argument of the same call may \
+                 read the source"
           | IntoIntermediate _ ->
               if is_from_const then
                 "To avoid the copy, either 1) remove the `const` from the source and " ^ call_move

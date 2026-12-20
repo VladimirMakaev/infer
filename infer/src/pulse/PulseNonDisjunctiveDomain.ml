@@ -329,6 +329,9 @@ module IntraDomElt = struct
     ; reached_end: ReachedEnd.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
+    ; intermediates_unsequenced_with_read: SharedIntermediates.t
+          (** see [mark_intermediate_unsequenced_with_read]; selects the wording of a suggestion
+              only, never whether a copy is reported *)
     ; suspensions: TrackedLoc.t }
   [@@deriving abstract_domain]
 
@@ -346,17 +349,20 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
+      ; intermediates_unsequenced_with_read
       ; suspensions } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
-       intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[intermediates unsequenced \
+       with read: %a@],@ @[closure captures: %a@],@ @[escaped sources: %a@],@ @[escaped copies: \
+       %a@],@ @[suspensions: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
-      intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      intermediates_with_moved_source SharedIntermediates.pp intermediates_unsequenced_with_read
+      ClosureCaptures.pp closure_captures CapturedSources.pp escaped_sources EscapedCopies.pp
+      escaped_copies TrackedLoc.pp suspensions
 
 
   let bottom =
@@ -374,6 +380,7 @@ module IntraDomElt = struct
     ; reached_end= ReachedEnd.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
+    ; intermediates_unsequenced_with_read= SharedIntermediates.empty
     ; suspensions= TrackedLoc.bottom }
 
 
@@ -392,11 +399,13 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
+      ; intermediates_unsequenced_with_read
       ; suspensions } =
     TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
     && ReachedEnd.is_bottom reached_end
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
+    && SharedIntermediates.is_bottom intermediates_unsequenced_with_read
     && ParameterMap.is_bottom parameter_map
     && DestructorChecked.is_bottom destructor_checked
     && Captured.is_bottom captured && Locked.is_bottom locked && Loads.is_bottom loads
@@ -769,6 +778,21 @@ module IntraDomElt = struct
         SharedIntermediates.add copied_var astate_n.intermediates_with_moved_source }
 
 
+  let mark_intermediate_unsequenced_with_read copied_var astate_n =
+    { astate_n with
+      intermediates_unsequenced_with_read=
+        SharedIntermediates.add copied_var astate_n.intermediates_unsequenced_with_read }
+
+
+  let is_intermediate_unsequenced_with_read (copied_into : Attribute.CopiedInto.t)
+      {intermediates_unsequenced_with_read} =
+    match copied_into with
+    | IntoIntermediate {copied_var} ->
+        SharedIntermediates.mem copied_var intermediates_unsequenced_with_read
+    | IntoVar _ | IntoField _ ->
+        false
+
+
   let add_field copied_field ~source_addr_opt res astate_n =
     { astate_n with
       copy_map=
@@ -1074,6 +1098,14 @@ module IntraDom = struct
     map (IntraDomElt.mark_intermediate_with_moved_source copied_var)
 
 
+  let mark_intermediate_unsequenced_with_read copied_var =
+    map (IntraDomElt.mark_intermediate_unsequenced_with_read copied_var)
+
+
+  let is_intermediate_unsequenced_with_read copied_into =
+    get ~default:false (IntraDomElt.is_intermediate_unsequenced_with_read copied_into)
+
+
   let record_suspension loc timestamp = map (IntraDomElt.record_suspension loc timestamp)
 
   let add_field copied_field ~source_addr_opt res =
@@ -1311,6 +1343,14 @@ let mark_intermediates_with_shared_source actuals astate =
 
 let mark_intermediate_with_moved_source copied_var =
   map_intra (IntraDom.mark_intermediate_with_moved_source copied_var)
+
+
+let mark_intermediate_unsequenced_with_read copied_var =
+  map_intra (IntraDom.mark_intermediate_unsequenced_with_read copied_var)
+
+
+let is_intermediate_unsequenced_with_read copied_into {intra} =
+  IntraDom.is_intermediate_unsequenced_with_read copied_into intra
 
 
 let record_suspension loc timestamp = map_intra (IntraDom.record_suspension loc timestamp)

@@ -153,7 +153,8 @@ type trans_state =
             a position annotated with NS_NOESCAPE *)
   ; is_constant_evaluated: bool
         (** the expression being translated is evaluated at compile time: the operand of a
-            [ConstantExpr] *) }
+            [ConstantExpr] *)
+  ; unsequenced_sibling_read: bool }
 
 let pp_trans_state fmt
     ({ context= _
@@ -166,7 +167,8 @@ let pp_trans_state fmt
      ; is_objc_getter_setter_call
      ; is_fst_arg_objc_instance_method_call
      ; block_as_arg_attributes
-     ; is_constant_evaluated }
+     ; is_constant_evaluated
+     ; unsequenced_sibling_read }
      [@warning "+missing-record-field-pattern"] ) =
   F.fprintf fmt
     "{@[succ_nodes=[%a];@;\
@@ -178,7 +180,8 @@ let pp_trans_state fmt
      is_objc_getter_setter_call=%b;@;\
      is_fst_arg_objc_instance_method_call=%b;@;\
      passed_as_noescape_block_to=%a;@;\
-     is_constant_evaluated=%b@]}"
+     is_constant_evaluated=%b;@;\
+     unsequenced_sibling_read=%b@]}"
     (Pp.seq ~sep:";" Procdesc.Node.pp)
     succ_nodes (Pp.option pp_continuation) continuation pp_priority_node priority
     (Pp.option (Pp.pair ~fst:Exp.pp ~snd:(Typ.pp_full Pp.text_break)))
@@ -187,7 +190,7 @@ let pp_trans_state fmt
     opaque_exp (Pp.option Exp.pp) array_init_index is_objc_getter_setter_call
     is_fst_arg_objc_instance_method_call
     (Pp.option ProcAttributes.pp_block_as_arg_attributes)
-    block_as_arg_attributes is_constant_evaluated
+    block_as_arg_attributes is_constant_evaluated unsequenced_sibling_read
 
 
 let default_trans_state context =
@@ -201,7 +204,99 @@ let default_trans_state context =
   ; is_objc_getter_setter_call= false
   ; is_fst_arg_objc_instance_method_call= false
   ; block_as_arg_attributes= None
-  ; is_constant_evaluated= false }
+  ; is_constant_evaluated= false
+  ; unsequenced_sibling_read= false }
+
+
+(** Whether evaluating [stmt] may read memory that could hold part of an object, or call a function.
+    Only literals, enumerators, unevaluated operands, names of variables and functions, reads of
+    variables not declared as references, and built-in operators and conversions over those are
+    known not to. A variable read that way is a whole scalar object, never part of another one; a
+    variable merely named is not read. *)
+let rec may_read_memory_or_call (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `IntegerLiteral _
+  | `FloatingLiteral _
+  | `CharacterLiteral _
+  | `StringLiteral _
+  | `FixedPointLiteral _
+  | `CXXBoolLiteralExpr _
+  | `CXXNullPtrLiteralExpr _
+  | `GNUNullExpr _
+  | `UnaryExprOrTypeTraitExpr _
+  | `CXXNoexceptExpr _
+  | `CXXScalarValueInitExpr _
+  | `ImplicitValueInitExpr _
+  | `DeclRefExpr
+      ( _
+      , _
+      , _
+      , {Clang_ast_t.drti_decl_ref= Some {dr_kind= `Var | `ParmVar | `EnumConstant | `Function}} )
+    ->
+      false
+  | `ParenExpr (_, [sub], _) | `ConstantExpr (_, [sub], _, _) ->
+      may_read_memory_or_call sub
+  | `UnaryOperator (_, [sub], _, {Clang_ast_t.uoi_kind= `Plus | `Minus | `Not | `LNot | `AddrOf}) ->
+      may_read_memory_or_call sub
+  | `BinaryOperator
+      ( _
+      , [lhs; rhs]
+      , _
+      , { Clang_ast_t.boi_kind=
+            ( `Mul
+            | `Div
+            | `Rem
+            | `Add
+            | `Sub
+            | `Shl
+            | `Shr
+            | `Cmp
+            | `LT
+            | `GT
+            | `LE
+            | `GE
+            | `EQ
+            | `NE
+            | `And
+            | `Xor
+            | `Or
+            | `LAnd
+            | `LOr
+            | `Comma ) } ) ->
+      may_read_memory_or_call lhs || may_read_memory_or_call rhs
+  | `ConditionalOperator (_, operands, _) ->
+      List.exists operands ~f:may_read_memory_or_call
+  | `CXXDefaultArgExpr (_, _, _, {Clang_ast_t.xdaei_init_expr= Some init}) ->
+      may_read_memory_or_call init
+  | _ -> (
+    match (Clang_ast_proj.get_cast_kind stmt, snd (Clang_ast_proj.get_stmt_tuple stmt)) with
+    | Some `LValueToRValue, [sub] -> (
+      match sub with
+      | `DeclRefExpr
+          ( _
+          , _
+          , _
+          , {Clang_ast_t.drti_decl_ref= Some {dr_kind= `Var | `ParmVar; dr_qual_type= Some qt}} ) ->
+          CType.is_reference_type qt
+      | _ ->
+          true )
+    | Some (`ConstructorConversion | `UserDefinedConversion | `LValueToRValueBitCast), _ ->
+        true
+    | Some _, [sub] ->
+        may_read_memory_or_call sub
+    | _ ->
+        true )
+
+
+let unsequenced_sibling_reads {unsequenced_sibling_read} args =
+  match args with
+  | [] | [_] ->
+      List.map args ~f:(fun _ -> unsequenced_sibling_read)
+  | _ ->
+      let may_read = List.map args ~f:may_read_memory_or_call in
+      let n_may_read = List.count may_read ~f:Fn.id in
+      List.map may_read ~f:(fun self ->
+          unsequenced_sibling_read || n_may_read > if self then 1 else 0 )
 
 
 type control =

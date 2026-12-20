@@ -111,6 +111,15 @@ val mark_intermediate_with_moved_source : Var.t -> t -> t
     is moved from after the copy, so moving at the copy would empty the source before the later move
     reads it. *)
 
+val mark_intermediate_unsequenced_with_read : Var.t -> t -> t
+(** The intermediate copy held by this variable was made within one argument of a call while another
+    argument, not sequenced before it, may read memory or call a function: see
+    [CallFlags.cf_unsequenced_sibling_read]. Moving into the intermediate instead could let that
+    argument read the moved-from source, so the suggestion leaves [std::move] out. This never
+    decides whether the copy is reported. *)
+
+val is_intermediate_unsequenced_with_read : Attribute.CopiedInto.t -> t -> bool
+
 val add_field : Fieldname.t -> source_addr_opt:AbstractValue.t option -> copy_spec_t -> t -> t
 
 val add_parameter : Var.t -> parameter_spec_t -> t -> t

@@ -46,11 +46,25 @@ type trans_state =
   ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
   ; is_constant_evaluated: bool
         (** the expression being translated is evaluated at compile time: the operand of a
-            [ConstantExpr] *) }
+            [ConstantExpr] *)
+  ; unsequenced_sibling_read: bool
+        (** the expression being translated is, or is part of, an argument of a call that another
+            argument of the call, not sequenced before it, may read memory or call a function in:
+            see {!unsequenced_sibling_reads}. Sets [CallFlags.cf_unsequenced_sibling_read] on copy
+            constructors. *) }
 
 val pp_trans_state : F.formatter -> trans_state -> unit
 
 val default_trans_state : CContext.t -> trans_state
+
+val unsequenced_sibling_reads : trans_state -> Clang_ast_t.stmt list -> bool list
+(** For each argument of a call, whose arguments are indeterminately sequenced as a C++ function
+    call's are, whether [unsequenced_sibling_read] holds while translating it: it already holds for
+    the call, or another argument may read memory or call a function. The function designator and
+    the object expression of a member call are not arguments: C++17 evaluates them before the
+    arguments, and that order is assumed for every translation unit. The clauses of a braced
+    constructor call are passed as arguments, although a braced list evaluates them left to right,
+    because the exported AST does not tell braced constructor calls from parenthesized ones. *)
 
 (** Part of the translation result that is (loosely) related to control flow graph construction.
     More importantly, this is the part of a [trans_result] that some internal translation functions

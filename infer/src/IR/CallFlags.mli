@@ -34,6 +34,11 @@ type t =
         (** true if the compiler evaluates this call, as in the operand of a C++ [ConstantExpr] such
             as an immediate invocation of a [consteval] function: the program compiled, so the call
             returned normally *)
+  ; cf_unsequenced_sibling_read: bool
+        (** true on a C++ copy-constructor call that the clang frontend found within one argument of
+            an enclosing call while another argument of that call, not sequenced before this one,
+            may read memory or call a function: moving instead of copying could let that argument
+            read the moved-from source *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that

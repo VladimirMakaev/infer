@@ -686,6 +686,9 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                ; location_instantiated
                ; from
                ; has_no_move_operations
+               ; source_may_be_read_by_sibling=
+                   PulseNonDisjunctiveDomain.is_intermediate_unsequenced_with_read copied_into
+                     non_disj_astate
                ; in_conditional_arm=
                    Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
                      (Stmt_node ConditionalStmtBranch) }
@@ -2697,7 +2700,7 @@ module PulseTransferFunctions = struct
             let pname = Procdesc.get_proc_name proc_desc in
             let integer_type_widths = Exe_env.get_integer_type_widths pname in
             PulseNonDisjunctiveOperations.call integer_type_widths tenv proc_desc cfg_node path loc
-              ~call_exp ~actuals ~astates_before astates astate_n
+              ~call_exp ~actuals ~call_flags ~astates_before astates astate_n
           in
           let astate_n =
             List.fold closure_calls ~init:astate_n

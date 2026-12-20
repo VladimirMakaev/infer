@@ -30,6 +30,7 @@ val call :
   -> Location.t
   -> call_exp:Exp.t
   -> actuals:(Exp.t * Typ.t) list
+  -> call_flags:CallFlags.t
   -> astates_before:AbductiveDomain.t list
   -> ExecutionDomain.t list
   -> NonDisjDomain.t

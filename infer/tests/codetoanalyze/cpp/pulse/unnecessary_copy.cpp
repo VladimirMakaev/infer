@@ -1523,9 +1523,9 @@ struct TakesTwoPtrs {
   TakesTwoPtrs(std::shared_ptr<int> a, std::shared_ptr<int> b);
 };
 
-// a braced-init-list evaluates its clauses left to right, so `identity_ptr(v)`
-// runs before `v` is copied and moving `v` into the second clause is safe: the
-// advice is correct and the copy is reported
+// a braced-init-list evaluates its clauses left to right, so moving `v` into
+// the second clause is safe and the copy is reported. LIMITATION: braces look
+// like the parenthesized twin below, so its suggestion leaves `std::move` out
 void same_variable_in_nested_call_of_braced_constructor_bad(int x) {
   std::shared_ptr<int> v = std::make_shared<int>(x);
   TakesTwoPtrs t{identity_ptr(v), v};
@@ -1549,8 +1549,8 @@ void take_two_ptrs_fn(std::shared_ptr<int> a, std::shared_ptr<int> b);
 
 // the copy and the read are not arguments of the constructor itself: each is
 // one call deeper, and the two clauses meet only at the braced constructor. Its
-// clauses are still sequenced left to right, so the advice is still correct and
-// the copy is still reported
+// clauses are still sequenced left to right, so moving is safe and the copy is
+// still reported. LIMITATION: as above, its suggestion leaves `std::move` out
 void same_variable_deeper_in_braced_constructor_bad(int x) {
   std::shared_ptr<int> v = std::make_shared<int>(x);
   TakesTwoPtrs t{wrap_read_ptr(identity_ptr(v)), wrap_copy_ptr(v)};
