@@ -171,6 +171,10 @@ val as_constant_q : t -> Var.t -> Q.t option
 
 val as_constant_string : t -> Var.t -> string option
 
+val is_known_constant : t -> Var.t -> bool
+(** whether [v] is known to be equal to a number or a string, also when the formula keeps that fact
+    only as an equality between a term and [v], as the simplified formula of a summary does *)
+
 val is_known_non_pointer : t -> Var.t -> bool
 
 val get_constant_condition_depth : t -> Var.t -> int option

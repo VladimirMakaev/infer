@@ -919,7 +919,8 @@ module IntraDomElt = struct
       {astate_n with closure_captures}
 
 
-  let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate astate_n =
+  let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect
+      ~opaque_callee_keeps_nothing astate astate_n =
     if
       ClosureCaptures.is_bottom astate_n.closure_captures
       && CapturedSources.is_bottom astate_n.escaped_sources
@@ -955,7 +956,8 @@ module IntraDomElt = struct
         else captured_sources_of_addresses actuals astate astate_n
       in
       (* A known invocation uses its captures now. An opaque callee can also keep the callback and
-       invoke it after subsequent copies, so its reference sources carry an escape obligation. *)
+       invoke it after subsequent copies, so its reference sources carry an escape obligation,
+       unless [opaque_callee_keeps_nothing] shows that the callee keeps none of them. *)
       let is_opaque =
         Option.value_map callee ~default:true ~f:(fun pname ->
             (not (Procname.is_cpp_lambda pname))
@@ -965,7 +967,10 @@ module IntraDomElt = struct
       in
       let escaping_sources =
         if is_copy_or_alias then CapturedSources.empty
-        else if is_opaque then sources
+        else if is_opaque then
+          if CapturedSources.is_bottom sources || not (Lazy.force opaque_callee_keeps_nothing) then
+            sources
+          else CapturedSources.empty
         else captured_sources_of_addresses ~filter:has_new_unknown_effect actuals astate astate_n
       in
       let escaping_sources = freeze_escaped_sources loc timestamp escaping_sources astate in
@@ -1092,9 +1097,11 @@ module IntraDom = struct
 
   let record_closure_load ~src ~dst astate = map (IntraDomElt.record_closure_load ~src ~dst astate)
 
-  let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate =
+  let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect
+      ~opaque_callee_keeps_nothing astate =
     map
-      (IntraDomElt.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate)
+      (IntraDomElt.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect
+         ~opaque_callee_keeps_nothing astate )
 
 
   let set_locked = map IntraDomElt.set_locked
@@ -1331,9 +1338,11 @@ let record_closure_store loc timestamp ~rhs_addr ~is_escape astate =
 
 let record_closure_load ~src ~dst astate = map_intra (IntraDom.record_closure_load ~src ~dst astate)
 
-let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate =
+let record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect
+    ~opaque_callee_keeps_nothing astate =
   map_intra
-    (IntraDom.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect astate)
+    (IntraDom.record_closure_call loc timestamp ~callee ~actuals ~has_new_unknown_effect
+       ~opaque_callee_keeps_nothing astate )
 
 
 let set_locked = map_intra IntraDom.set_locked

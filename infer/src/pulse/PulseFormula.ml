@@ -1260,6 +1260,18 @@ let as_constant_string formula v =
       None
 
 
+let is_known_constant formula v =
+  Option.is_some (as_constant_q formula v)
+  || Option.is_some (as_constant_string formula v)
+  ||
+  let repr = get_var_repr formula v in
+  Formula.term_eqs_exists
+    (fun (term : Term.t) term_v ->
+      (match term with Const _ | String _ -> true | _ -> false)
+      && Var.equal (get_var_repr formula term_v) repr )
+    formula.phi
+
+
 let get_constant_condition_depth formula v =
   let is_linear (t : Term.t) =
     match t with Const _ | String _ | Var _ | Linear _ -> true | _ -> false

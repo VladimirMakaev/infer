@@ -2752,8 +2752,11 @@ module PulseTransferFunctions = struct
                     | _ ->
                         false )
                 in
+                let opaque_callee_keeps_nothing =
+                  lazy (Option.exists callee ~f:(PulseStdVisit.keeps_nothing analysis_data))
+                in
                 NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals
-                  ~has_new_unknown_effect astate astate_n )
+                  ~has_new_unknown_effect ~opaque_callee_keeps_nothing astate astate_n )
           in
           let astate_n = NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n in
           let astate_n =

@@ -173,9 +173,13 @@ val record_closure_call :
   -> callee:Procname.t option
   -> actuals:AbstractValue.t list
   -> has_new_unknown_effect:(AbstractValue.t -> bool)
+  -> opaque_callee_keeps_nothing:bool Lazy.t
   -> AbductiveDomain.t
   -> t
   -> t
+(** [opaque_callee_keeps_nothing], forced only for a callee without a body that receives closures
+    with reference captures, says that the callee keeps none of the captured sources once it
+    returns; otherwise it might keep them all *)
 
 val set_locked : t -> t
 
