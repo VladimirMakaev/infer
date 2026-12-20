@@ -679,3 +679,703 @@ let get_structured_binding {Clang_ast_t.qt_type_ptr= binding_type_ptr}
         in
         if is_reference_type binding_type_ptr || is_decomposed_reference then Some BindingReference
         else Some BindingAlias )
+
+
+(** [__builtin_choose_expr (c, a, b)]: [a] or [b], as the constant [c] selects *)
+let chosen_arm (stmt : Clang_ast_t.stmt) =
+  let rec constant (cond : Clang_ast_t.stmt) =
+    match cond with
+    | `ConstantExpr (_, _, _, {Clang_ast_t.ce_literal= Some {ili_value}})
+    | `IntegerLiteral (_, _, _, {Clang_ast_t.ili_value}) -> (
+      match IntLit.of_string ili_value with value -> Some value | exception Failure _ -> None )
+    | `ParenExpr (_, [cond], _) | `ImplicitCastExpr (_, [cond], _, _, _) ->
+        constant cond
+    | _ ->
+        None
+  in
+  match stmt with
+  | `ChooseExpr (_, [cond; then_arm; else_arm], _) ->
+      Option.map (constant cond) ~f:(fun value ->
+          if IntLit.iszero value then else_arm else then_arm )
+  | _ ->
+      None
+
+
+module IndirectGoto = struct
+  type label = {pointer: Clang_ast_t.pointer; name: string}
+
+  (** what a definition of a local pointer variable may store *)
+  type source =
+    | Label of label * Clang_ast_t.pointer  (** [&&l], and the pointer of that expression *)
+    | Var of Clang_ast_t.pointer  (** the value of another local variable *)
+    | Entry of Clang_ast_t.pointer  (** an entry of a local array *)
+    | Unknown
+
+  type t =
+    { labels: label list  (** the labels whose address is taken, in order of first appearance *)
+    ; any_labels: label list
+          (** where a jump whose target has an unknown origin may go: [labels], and every other
+              label of the procedure too when it runs code that the AST does not show *)
+    ; label_index: int IInt.Map.t  (** the position of each label in [labels] *)
+    ; defs: source list IInt.Map.t
+          (** the definitions of the local pointer variables: initializer and assignments *)
+    ; tables: label option list IInt.Map.t
+          (** the local arrays initialized with label addresses (or null) only *)
+    ; tracked: IInt.Set.t
+          (** the variables declared in the procedure, other than [extern] ones, references and
+              those with a cleanup function, whose value only reaches computed gotos and other
+              tracked variables: no other code names them and no other expression reads them; none
+              when the procedure runs code that the AST does not show *)
+    ; tagged: IInt.Set.t
+          (** the [&&l] expressions whose value only reaches computed gotos and tracked variables *)
+    }
+
+  let mk_label {Clang_ast_t.alei_pointer; alei_label} = {pointer= alei_pointer; name= alei_label}
+
+  (** one step of Clang's [Expr::IgnoreParens]: the expression whose value [stmt] is, with no
+      evaluation of its own *)
+  let ignore_parens_step (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `ParenExpr (_, [stmt], _)
+    | `UnaryOperator (_, [stmt], _, {Clang_ast_t.uoi_kind= `Extension})
+    | `GenericSelectionExpr (_, _, _, {Clang_ast_t.gse_value= Some stmt}) ->
+        Some stmt
+    | `ChooseExpr _ ->
+        chosen_arm stmt
+    | _ ->
+        None
+
+
+  let rec strip_conversions (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `ImplicitCastExpr (_, [stmt], _, {Clang_ast_t.cei_cast_kind= `NoOp | `BitCast}, _)
+    | `CStyleCastExpr (_, [stmt], _, {Clang_ast_t.cei_cast_kind= `NoOp | `BitCast}, _) ->
+        strip_conversions stmt
+    | _ -> (
+      match ignore_parens_step stmt with Some stmt -> strip_conversions stmt | None -> stmt )
+
+
+  let local_var (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {dr_kind= `Var; dr_decl_pointer}}) ->
+        Some dr_decl_pointer
+    | _ ->
+        None
+
+
+  (** [x] read as a value *)
+  let variable_read (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `ImplicitCastExpr (_, [var], _, {Clang_ast_t.cei_cast_kind= `LValueToRValue}, _) ->
+        local_var var
+    | _ ->
+        None
+
+
+  (** [a[i]] read as a value: [(a, a[i], i)] *)
+  let table_read (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `ImplicitCastExpr
+        ( _
+        , [ ( `ArraySubscriptExpr
+                ( _
+                , [ `ImplicitCastExpr
+                      (_, [table], _, {Clang_ast_t.cei_cast_kind= `ArrayToPointerDecay}, _)
+                  ; index ]
+                , _ ) as subscript ) ]
+        , _
+        , {Clang_ast_t.cei_cast_kind= `LValueToRValue}
+        , _ ) ->
+        Option.map (local_var table) ~f:(fun table -> (table, subscript, index))
+    | _ ->
+        None
+
+
+  let rec sources_of stmt =
+    match strip_conversions stmt with
+    | `AddrLabelExpr ({Clang_ast_t.si_pointer}, _, _, info) ->
+        [Label (mk_label info, si_pointer)]
+    | `ConditionalOperator (_, [_; then_branch; else_branch], _) ->
+        sources_of then_branch @ sources_of else_branch
+    | stmt -> (
+      match (variable_read stmt, table_read stmt) with
+      | Some var, _ ->
+          [Var var]
+      | None, Some (table, _, _) ->
+          [Entry table]
+      | None, None ->
+          [Unknown] )
+
+
+  (** the branch of an [if constexpr] or [if consteval] that is not translated, as in [CTrans] *)
+  let discarded_branch {Clang_ast_t.si_source_range} (info : Clang_ast_t.if_stmt_info) =
+    let else_branch = Option.map info.isi_else ~f:fst in
+    if info.isi_is_consteval then
+      if info.isi_is_negated_consteval then else_branch else Some info.isi_then
+    else if info.isi_is_constexpr then
+      match get_stmt info.isi_cond si_source_range with
+      | Some (`ConstantExpr (_, _, _, {Clang_ast_t.ce_literal= Some {ili_value}})) -> (
+        match IntLit.of_string ili_value with
+        | cond ->
+            if IntLit.iszero cond then Some info.isi_then else else_branch
+        | exception Failure _ ->
+            None )
+      | _ ->
+          None
+    else None
+
+
+  let stmt_pointer stmt = (fst (Clang_ast_proj.get_stmt_tuple stmt)).Clang_ast_t.si_pointer
+
+  (** the subexpressions that [stmt] evaluates and that are not among its children: the source of an
+      opaque value (the array that a structured binding or a lambda capture copies), a default
+      argument or member initializer, an array filler *)
+  let evaluated_non_children (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `OpaqueValueExpr (_, _, _, {Clang_ast_t.ovei_source_expr= Some source})
+    | `CXXDefaultArgExpr (_, _, _, {Clang_ast_t.xdaei_init_expr= Some source})
+    | `CXXDefaultInitExpr (_, _, _, {Clang_ast_t.xdaei_init_expr= Some source})
+    | `InitListExpr (_, _, _, {Clang_ast_t.ilei_array_filler= Some source}) ->
+        [source]
+    | _ ->
+        []
+
+
+  let evaluated_children stmt =
+    snd (Clang_ast_proj.get_stmt_tuple stmt) @ evaluated_non_children stmt
+
+
+  let is_reference {Clang_ast_t.qt_type_ptr} =
+    match get_desugared_type qt_type_ptr with
+    | Some (LValueReferenceType _ | RValueReferenceType _) ->
+        true
+    | _ ->
+        false
+
+
+  (** code that a variably modified type runs where it is written *)
+  type type_code =
+    | Size of int  (** the size of a variable length array: the pointer of the expression *)
+    | Unshown of int
+        (** code that is never in the AST, the operand of [__typeof__] or the size of an array in a
+            template instantiation: the pointer of the type *)
+  [@@deriving equal]
+
+  (** the code [type_ptr] runs, found as Clang's CodeGen finds it ([EmitVariablyModifiedType]):
+      through pointers, references, arrays, return types (not parameter types) and sugar *)
+  let rec type_code memo type_ptr =
+    match get_type type_ptr with
+    | None ->
+        []
+    | Some c_type -> (
+        let {Clang_ast_t.ti_pointer; ti_desugared_type} = Clang_ast_proj.get_type_tuple c_type in
+        match IInt.Hash.find_opt memo ti_pointer with
+        | Some code ->
+            code
+        | None ->
+            let of_qual_type {Clang_ast_t.qt_type_ptr} = type_code memo qt_type_ptr in
+            let code =
+              match c_type with
+              | VariableArrayType (_, {arti_element_type}, size) ->
+                  (if Int.equal size 0 then [] else [Size size]) @ of_qual_type arti_element_type
+              | DependentSizedArrayType _ ->
+                  [Unshown ti_pointer]
+              | ConstantArrayType (_, {arti_element_type}, _)
+              | IncompleteArrayType (_, {arti_element_type}) ->
+                  of_qual_type arti_element_type
+              | PointerType (_, pointee)
+              | BlockPointerType (_, pointee)
+              | LValueReferenceType (_, pointee)
+              | RValueReferenceType (_, pointee)
+              | MemberPointerType (_, pointee)
+              | AtomicType (_, pointee) ->
+                  of_qual_type pointee
+              | FunctionProtoType (_, {fti_return_type}, _)
+              | FunctionNoProtoType (_, {fti_return_type}) ->
+                  of_qual_type fti_return_type
+              | _ -> (
+                  let code = Option.value_map ti_desugared_type ~default:[] ~f:(type_code memo) in
+                  match (c_type, code) with
+                  | TypeOfExprType _, _ :: _ ->
+                      (* the operand of [__typeof__] runs when its type is variably modified *)
+                      Unshown ti_pointer :: code
+                  | _ ->
+                      code )
+            in
+            IInt.Hash.add memo ti_pointer code ;
+            code )
+
+
+  (** Whether [roots], or code nested in them, run code that is not in the AST: the AST has the
+      sizes of the variable length arrays a declaration declares, as its children, but not the code
+      of the variably modified types written elsewhere: in casts, behind pointers or typedefs, in
+      [sizeof (type)] or [__typeof__], which Clang evaluates too. The types of the procedure's
+      parameters run on entry, before its labels and local variables exist. *)
+  let runs_hidden_code roots =
+    let memo = IInt.Hash.create 16 in
+    let shown = IInt.Hash.create 256 in
+    let code = ref [] in
+    let parameter_code = ref [] in
+    let add_type type_ptr = code := List.rev_append (type_code memo type_ptr) !code in
+    let rec visit ~nested (stmt : Clang_ast_t.stmt) =
+      let {Clang_ast_t.si_pointer}, children = Clang_ast_proj.get_stmt_tuple stmt in
+      IInt.Hash.replace shown si_pointer () ;
+      Option.iter (Clang_ast_proj.get_expr_tuple stmt) ~f:(fun (_, _, {Clang_ast_t.ei_qual_type}) ->
+          add_type ei_qual_type.Clang_ast_t.qt_type_ptr ) ;
+      ( match stmt with
+      | `DeclRefExpr (_, _, {Clang_ast_t.ei_qual_type}, {drti_decl_ref= Some {dr_kind= `ParmVar}})
+        when not nested ->
+          let parameter_type = ei_qual_type.Clang_ast_t.qt_type_ptr in
+          parameter_code := List.rev_append (type_code memo parameter_type) !parameter_code
+      | `UnaryExprOrTypeTraitExpr (_, _, _, {uttei_qual_type}) ->
+          add_type uttei_qual_type.Clang_ast_t.qt_type_ptr
+      | `DeclStmt (_, _, decls) ->
+          List.iter decls ~f:(visit_decl ~nested)
+      | `BlockExpr (_, _, _, decl) ->
+          visit_decl ~nested:true decl
+      | _ ->
+          () ) ;
+      List.iter (evaluated_non_children stmt) ~f:(visit ~nested) ;
+      let body = match stmt with `LambdaExpr _ -> List.last children | _ -> None in
+      List.iter children ~f:(fun child ->
+          let is_body = Option.exists body ~f:(phys_equal child) in
+          visit ~nested:(nested || is_body) child )
+    and visit_decl ~nested (decl : Clang_ast_t.decl) =
+      let visit_nested = Option.iter ~f:(visit ~nested:true) in
+      ( match decl with
+      | VarDecl (_, _, {qt_type_ptr}, {vdi_init_expr}) ->
+          add_type qt_type_ptr ;
+          Option.iter vdi_init_expr ~f:(visit ~nested)
+      | TypedefDecl (_, _, type_ptr, _) | TypeAliasDecl (_, _, type_ptr) ->
+          add_type type_ptr
+      | FunctionDecl (_, _, _, {fdi_body})
+      | CXXMethodDecl (_, _, _, {fdi_body}, _)
+      | CXXConversionDecl (_, _, _, {fdi_body}, _)
+      | CXXDestructorDecl (_, _, _, {fdi_body}, _) ->
+          visit_nested fdi_body
+      | CXXConstructorDecl (_, _, _, {fdi_body}, {xmdi_cxx_ctor_initializers}) ->
+          visit_nested fdi_body ;
+          List.iter xmdi_cxx_ctor_initializers ~f:(fun {Clang_ast_t.xci_init_expr} ->
+              visit_nested xci_init_expr )
+      | BlockDecl (_, {bdi_body}) ->
+          visit_nested bdi_body
+      | FieldDecl (_, _, _, {fldi_init_expr}) ->
+          visit_nested fldi_init_expr
+      | _ ->
+          () ) ;
+      Option.iter (Clang_ast_proj.get_decl_context_tuple decl) ~f:(fun (decls, _) ->
+          List.iter decls ~f:(visit_decl ~nested:true) )
+    in
+    List.iter roots ~f:(visit ~nested:false) ;
+    List.exists !code ~f:(fun part ->
+        (not (List.mem !parameter_code part ~equal:equal_type_code))
+        && match part with Size size -> not (IInt.Hash.mem shown size) | Unshown _ -> true )
+
+
+  let collect roots =
+    let labels = ref [] in
+    let label_index = ref IInt.Map.empty in
+    let label_count = ref 0 in
+    let defs = ref IInt.Map.empty in
+    let tables = ref IInt.Map.empty in
+    let table_tags = ref [] in
+    let goto_tags = ref IInt.Set.empty in
+    let declared = ref IInt.Set.empty in
+    let escaped = ref IInt.Set.empty in
+    let defined_labels = ref [] in
+    let add_label info =
+      let label = mk_label info in
+      if not (IInt.Map.mem label.pointer !label_index) then (
+        label_index := IInt.Map.add label.pointer !label_count !label_index ;
+        incr label_count ;
+        labels := label :: !labels )
+    in
+    let add_def var source =
+      defs :=
+        IInt.Map.update var
+          (fun previous -> Some (source :: Option.value previous ~default:[]))
+          !defs
+    in
+    let escape var = escaped := IInt.Set.add var !escaped in
+    (* nested code is another procedure: its labels are not targets here, and the variables it
+       names, such as static locals, may change behind the procedure *)
+    let rec escape_named (stmt : Clang_ast_t.stmt) =
+      ( match stmt with
+      | `DeclRefExpr (_, _, _, {drti_decl_ref= Some {dr_decl_pointer}}) ->
+          escape dr_decl_pointer
+      | `BlockExpr (_, _, _, decl) ->
+          escape_named_in_decl decl
+      | `DeclStmt (_, _, decls) ->
+          List.iter decls ~f:escape_named_in_decl
+      | _ ->
+          () ) ;
+      List.iter (evaluated_children stmt) ~f:escape_named
+    and escape_named_in_decl (decl : Clang_ast_t.decl) =
+      let iter_stmt = Option.iter ~f:escape_named in
+      ( match decl with
+      | FunctionDecl (_, _, _, {fdi_body})
+      | CXXMethodDecl (_, _, _, {fdi_body}, _)
+      | CXXConversionDecl (_, _, _, {fdi_body}, _)
+      | CXXDestructorDecl (_, _, _, {fdi_body}, _) ->
+          iter_stmt fdi_body
+      | CXXConstructorDecl (_, _, _, {fdi_body}, {xmdi_cxx_ctor_initializers}) ->
+          iter_stmt fdi_body ;
+          List.iter xmdi_cxx_ctor_initializers ~f:(fun {Clang_ast_t.xci_init_expr} ->
+              iter_stmt xci_init_expr )
+      | BlockDecl (_, {bdi_body}) ->
+          iter_stmt bdi_body
+      | FieldDecl (_, _, _, {fldi_init_expr}) ->
+          iter_stmt fldi_init_expr
+      | VarDecl (_, _, _, {vdi_init_expr}) ->
+          iter_stmt vdi_init_expr
+      | _ ->
+          () ) ;
+      Option.iter (Clang_ast_proj.get_decl_context_tuple decl) ~f:(fun (decls, _) ->
+          List.iter decls ~f:escape_named_in_decl )
+    in
+    (* code that runs but is not translated, such as the size of the variable length array that
+       [sizeof] measures: its labels are targets, and the variables it names are not tracked *)
+    let rec walk_opaque (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `AddrLabelExpr (_, _, _, info) ->
+          add_label info
+      | `LambdaExpr _ | `BlockExpr _ ->
+          escape_named stmt
+      | `DeclRefExpr (_, _, _, {drti_decl_ref= Some {dr_decl_pointer}}) ->
+          escape dr_decl_pointer
+      | `DeclStmt (_, children, decls) ->
+          List.iter decls ~f:escape_named_in_decl ;
+          List.iter children ~f:walk_opaque
+      | _ ->
+          List.iter (evaluated_children stmt) ~f:walk_opaque
+    in
+    (* [stmt] computes the value of a definition or of the target of a computed goto: [record]
+       receives what this value may be *)
+    let rec walk_source record stmt =
+      match strip_conversions stmt with
+      | `AddrLabelExpr ({Clang_ast_t.si_pointer}, _, _, info) ->
+          add_label info ;
+          record (Label (mk_label info, si_pointer))
+      | `ConditionalOperator (_, [cond; then_branch; else_branch], _) ->
+          walk ~clean:false cond ;
+          walk_source record then_branch ;
+          walk_source record else_branch
+      | stmt -> (
+        match (variable_read stmt, table_read stmt) with
+        | Some var, _ ->
+            record (Var var)
+        | None, Some (table, _, index) ->
+            record (Entry table) ;
+            walk ~clean:false index
+        | None, None ->
+            record Unknown ;
+            walk ~clean:false stmt )
+    (* [clean]: the value of [stmt] is discarded, or only compared with zero *)
+    and walk ~clean (stmt : Clang_ast_t.stmt) =
+      let walk_children ~clean stmt = List.iter (evaluated_children stmt) ~f:(walk ~clean) in
+      match stmt with
+      | `AddrLabelExpr (_, _, _, info) ->
+          add_label info
+      | `UnaryExprOrTypeTraitExpr (_, children, _, {uttei_kind= `SizeOf}) ->
+          (* the size of a variable length array: [sizeof] evaluates its operand *)
+          List.iter children ~f:walk_opaque
+      | `UnaryExprOrTypeTraitExpr _
+      | `CXXNoexceptExpr _
+      | `RequiresExpr _
+      | `ConceptSpecializationExpr _ ->
+          (* unevaluated operands *)
+          ()
+      | `LambdaExpr (_, children, _, _) ->
+          (* the capture initializers run here; the body, the last child, is nested code *)
+          Option.iter (List.drop_last children) ~f:(List.iter ~f:(walk ~clean:false)) ;
+          Option.iter (List.last children) ~f:escape_named
+      | `BlockExpr (_, _, _, decl) ->
+          escape_named_in_decl decl
+      | `GenericSelectionExpr (_, children, _, {gse_value}) -> (
+        match gse_value with
+        | Some value ->
+            walk ~clean value
+        | None ->
+            List.iter children ~f:(walk ~clean:false) )
+      | `ChooseExpr (_, children, _) -> (
+        match chosen_arm stmt with
+        | Some arm ->
+            walk ~clean arm
+        | None ->
+            List.iter children ~f:(walk ~clean:false) )
+      | `IfStmt (stmt_info, children, if_stmt_info) ->
+          let discarded = discarded_branch stmt_info if_stmt_info in
+          List.iter children ~f:(fun child ->
+              if not (Option.exists discarded ~f:(Int.equal (stmt_pointer child))) then
+                walk ~clean:true child )
+      | `CompoundStmt _
+      | `CaseStmt _
+      | `DefaultStmt _
+      | `WhileStmt _
+      | `DoStmt _
+      | `ForStmt _
+      | `SwitchStmt _ ->
+          (* statements, and conditions *)
+          walk_children ~clean:true stmt
+      | `LabelStmt (_, _, {lsi_pointer; lsi_label}) ->
+          defined_labels := {pointer= lsi_pointer; name= lsi_label} :: !defined_labels ;
+          walk_children ~clean stmt
+      | `AttributedStmt _
+      | `ParenExpr _
+      | `ExprWithCleanups _
+      | `UnaryOperator (_, _, _, {uoi_kind= `Extension}) ->
+          walk_children ~clean stmt
+      | `StmtExpr (_, [`CompoundStmt (_, stmts)], _) ->
+          (* the value of the last statement is the value of the expression *)
+          let last = List.length stmts - 1 in
+          List.iteri stmts ~f:(fun i stmt -> walk ~clean:(clean || i < last) stmt)
+      | `BinaryOperator (_, [lhs; rhs], _, {boi_kind= `Comma}) ->
+          walk ~clean:true lhs ;
+          walk ~clean rhs
+      | `CStyleCastExpr (_, _, _, {cei_cast_kind= `ToVoid}, _) ->
+          walk_children ~clean:true stmt
+      | `BinaryOperator (_, [lhs; rhs], _, {boi_kind= `Assign}) when Option.is_some (local_var lhs)
+        ->
+          Option.iter (local_var lhs) ~f:(fun var ->
+              walk_source (add_def var) rhs ;
+              (* the value of the assignment, that of [var], is read *)
+              if not clean then escape var )
+      | `IndirectGotoStmt (_, [target]) ->
+          walk_source
+            (function
+              | Label (_, expr) ->
+                  goto_tags := IInt.Set.add expr !goto_tags
+              | Var _ | Entry _ | Unknown ->
+                  () )
+            target
+      | `DeclRefExpr (_, _, _, {drti_decl_ref= Some {dr_decl_pointer}}) ->
+          escape dr_decl_pointer
+      | `DeclStmt (_, children, decls) ->
+          let inits = List.filter_map decls ~f:declare in
+          (* the other children are sizes of variable length arrays, not always translated *)
+          List.iter children ~f:(fun child ->
+              if not (List.mem inits (stmt_pointer child) ~equal:Int.equal) then walk_opaque child )
+      | _ ->
+          walk_children ~clean:false stmt
+    (* the pointer of the initializer, if [decl] has one *)
+    and declare (decl : Clang_ast_t.decl) =
+      match decl with
+      | VarDecl (_, _, _, {vdi_is_extern= true; vdi_init_expr}) ->
+          Option.iter vdi_init_expr ~f:(walk ~clean:false) ;
+          Option.map vdi_init_expr ~f:stmt_pointer
+      | VarDecl ({di_pointer; di_attributes}, _, qual_type, {vdi_init_expr})
+        when is_reference qual_type
+             || List.exists di_attributes ~f:(function `CleanupAttr _ -> true | _ -> false) ->
+          (* a reference and what it is bound to are the same storage, which both names write; the
+             function [__attribute__((cleanup(f)))] names receives the address of the variable:
+             none of them is tracked *)
+          escape di_pointer ;
+          Option.iter vdi_init_expr ~f:(walk ~clean:false) ;
+          Option.map vdi_init_expr ~f:stmt_pointer
+      | VarDecl ({di_pointer}, _, _, {vdi_init_expr}) ->
+          declared := IInt.Set.add di_pointer !declared ;
+          Option.map vdi_init_expr ~f:(fun init ->
+              ( match init with
+              | `InitListExpr (_, elements, _, _) -> (
+                  let entry element =
+                    match strip_conversions element with
+                    | `AddrLabelExpr ({Clang_ast_t.si_pointer}, _, _, info) ->
+                        Some (Some (info, si_pointer))
+                    | `ImplicitValueInitExpr _ ->
+                        Some None
+                    | _ ->
+                        None
+                  in
+                  match Option.all (List.map elements ~f:entry) with
+                  | Some entries ->
+                      let entries =
+                        List.map entries
+                          ~f:
+                            (Option.map ~f:(fun (info, expr) ->
+                                 add_label info ;
+                                 (mk_label info, expr) ) )
+                      in
+                      tables :=
+                        IInt.Map.add di_pointer (List.map entries ~f:(Option.map ~f:fst)) !tables ;
+                      table_tags :=
+                        (di_pointer, List.filter_map entries ~f:(Option.map ~f:snd)) :: !table_tags
+                  | None ->
+                      add_def di_pointer Unknown ;
+                      walk ~clean:false init )
+              | init ->
+                  walk_source (add_def di_pointer) init ) ;
+              stmt_pointer init )
+      | decl ->
+          (* local classes *)
+          escape_named_in_decl decl ;
+          None
+    in
+    List.iter roots ~f:(walk ~clean:false) ;
+    (* a variable that a variable or expression that is not tracked may read is not tracked *)
+    let untracked =
+      let rec untrack untracked = function
+        | [] ->
+            untracked
+        | var :: vars when IInt.Set.mem var untracked ->
+            untrack untracked vars
+        | var :: vars ->
+            let read =
+              IInt.Map.find_opt var !defs |> Option.value ~default:[]
+              |> List.filter_map ~f:(function
+                | Var var | Entry var ->
+                    Some var
+                | Label _ | Unknown ->
+                    None )
+            in
+            untrack (IInt.Set.add var untracked) (List.rev_append read vars)
+      in
+      let written_elsewhere =
+        IInt.Map.fold
+          (fun var _ vars -> if IInt.Set.mem var !declared then vars else var :: vars)
+          !defs []
+      in
+      untrack IInt.Set.empty (List.rev_append written_elsewhere (IInt.Set.elements !escaped))
+    in
+    (* code the AST does not show may write any variable and take the address of any label *)
+    let hidden_code = runs_hidden_code roots in
+    let tracked = if hidden_code then IInt.Set.empty else IInt.Set.diff !declared untracked in
+    let labels = List.rev !labels in
+    let any_labels =
+      if hidden_code then
+        labels
+        @ List.rev_filter !defined_labels ~f:(fun {pointer} ->
+            not (IInt.Map.mem pointer !label_index) )
+      else labels
+    in
+    let tagged =
+      let add_tags tagged exprs = List.fold exprs ~init:tagged ~f:(Fn.flip IInt.Set.add) in
+      let tagged =
+        IInt.Map.fold
+          (fun var sources tagged ->
+            if IInt.Set.mem var tracked then
+              add_tags tagged
+                (List.filter_map sources ~f:(function
+                  | Label (_, expr) ->
+                      Some expr
+                  | Var _ | Entry _ | Unknown ->
+                      None ))
+            else tagged )
+          !defs !goto_tags
+      in
+      List.fold !table_tags ~init:tagged ~f:(fun tagged (table, exprs) ->
+          if IInt.Set.mem table tracked then add_tags tagged exprs else tagged )
+    in
+    {labels; any_labels; label_index= !label_index; defs= !defs; tables= !tables; tracked; tagged}
+
+
+  let table_entries t table =
+    if IInt.Set.mem table t.tracked then IInt.Map.find_opt table t.tables else None
+
+
+  (** the labels the sources may be the address of, in the order of [t.labels]; each definition is
+      read once *)
+  let resolve t sources =
+    let rec labels_of ~visited found sources =
+      match sources with
+      | [] ->
+          Some found
+      | Label ({pointer}, _) :: sources ->
+          labels_of ~visited (IInt.Set.add pointer found) sources
+      | Unknown :: _ ->
+          None
+      | Entry table :: sources -> (
+        match table_entries t table with
+        | None ->
+            None
+        | Some entries ->
+            let found =
+              List.fold entries ~init:found ~f:(fun found entry ->
+                  Option.fold entry ~init:found ~f:(fun found {pointer} ->
+                      IInt.Set.add pointer found ) )
+            in
+            labels_of ~visited found sources )
+      | Var var :: sources when IInt.Set.mem var visited ->
+          labels_of ~visited found sources
+      | Var var :: sources -> (
+        match IInt.Map.find_opt var t.defs with
+        | Some (_ :: _ as defs) when IInt.Set.mem var t.tracked ->
+            labels_of ~visited:(IInt.Set.add var visited) found (List.rev_append defs sources)
+        | _ ->
+            None )
+    in
+    labels_of ~visited:IInt.Set.empty IInt.Set.empty sources
+    |> Option.map ~f:(fun found ->
+        List.filter t.labels ~f:(fun {pointer} -> IInt.Set.mem pointer found) )
+
+
+  let label_value t pointer =
+    (* the i-th label (from 0) is at address i + 2: distinct labels have distinct values, none of
+       them null or one of the sentinels 1 and -1 *)
+    IInt.Map.find_opt pointer t.label_index |> Option.map ~f:(fun i -> IntLit.of_int (i + 2))
+
+
+  let tag t ~expr label = if IInt.Set.mem expr t.tagged then label_value t label else None
+
+  (** as Clang's [IndirectGotoStmt::getConstantTarget], with [Expr::IgnoreParenImpCasts] *)
+  let rec constant_target (target : Clang_ast_t.stmt) =
+    match target with
+    | `AddrLabelExpr (_, _, _, info) ->
+        Some (mk_label info)
+    | `ImplicitCastExpr (_, [target], _, _, _)
+    | `ConstantExpr (_, [target], _, _)
+    | `ExprWithCleanups (_, [target], _, _)
+    | `MaterializeTemporaryExpr (_, [target], _, _) ->
+        constant_target target
+    | _ ->
+        Option.bind (ignore_parens_step target) ~f:constant_target
+
+
+  type jump =
+    | Single of label
+    | Values of label list
+    | Table of {table: Clang_ast_t.pointer; subscript: Clang_ast_t.stmt; entries: (int * label) list}
+    | Any of label list
+
+  let rec integer_literal (stmt : Clang_ast_t.stmt) =
+    match stmt with
+    | `IntegerLiteral (_, _, _, {Clang_ast_t.ili_value}) ->
+        int_of_string_opt ili_value
+    | `ParenExpr (_, [stmt], _) | `ImplicitCastExpr (_, [stmt], _, _, _) ->
+        integer_literal stmt
+    | _ ->
+        None
+
+
+  let classify t target =
+    let target = strip_conversions target in
+    let any_label = Any t.any_labels in
+    let table =
+      let open IOption.Let_syntax in
+      let* table, subscript, index = table_read target in
+      let+ entries = table_entries t table in
+      let entries =
+        List.filter_mapi entries ~f:(fun i entry -> Option.map entry ~f:(fun label -> (i, label)))
+      in
+      match integer_literal index with
+      | Some i -> (
+        match List.Assoc.find entries ~equal:Int.equal i with
+        | Some label ->
+            Single label
+        | None ->
+            (* out of the table: undefined behavior *)
+            any_label )
+      | None ->
+          Table {table; subscript; entries}
+    in
+    match table with
+    | Some jump ->
+        jump
+    | None -> (
+      match resolve t (sources_of target) with
+      | Some [label] ->
+          Single label
+      | Some (_ :: _ as labels) ->
+          Values labels
+      | Some [] | None ->
+          any_label )
+end
