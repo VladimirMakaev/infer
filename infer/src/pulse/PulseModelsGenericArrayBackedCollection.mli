@@ -115,6 +115,10 @@ module Iterator : sig
   val forget_search_index :
     AbstractValue.t * ValueHistory.t -> AbductiveDomain.t -> AbductiveDomain.t
 
+  val record_array_base : AbstractValue.t * ValueHistory.t -> AbductiveDomain.t -> AbductiveDomain.t
+  (** [record_array_base iter]: [iter] points at element 0 of its array, as [begin()] makes it; its
+      position becomes the array's [ArrayBase] unless the array has one already *)
+
   val vector_positions_field : Fieldname.t
 
   val vector_positions :

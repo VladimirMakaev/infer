@@ -219,7 +219,9 @@ type t =
       (** temporary marker to remember where a variable became unreachable; helps with accurately
           reporting leaks *)
   | UsedAsBranchCond of Procname.t * Location.t * Trace.t
-  | WrittenTo of Timestamp.t * Trace.t
+  | WrittenTo of Timestamp.trace * Trace.t
+      (** the timestamps of the calls the write was made in, outermost first, then that of the write
+          itself *)
   | LastLookupValue of {key: lookup_key; first_key: lookup_key option; known_present: bool}
   | StdVectorCapacity of IntLit.t option
   | AbsentFromContainer
@@ -260,6 +262,10 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | ArrayBase of AbstractValue.t
+      (** [array -> ArrayBase b]: positions into [array] are computed from [b], the position of its
+          element 0, so a key of [array] proved equal to [b + j] names the element at index [j].
+          Post-only. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -363,6 +369,10 @@ module Attributes : sig
   val get_must_not_be_tainted : t -> TaintSink.t TaintSinkMap.t
 
   val get_written_to : t -> (Timestamp.t * Trace.t) option
+  (** the timestamp of the latest write, in the current procedure's timeline *)
+
+  val get_written_to_order : t -> Timestamp.trace option
+  (** when the latest write happened, also ordered among the writes of the same call *)
 
   val is_always_reachable : t -> bool
 
@@ -379,6 +389,10 @@ module Attributes : sig
   val get_std_vector_erased : t -> Trace.t option
 
   val get_derived_from : t -> AbstractValue.t option
+
+  val get_array_base : t -> AbstractValue.t option
+
+  val remove_array_base : t -> t
 
   val get_last_lookup : t -> AbstractValue.t option
 

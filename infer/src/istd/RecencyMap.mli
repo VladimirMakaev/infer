@@ -31,6 +31,11 @@ module type S = sig
 
   val add : key -> value -> t -> t
 
+  val touch : key -> t -> t
+  (** count [key] as recently modified if it is among the bindings that the next additions would
+      drop and that can be done without dropping any binding; the map is returned unchanged
+      otherwise, including when [key] is not bound *)
+
   val bindings : t -> (key * value) list
 
   val exists : t -> f:(key * value -> bool) -> bool

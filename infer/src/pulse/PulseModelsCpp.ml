@@ -274,7 +274,8 @@ module AtomicInteger = struct
     in
     let astate =
       AddressAttributes.add_one (fst this_address)
-        (WrittenTo (timestamp, Trace.Immediate {location; history= ValueHistory.epoch}))
+        (WrittenTo
+           (Timestamp.trace0 timestamp, Trace.Immediate {location; history= ValueHistory.epoch}) )
         astate
     in
     let* astate, int_field =
@@ -1233,7 +1234,9 @@ module ConditionVariable = struct
     (* releasing and re-acquiring the lock writes to it, even though its state does not change *)
     let astate =
       AddressAttributes.add_one (fst lock)
-        (WrittenTo (path.PathContext.timestamp, Trace.Immediate {location; history= hist}))
+        (WrittenTo
+           (Timestamp.trace0 path.PathContext.timestamp, Trace.Immediate {location; history= hist})
+        )
         astate
     in
     let continue = List.map ~f:Basic.map_continue in
@@ -2299,6 +2302,7 @@ module Vector = struct
     let astate =
       if has_standard_allocator callee_procname then
         GenericArrayBackedCollection.Iterator.record_search_index iter (index_zero, snd iter) astate
+        |> GenericArrayBackedCollection.Iterator.record_array_base iter
       else GenericArrayBackedCollection.Iterator.forget_search_index iter astate
     in
     Basic.ok_continue astate

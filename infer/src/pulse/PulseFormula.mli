@@ -169,6 +169,11 @@ val occurs_in_linear_equation_rhs : t -> Var.t -> bool
 
 val as_constant_q : t -> Var.t -> Q.t option
 
+val offset_value : t -> Var.t -> base:Var.t -> [`Value of Var.t | `Constant of IntLit.t | `NoValue]
+(** [offset_value phi v ~base] is a variable equal to [v - base] according to the linear equalities
+    of [phi] if there is one, else the integer constant [v - base] equals if it is one, else
+    [`NoValue] *)
+
 val as_constant_string : t -> Var.t -> string option
 
 val is_known_non_pointer : t -> Var.t -> bool

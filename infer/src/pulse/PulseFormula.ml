@@ -1252,6 +1252,31 @@ let as_constant_q formula v =
   |> Option.bind ~f:LinArith.get_as_const
 
 
+let offset_value formula v ~base =
+  let phi = formula.phi in
+  let offset =
+    LinArith.subtract (LinArith.of_var v) (LinArith.of_var base)
+    |> Formula.Normalizer.normalize_linear phi
+  in
+  match LinArith.get_as_const offset with
+  | Some q -> (
+    match Formula.get_term_eq phi (Term.Const q) with
+    | Some x ->
+        `Value x
+    | None ->
+        if Z.equal (Q.den q) Z.one then `Constant (IntLit.of_big_int (Q.num q)) else `NoValue )
+  | None -> (
+    match LinArith.get_as_var offset with
+    | Some x ->
+        `Value (get_var_repr formula x)
+    | None -> (
+      match Formula.get_term_eq phi (Term.Linear offset) with
+      | Some x ->
+          `Value x
+      | None ->
+          `NoValue ) )
+
+
 let as_constant_string formula v =
   match Var.Map.find_opt (get_var_repr formula v) formula.phi.const_eqs with
   | Some (String s) ->

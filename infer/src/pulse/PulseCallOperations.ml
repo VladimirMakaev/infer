@@ -532,7 +532,9 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                starting from actual argument so that we don't assume
                that they are not modified in the unnecessary copy analysis. *)
             let call_trace = Trace.Immediate {location= call_loc; history= hist} in
-            let written_attrs = Attributes.singleton (WrittenTo (timestamp, call_trace)) in
+            let written_attrs =
+              Attributes.singleton (WrittenTo (Timestamp.trace0 timestamp, call_trace))
+            in
             fold_on_reachable_from_arg astate (fun reachable_actual acc ->
                 if
                   Formula.is_known_non_pointer astate.AbductiveDomain.path_condition

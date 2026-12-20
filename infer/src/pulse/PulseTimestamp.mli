@@ -21,10 +21,17 @@ val max : t -> t -> t
 (** A trace of timestamps: a way of recording evolution of a timestamp over the course of analysis.
     In particular, this can permit lightweight comparison of histories across interprocedural calls.
 *)
-type trace = private t list [@@deriving compare, equal]
+type trace = private t list [@@deriving compare, equal, yojson_of]
 
 val trace0 : t -> trace
 
 val pp_trace : F.formatter -> trace -> unit
 
 val add_to_trace : trace -> t -> trace
+
+val add_to_trace_capped : max_length:int -> trace -> t -> trace
+(** as [add_to_trace], keeping only the [max_length] most recent timestamps, i.e. those of the
+    outermost calls *)
+
+val trace_head : trace -> t
+(** the most recent timestamp of the trace *)

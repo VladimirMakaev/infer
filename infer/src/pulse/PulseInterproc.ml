@@ -173,7 +173,15 @@ module Unsafe : sig
     ; aliases: HeapPath.Set.t HeapPath.Map.t
           (** if an alias was detected between a [addr_callee] and [addr_callee'] with heap path
               accesses [path] nad [path'], then [aliases[addr_callee]] contains [addr_callee'],
-              where [rev_subst[addr_caller] = (addr_callee, path)]. *) }
+              where [rev_subst[addr_caller] = (addr_callee, path)]. *)
+    ; element_cells: AbstractValue.t AddressMap.t
+          (** the callee cell first materialized for each caller element of an array with an
+              [ArrayBase], see [materialize_pre_from_array_index] *)
+    ; unified: AbstractValue.t AddressMap.t
+          (** callee addresses that denote one caller address, each mapped to the representative of
+              its class: the callee kept apart cells that are one element in the caller *)
+    ; classes: AbstractValue.t list AddressMap.t
+          (** the members of each class of [unified], by representative *) }
 
   val to_caller_value_ :
        AbductiveDomain.t
@@ -245,7 +253,10 @@ end = struct
     ; call_location: Location.t
     ; callee_proc_name: Procname.t
     ; callee_summary: AbductiveDomain.Summary.t
-    ; aliases: HeapPath.Set.t HeapPath.Map.t }
+    ; aliases: HeapPath.Set.t HeapPath.Map.t
+    ; element_cells: AbstractValue.t AddressMap.t
+    ; unified: AbstractValue.t AddressMap.t
+    ; classes: AbstractValue.t list AddressMap.t }
 
   let to_caller_value call_state x = to_caller_value_ call_state.astate call_state.subst x
 
@@ -308,7 +319,10 @@ let pp_call_state fmt
      ; call_location= _
      ; callee_proc_name= _
      ; callee_summary= _
-     ; aliases }
+     ; aliases
+     ; element_cells= _
+     ; unified
+     ; classes= _ }
      [@warning "+missing-record-field-pattern"] ) =
   let pp_value_and_path fmt (value, path) =
     F.fprintf fmt "[value %a from %a]" AbstractValue.pp value LazyHeapPath.pp path
@@ -322,7 +336,8 @@ let pp_call_state fmt
     \ visited=@[%a@]@,\
     \ array_indices_to_visit=@[%a@]@,\
     \ %t@,\
-    \ %a@}@]"
+    \ %a@,\
+    \ unified=@[%a@]@}@]"
     AbductiveDomain.pp astate pp_to_caller_subst subst
     (AddressMap.pp ~pp_value:pp_value_and_path)
     rev_subst pp_hist_map hist_map AddressSet.pp visited
@@ -336,6 +351,8 @@ let pp_call_state fmt
       | Some v ->
           F.fprintf fmt " first_error= ERROR ON %a@," AbstractValue.pp v )
     pp_aliases aliases
+    (AddressMap.pp ~pp_value:AbstractValue.pp)
+    unified
 
 
 let pp_call_state = Pp.html_collapsible_block ~name:"Show/hide the call state" HTML pp_call_state
@@ -506,11 +523,74 @@ let add_alias call_state ~current_head ~new_elem =
   {call_state with aliases}
 
 
+(* {3 callee cells that are one element in the caller}
+
+   A callee can reach one element of an array through two keys it cannot relate, typically an
+   iterator's position and an index, and then keeps two cells for it. In a caller whose array has
+   an [ArrayBase] both keys can name the same element, so both cells are materialized on the same
+   caller cell. That is not an alias the callee could have depended on telling apart: the two cells
+   are unified, as are the cells reached from them by the same accesses, instead of giving up on the
+   summary. *)
+
+(* every member of a class maps to the representative directly, see [unify] *)
+let unified_rep call_state addr =
+  AddressMap.find_opt addr call_state.unified |> Option.value ~default:addr
+
+
+let are_unified call_state addr1 addr2 =
+  AbstractValue.equal (unified_rep call_state addr1) (unified_rep call_state addr2)
+
+
+let unified_class call_state addr =
+  AddressMap.find_opt (unified_rep call_state addr) call_state.classes
+  |> Option.value ~default:[addr]
+
+
+let unify call_state addr1 addr2 =
+  let rep1 = unified_rep call_state addr1 in
+  let rep2 = unified_rep call_state addr2 in
+  if AbstractValue.equal rep1 rep2 then call_state
+  else (
+    L.d_printfln "unifying callee cells %a and %a" AbstractValue.pp rep1 AbstractValue.pp rep2 ;
+    let members1 = unified_class call_state rep1 in
+    let members2 = unified_class call_state rep2 in
+    let unified =
+      List.fold (rep1 :: members2) ~init:call_state.unified ~f:(fun unified member ->
+          AddressMap.add member rep1 unified )
+    in
+    let classes =
+      AddressMap.remove rep2 call_state.classes |> AddressMap.add rep1 (members2 @ members1)
+    in
+    {call_state with unified; classes} )
+
+
+(** [child], reached from [parent] by [access] in the callee pre, materializes on [dest_caller]; if
+    a cell unified with [parent] reaches the callee value already bound to [dest_caller] by the same
+    access, the two children are one cell too *)
+let unify_children call_state ~parent access ~child ~dest_caller =
+  if not (AddressMap.mem parent call_state.unified) then call_state
+  else
+    match to_callee_addr call_state dest_caller with
+    | Some (bound, _) when not (are_unified call_state bound child) ->
+        let same_access_child member =
+          (not (AbstractValue.equal member parent))
+          && UnsafeMemory.find_edge_opt member access call_state.callee_pre.BaseDomain.heap
+             |> Option.exists ~f:(fun (dest, _) -> AbstractValue.equal dest bound)
+        in
+        if List.exists (unified_class call_state parent) ~f:same_access_child then
+          unify call_state bound child
+        else call_state
+    | _ ->
+        call_state
+
+
 let visit call_state ~addr_callee cell_id ~addr_hist_caller path =
   let addr_caller = fst addr_hist_caller in
   let check_if_alias =
     match to_callee_addr call_state addr_caller with
-    | Some (addr_callee', path') when not (AbstractValue.equal addr_callee addr_callee') ->
+    | Some (addr_callee', path')
+      when (not (AbstractValue.equal addr_callee addr_callee'))
+           && not (are_unified call_state addr_callee addr_callee') ->
         let in_pre v = UnsafeMemory.mem v call_state.callee_pre.BaseDomain.heap in
         let in_post v = UnsafeMemory.mem v call_state.callee_post.BaseDomain.heap in
         (* A value the callee invalidated is not in its heap -- [free] checks its argument with
@@ -659,15 +739,21 @@ let call_state_subst_find_or_new call_state addr_callee ~default_hist_caller =
   else ({call_state with subst= new_subst}, addr_hist_caller)
 
 
-let translate_access_to_caller astate subst (access_callee : Access.t) : _ * Access.t =
+(** the access from [addr_caller] that [access_callee] stands for: the key translated to the caller
+    and, on an array with an [ArrayBase], made the key the caller's own accesses use *)
+let translate_access_to_caller astate subst ~addr_caller (access_callee : Access.t) :
+    _ * _ * Access.t =
   match access_callee with
   | ArrayAccess (typ, val_callee) ->
       let subst, (val_caller, _) =
         subst_find_or_new astate subst val_callee ~default_hist_caller:ValueHistory.epoch
       in
-      (subst, ArrayAccess (typ, val_caller))
+      let astate, access =
+        Memory.canon_array_access astate addr_caller (ArrayAccess (typ, val_caller))
+      in
+      (astate, subst, access)
   | FieldAccess _ | Dereference ->
-      (subst, access_callee)
+      (astate, subst, access_callee)
 
 
 let get_callee_pre_dict_keys (callee_pre : BaseDomain.t) =
@@ -765,27 +851,97 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
                     let astate, addr_hist_dest_caller =
                       Memory.eval_edge addr_hist_caller access_caller call_state.astate
                     in
-                    let call_state = {call_state with astate} in
+                    let call_state =
+                      unify_children {call_state with astate} ~parent:addr_pre access_callee
+                        ~child:addr_pre_dest ~dest_caller:(fst addr_hist_dest_caller)
+                    in
                     let path = LazyHeapPath.push access_callee path in
                     materialize_pre_from_address ~addr_pre:addr_pre_dest
                       (ValueHistory.get_cell_id_exn pre_hist)
                       ~addr_hist_caller:addr_hist_dest_caller path call_state ) ) )
 
 
-let materialize_pre_from_array_index {addr_pre_dest; pre_hist; access_callee; addr_hist_caller} path
+let is_cell_read_only ~edges_pre_opt ~cell_post:(_, attrs_post) =
+  match edges_pre_opt with None -> false | Some _ -> not (Attributes.is_modified attrs_post)
+
+
+let find_callee_post_cell_opt call_state addr_callee =
+  AbductiveDomain.find_post_cell_opt addr_callee
+    (call_state.callee_summary : AbductiveDomain.Summary.t :> AbductiveDomain.t)
+
+
+let is_callee_cell_modified call_state addr_callee =
+  match find_callee_post_cell_opt call_state addr_callee with
+  | None ->
+      false
+  | Some cell_post ->
+      let edges_pre_opt = UnsafeMemory.find_opt addr_callee call_state.callee_pre.BaseDomain.heap in
+      not (is_cell_read_only ~edges_pre_opt ~cell_post)
+
+
+(** whether the callee changed the edge [addr_callee --access--> dest] of its pre, or made it *)
+let is_callee_edge_changed call_state addr_callee access dest =
+  not
+    ( UnsafeMemory.find_edge_opt addr_callee access call_state.callee_pre.BaseDomain.heap
+    |> Option.exists ~f:(fun (dest_pre, _) -> AbstractValue.equal dest dest_pre) )
+
+
+(** whether the callee changed what [addr_callee] contains, as opposed to only reading it, possibly
+    with attributes such as [Initialized] *)
+let has_callee_changed_contents call_state addr_callee =
+  match find_callee_post_cell_opt call_state addr_callee with
+  | None ->
+      false
+  | Some (edges_post, _) ->
+      UnsafeMemory.Edges.exists edges_post ~f:(fun (access, (dest, _)) ->
+          is_callee_edge_changed call_state addr_callee access dest )
+
+
+(** whether what the callee read from [addr_callee] can be bound to the caller's contents of its
+    cell: not when the callee only read [addr_callee] and changed a cell unified with it, since the
+    summary does not say whether the read came before the change or after it *)
+let are_contents_bindable call_state addr_callee =
+  match unified_class call_state addr_callee with
+  | [] | [_] ->
+      true
+  | members ->
+      has_callee_changed_contents call_state addr_callee
+      || not
+           (List.exists members ~f:(fun member ->
+                (not (AbstractValue.equal member addr_callee))
+                && has_callee_changed_contents call_state member ) )
+
+
+let materialize_pre_from_array_index {addr_pre_dest; pre_hist; access_callee; addr_hist_caller}
     call_state =
-  let subst, access_caller =
-    translate_access_to_caller call_state.astate call_state.subst access_callee
+  let astate, subst, access_caller =
+    translate_access_to_caller call_state.astate call_state.subst
+      ~addr_caller:(fst addr_hist_caller) access_callee
   in
   let astate, addr_hist_dest_caller =
-    Memory.eval_edge addr_hist_caller access_caller call_state.astate
+    Memory.eval_edge ~canonical:true addr_hist_caller access_caller astate
   in
   let call_state = {call_state with astate; subst} in
-  (* HACK: we should probably visit the value in the (array) access too, but since it's a value
-     normally it shouldn't appear in the heap anyway so there should be nothing to visit. *)
-  materialize_pre_from_address ~addr_pre:addr_pre_dest
-    (ValueHistory.get_cell_id_exn pre_hist)
-    ~addr_hist_caller:addr_hist_dest_caller path call_state
+  (* on an array with an [ArrayBase], an element the callee reached through two keys it could not
+     relate is one caller cell: unify the callee cells, see [unify] *)
+  let call_state =
+    if Option.is_none (AddressAttributes.get_array_base (fst addr_hist_caller) call_state.astate)
+    then call_state
+    else
+      let element =
+        ( AbductiveDomain.CanonValue.canon' call_state.astate (fst addr_hist_dest_caller)
+          :> AbstractValue.t )
+      in
+      match AddressMap.find_opt element call_state.element_cells with
+      | Some cell when not (AbstractValue.equal cell addr_pre_dest) ->
+          unify call_state cell addr_pre_dest
+      | Some _ ->
+          call_state
+      | None ->
+          { call_state with
+            element_cells= AddressMap.add element addr_pre_dest call_state.element_cells }
+  in
+  (call_state, (addr_pre_dest, pre_hist, addr_hist_dest_caller))
 
 
 let rec materialize_pre_from_array_indices call_state =
@@ -794,13 +950,33 @@ let rec materialize_pre_from_array_indices call_state =
       Ok call_state
   | array_indices_to_visit ->
       let path = LazyHeapPath.unsupported in
+      (* first find all the callee cells that are one caller element, then materialize what is
+         below them, which depends on the classes, see [are_contents_bindable] *)
+      let call_state, elements =
+        List.fold_map array_indices_to_visit ~init:{call_state with array_indices_to_visit= []}
+          ~f:(fun call_state array_index_to_translate ->
+            materialize_pre_from_array_index array_index_to_translate call_state )
+      in
       (* materializing array elements can discover more array accesses to visit, for instance in
          multi-dimensional arrays *)
       let* call_state =
-        PulseResult.list_fold array_indices_to_visit
-          ~init:{call_state with array_indices_to_visit= []}
-          ~f:(fun call_state array_index_to_translate ->
-            materialize_pre_from_array_index array_index_to_translate path call_state )
+        PulseResult.list_fold elements ~init:call_state
+          ~f:(fun call_state (addr_pre_dest, pre_hist, addr_hist_dest_caller) ->
+            let cell_id = ValueHistory.get_cell_id_exn pre_hist in
+            if are_contents_bindable call_state addr_pre_dest then
+              (* HACK: we should probably visit the value in the (array) access too, but since it's
+                 a value normally it shouldn't appear in the heap anyway so there should be nothing
+                 to visit. *)
+              materialize_pre_from_address ~addr_pre:addr_pre_dest cell_id
+                ~addr_hist_caller:addr_hist_dest_caller path call_state
+            else (
+              L.d_printfln "not binding the contents of %a, read in a class written by the callee"
+                AbstractValue.pp addr_pre_dest ;
+              let+ _, call_state =
+                visit call_state ~addr_callee:addr_pre_dest cell_id
+                  ~addr_hist_caller:addr_hist_dest_caller path
+              in
+              call_state ) )
       in
       materialize_pre_from_array_indices call_state
 
@@ -915,6 +1091,14 @@ let add_attributes pre_or_post {PathContext.timestamp} callee_attributes call_st
           AbductiveDomain.forget_function_applications_equal_to addr_caller astate
       | _ ->
           astate
+    in
+    let attrs_caller =
+      match pre_or_post with
+      | `Post when Option.is_some (AddressAttributes.get_array_base addr_caller astate) ->
+          (* the caller's elements are already keyed relative to its own base *)
+          Attributes.remove_array_base attrs_caller
+      | _ ->
+          attrs_caller
     in
     let abduce_or_add =
       match pre_or_post with
@@ -1033,28 +1217,26 @@ let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals c
    [call_state_subst_find_or_new]. *)
 let visit () = `UseSubstFindOrNewInsteadForThePost [@@warning "-unused-value-declaration"]
 
-let is_cell_read_only ~edges_pre_opt ~cell_post:(_, attrs_post) =
-  match edges_pre_opt with None -> false | Some _ -> not (Attributes.is_modified attrs_post)
-
-
-let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state =
+let delete_edges_in_callee_pre_from_caller ~edges_pre_opt ~changed_later addr_caller call_state =
   match
     UnsafeMemory.find_opt addr_caller (call_state.astate.AbductiveDomain.post :> BaseDomain.t).heap
   with
   | None ->
-      (call_state.subst, BaseMemory.Edges.empty)
+      (call_state.astate, call_state.subst, BaseMemory.Edges.empty)
   | Some old_post_edges -> (
     match edges_pre_opt with
     | None ->
-        (call_state.subst, old_post_edges)
+        (call_state.astate, call_state.subst, old_post_edges)
     | Some edges_pre ->
-        let subst, translated_accesses_pre =
-          UnsafeMemory.Edges.fold ~init:(call_state.subst, AccessSet.empty) edges_pre
-            ~f:(fun (subst, accesses) (access_callee, _) ->
-              let subst, access =
-                translate_access_to_caller call_state.astate subst access_callee
-              in
-              (subst, AccessSet.add access accesses) )
+        let astate, subst, translated_accesses_pre =
+          UnsafeMemory.Edges.fold ~init:(call_state.astate, call_state.subst, AccessSet.empty)
+            edges_pre ~f:(fun ((astate, subst, accesses) as acc) (access_callee, _) ->
+              if AccessSet.mem access_callee changed_later then acc
+              else
+                let astate, subst, access =
+                  translate_access_to_caller astate subst ~addr_caller access_callee
+                in
+                (astate, subst, AccessSet.add access accesses) )
         in
         let post_edges =
           (* abuse of [UnsafeMemory.Edges]; it's fine because [post_edges] is used to *write* to
@@ -1064,48 +1246,111 @@ let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
               (* delete edge if some edge for the same access exists in the pre *)
               not (AccessSet.mem access_caller translated_accesses_pre) )
         in
-        (subst, post_edges) )
+        (astate, subst, post_edges) )
 
 
-let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
+let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~changed_later ~edges_callee_post
     (addr_caller, hist_caller) call_state =
-  let subst, translated_post_edges =
-    UnsafeMemory.Edges.fold ~init:(call_state.subst, BaseMemory.Edges.empty) edges_callee_post
-      ~f:(fun (subst, translated_edges) (access_callee, (addr_callee, hist_post)) ->
-        let subst, (addr_curr, hist_curr) =
-          subst_find_or_new call_state.astate subst addr_callee ~default_hist_caller:hist_caller
-        in
-        let hist_caller =
-          let open Option.Monad_infix in
-          ValueHistory.get_cell_ids hist_post
-          >>= ValueHistory.of_cell_ids_in_map call_state.hist_map
-          |> Option.value ~default:hist_curr
-        in
-        let subst, access = translate_access_to_caller call_state.astate subst access_callee in
-        let translated_edges =
-          UnsafeMemory.Edges.add access
-            ( addr_curr
-            , ValueHistory.sequence
-                (Call
-                   { f= Call call_state.callee_proc_name
-                   ; location= call_state.call_location
-                   ; in_call= hist_post
-                   ; timestamp } )
-                hist_caller )
-            translated_edges
-        in
-        (subst, translated_edges) )
+  let astate, subst, translated_post_edges =
+    UnsafeMemory.Edges.fold ~init:(call_state.astate, call_state.subst, BaseMemory.Edges.empty)
+      edges_callee_post
+      ~f:(fun
+          ((astate, subst, translated_edges) as acc) (access_callee, (addr_callee, hist_post)) ->
+        if AccessSet.mem access_callee changed_later then acc
+        else
+          let subst, (addr_curr, hist_curr) =
+            subst_find_or_new call_state.astate subst addr_callee ~default_hist_caller:hist_caller
+          in
+          let hist_caller =
+            let open Option.Monad_infix in
+            ValueHistory.get_cell_ids hist_post
+            >>= ValueHistory.of_cell_ids_in_map call_state.hist_map
+            |> Option.value ~default:hist_curr
+          in
+          let astate, subst, access =
+            translate_access_to_caller astate subst ~addr_caller access_callee
+          in
+          let translated_edges =
+            UnsafeMemory.Edges.add access
+              ( addr_curr
+              , ValueHistory.sequence
+                  (Call
+                     { f= Call call_state.callee_proc_name
+                     ; location= call_state.call_location
+                     ; in_call= hist_post
+                     ; timestamp } )
+                  hist_caller )
+              translated_edges
+          in
+          (astate, subst, translated_edges) )
   in
-  let call_state = {call_state with subst} in
-  let subst, post_edges_minus_pre =
-    delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
+  let call_state = {call_state with astate; subst} in
+  let astate, subst, post_edges_minus_pre =
+    delete_edges_in_callee_pre_from_caller ~edges_pre_opt ~changed_later addr_caller call_state
   in
   let edges_post_caller =
     BaseMemory.Edges.union_left_biased translated_post_edges post_edges_minus_pre
   in
   { call_state with
     subst
-  ; astate= AbductiveDomain.set_post_edges addr_caller edges_post_caller call_state.astate }
+  ; astate= AbductiveDomain.set_post_edges addr_caller edges_post_caller astate }
+
+
+let callee_write_order call_state addr_callee =
+  find_callee_post_cell_opt call_state addr_callee
+  |> Option.bind ~f:(fun (_, attrs) -> Attributes.get_written_to_order attrs)
+
+
+(** the accesses of [addr_callee]'s post cell that a cell unified with it (see [unify]) wrote after
+    it, so that the caller cell must take them from that cell. Two cells conflict only on an access
+    whose destinations are not one cell and that at least one of them changed: two writes of a
+    pointer element through [*it] and through [v[0]], not writes to two fields of one element. Of
+    two changes, the latest wins; when the summary cannot order them it is not applied, as before
+    unification existed. *)
+let accesses_changed_later call_state ~addr_caller addr_callee edges_callee_post =
+  let others =
+    match unified_class call_state addr_callee with
+    | [] | [_] ->
+        []
+    | members ->
+        List.filter_map members ~f:(fun member ->
+            if
+              AbstractValue.equal member addr_callee
+              || not (is_callee_cell_modified call_state member)
+            then None
+            else
+              find_callee_post_cell_opt call_state member
+              |> Option.map ~f:(fun (edges, _) -> (member, edges)) )
+  in
+  if List.is_empty others then AccessSet.empty
+  else
+    UnsafeMemory.Edges.fold edges_callee_post ~init:AccessSet.empty
+      ~f:(fun later (access, (dest, _)) ->
+        List.fold others ~init:later ~f:(fun later (member, edges) ->
+            match UnsafeMemory.Edges.find_opt access edges with
+            | Some (dest', _) when not (are_unified call_state dest dest') -> (
+                let changed = is_callee_edge_changed call_state addr_callee access dest in
+                let changed' = is_callee_edge_changed call_state member access dest' in
+                match (changed, changed') with
+                | false, false | true, false ->
+                    later
+                | false, true ->
+                    AccessSet.add access later
+                | true, true -> (
+                    let order = callee_write_order call_state addr_callee in
+                    let order' = callee_write_order call_state member in
+                    match (order, order') with
+                    | Some order, Some order' when Timestamp.compare_trace order order' > 0 ->
+                        later
+                    | Some order, Some order' when Timestamp.compare_trace order order' < 0 ->
+                        AccessSet.add access later
+                    | _ ->
+                        raise_notrace
+                          (Contradiction
+                             (Aliasing {addr_caller; addr_callee; addr_callee'= member; call_state})
+                          ) ) )
+            | _ ->
+                later ) )
 
 
 let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
@@ -1114,10 +1359,7 @@ let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
   if AddressSet.mem addr_callee call_state.visited then Ok call_state
   else
     let call_state = {call_state with visited= AddressSet.add addr_callee call_state.visited} in
-    match
-      AbductiveDomain.find_post_cell_opt addr_callee
-        (call_state.callee_summary : AbductiveDomain.Summary.t :> AbductiveDomain.t)
-    with
+    match find_callee_post_cell_opt call_state addr_callee with
     | None ->
         Ok call_state
     | Some ((edges_callee_post, _) as cell_callee_post) ->
@@ -1128,7 +1370,13 @@ let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
           if is_cell_read_only ~edges_pre_opt ~cell_post:cell_callee_post then (
             L.d_printfln "cell at %a is read-only, not modifying@\n" AbstractValue.pp addr_callee ;
             call_state )
-          else record_post_cell path ~edges_pre_opt addr_hist_caller ~edges_callee_post call_state
+          else
+            let changed_later =
+              accesses_changed_later call_state ~addr_caller:(fst addr_hist_caller) addr_callee
+                edges_callee_post
+            in
+            record_post_cell path ~edges_pre_opt ~changed_later addr_hist_caller ~edges_callee_post
+              call_state
         in
         UnsafeMemory.Edges.fold ~init:(Ok call_state_after_post) edges_callee_post
           ~f:(fun call_state (_access, (addr_callee_dest, _)) ->
@@ -1732,7 +1980,10 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
       ; call_location
       ; callee_proc_name
       ; callee_summary
-      ; aliases= HeapPath.Map.empty }
+      ; aliases= HeapPath.Map.empty
+      ; element_cells= AddressMap.empty
+      ; unified= AddressMap.empty
+      ; classes= AddressMap.empty }
     in
     (* read the precondition *)
     match

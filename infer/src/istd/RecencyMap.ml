@@ -27,6 +27,8 @@ module type S = sig
 
   val add : key -> value -> t -> t
 
+  val touch : key -> t -> t
+
   val bindings : t -> (key * value) list
 
   val exists : t -> f:(key * value -> bool) -> bool
@@ -145,6 +147,17 @@ module Make
     (* shrink if we are about to go past the limit size of [new_] *)
     if next_count_new > Config.limit then {count_new= 1; new_= [(key, value)]; old= new_without_key}
     else {count_new= next_count_new; new_= (key, value) :: new_without_key; old= map.old}
+
+
+  let touch key map =
+    if map.count_new >= Config.limit || List.Assoc.mem ~equal:Key.equal map.new_ key then map
+    else
+      match List.Assoc.find ~equal:Key.equal map.old key with
+      | None ->
+          map
+      | Some value ->
+          (* [new_] has room, so nothing is dropped *)
+          {map with count_new= map.count_new + 1; new_= (key, value) :: map.new_}
 
 
   let to_seq map =

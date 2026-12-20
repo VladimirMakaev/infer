@@ -888,7 +888,7 @@ module Internal = struct
       |> SafeAttributes.map_post_attrs
            ~f:
              (BaseAddressAttributes.add_one addr
-                (WrittenTo (timestamp, Trace.Immediate {location; history})) )
+                (WrittenTo (Timestamp.trace0 timestamp, Trace.Immediate {location; history})) )
 
 
     let find_edge_opt pre_or_post address access astate =
@@ -2890,7 +2890,7 @@ let set_post_cell {PathContext.timestamp} (addr, history) (edges, attr_set) loca
   let addr = CanonValue.canon' astate addr in
   SafeAttributes.map_post_attrs astate ~f:(fun attrs ->
       BaseAddressAttributes.add_one addr
-        (WrittenTo (timestamp, Trace.Immediate {location; history}))
+        (WrittenTo (Timestamp.trace0 timestamp, Trace.Immediate {location; history}))
         attrs
       |> BaseAddressAttributes.add addr attr_set )
 
@@ -3297,19 +3297,122 @@ end
 module Memory = struct
   include SafeMemory
 
+  (* On an array with [ArrayBase b], a key proved equal to [b + j] is a position, and the element
+     it names is the one at index [j]: key it by the value of [j], the key indexing uses, so that
+     both reach one edge. The offset decides it: an index [i] is never [b] plus a constant, a
+     variable or another value, so other keys are left alone. Only an insert ([~create]) makes a
+     value for a constant offset that has none yet; a lookup cannot miss an edge that way, since an
+     edge keyed by a value equal to the constant would have given the constant a value. *)
+  let canon_array_key ~create astate addr (access : Access.t) =
+    match access with
+    | ArrayAccess (typ, key) -> (
+        let base = BaseAddressAttributes.get_array_base addr (astate.post :> base_domain).attrs in
+        match base with
+        | None ->
+            (astate, access)
+        | Some base -> (
+            let base = CanonValue.canon' astate base in
+            let index_access value : Access.t = ArrayAccess (typ, CanonValue.canon' astate value) in
+            match
+              Formula.offset_value astate.path_condition (downcast key) ~base:(downcast base)
+            with
+            | `Value value ->
+                (astate, index_access value)
+            | `Constant i when create ->
+                let path_condition, value = Formula.absval_of_int astate.path_condition i in
+                let astate = set_path_condition path_condition astate in
+                (astate, index_access value)
+            | `Constant _ | `NoValue ->
+                (astate, access) ) )
+    | FieldAccess _ | Dereference ->
+        (astate, access)
+
+
+  (* An edge recorded under a position before the position was proved to be [b + j], e.g. by
+     [it == v.begin() + 1] after [it = std::find(...)], names the element that the edge for index
+     [j] names. Of the two, the edge whose element was written last stands for the element, and
+     only an element never written loses to one written; otherwise the index edge does. *)
+  let position_edge_wins astate ~position_dest ~index_dest =
+    let order (dest, _) =
+      BaseAddressAttributes.get_written_to_order dest (astate.post :> base_domain).attrs
+    in
+    match (order position_dest, order index_dest) with
+    | Some _, None ->
+        true
+    | Some position_order, Some index_order ->
+        Timestamp.compare_trace position_order index_order > 0
+    | None, _ ->
+        false
+
+
+  (** [position] has just been re-keyed to [index] on [addr]: fold the edge recorded under
+      [position], if any, into the one under [index], or drop it if [~keep_position] is false *)
+  let fold_position_edge ~keep_position astate addr ~position ~index =
+    match SafeMemory.find_edge_opt `Post addr position astate with
+    | None ->
+        astate
+    | Some position_dest ->
+        let keep_position =
+          keep_position
+          &&
+          match SafeMemory.find_edge_opt `Post addr index astate with
+          | None ->
+              true
+          | Some index_dest ->
+              (not (CanonValue.equal (fst position_dest) (fst index_dest)))
+              && position_edge_wins astate ~position_dest ~index_dest
+        in
+        let edges =
+          BaseMemory.find_opt addr (astate.post :> base_domain).heap
+          |> Option.value ~default:BaseMemory.Edges.empty
+          |> BaseMemory.Edges.filter ~f:(fun (access, _) ->
+              not (Access.equal (CanonValue.canon_access astate (downcast_access access)) position) )
+        in
+        SafeMemory.map_post_heap astate ~f:(fun heap ->
+            let heap = BaseMemory.add addr edges heap in
+            if keep_position then BaseMemory.add_edge addr index (downcast_fst position_dest) heap
+            else heap )
+
+
+  (** [access] on [addr], keyed by index if it names an element by its position (see
+      [canon_array_key]) *)
+  let rekey_array_access ~for_write astate addr access =
+    let astate, access' = canon_array_key ~create:true astate addr access in
+    if Access.equal access access' then (astate, access)
+    else
+      let astate =
+        fold_position_edge ~keep_position:(not for_write) astate addr ~position:access
+          ~index:access'
+      in
+      (* the element is now reached through a key the program may have used long before, which
+         would otherwise make it the first edge [RecencyMap] drops *)
+      let astate =
+        SafeMemory.map_post_heap astate ~f:(fun heap ->
+            match BaseMemory.find_opt addr heap with
+            | None ->
+                heap
+            | Some edges ->
+                let edges' = BaseMemory.Edges.touch access' edges in
+                if phys_equal edges edges' then heap else BaseMemory.add addr edges' heap )
+      in
+      (astate, access')
+
+
   let add_edge path orig_addr_hist access dest_addr_hist location astate =
-    SafeMemory.add_edge path
-      (CanonValue.canon_fst' astate orig_addr_hist)
-      (CanonValue.canon_access astate access)
-      dest_addr_hist location astate
+    let ((addr, _) as addr_hist) = CanonValue.canon_fst' astate orig_addr_hist in
+    let astate, access =
+      rekey_array_access ~for_write:true astate addr (CanonValue.canon_access astate access)
+    in
+    SafeMemory.add_edge path addr_hist access dest_addr_hist location astate
 
 
-  let eval_edge addr_hist access astate =
-    SafeMemory.eval_edge
-      (CanonValue.canon_fst' astate addr_hist)
-      (CanonValue.canon_access astate access)
-      astate
-    |> downcast_snd_fst
+  let eval_edge ?(canonical = false) addr_hist access astate =
+    let ((addr, _) as addr_hist) = CanonValue.canon_fst' astate addr_hist in
+    let access = CanonValue.canon_access astate access in
+    let astate, access =
+      if canonical then (astate, access) else rekey_array_access ~for_write:false astate addr access
+    in
+    SafeMemory.eval_edge addr_hist access astate |> downcast_snd_fst
 
 
   let fold_edges ?(pre_or_post = `Post) addr astate ~init ~f =
@@ -3322,11 +3425,29 @@ module Memory = struct
 
 
   let find_edge_opt address access astate =
-    SafeMemory.find_edge_opt `Post
-      (CanonValue.canon' astate address)
-      (CanonValue.canon_access astate access)
-      astate
+    let address = CanonValue.canon' astate address in
+    let access = CanonValue.canon_access astate access in
+    let _, index = canon_array_key ~create:false astate address access in
+    let find access = SafeMemory.find_edge_opt `Post address access astate in
+    ( if Access.equal access index then find access
+      else
+        match (find access, find index) with
+        | None, index_dest ->
+            index_dest
+        | Some position_dest, None ->
+            Some position_dest
+        | Some position_dest, Some index_dest ->
+            if position_edge_wins astate ~position_dest ~index_dest then Some position_dest
+            else Some index_dest )
     |> Option.map ~f:downcast_fst
+
+
+  let canon_array_access astate addr access =
+    let astate, access =
+      rekey_array_access ~for_write:false astate (CanonValue.canon' astate addr)
+        (CanonValue.canon_access astate access)
+    in
+    (astate, downcast_access access)
 
 
   let exists_edge ?(pre_or_post = `Post) addr astate ~f =
@@ -3620,6 +3741,12 @@ module AddressAttributes = struct
 
   let get_derived_from v astate =
     SafeAttributes.get_derived_from (CanonValue.canon' astate v) astate
+
+
+  let get_array_base v astate =
+    BaseAddressAttributes.get_array_base (CanonValue.canon' astate v)
+      (astate.post :> base_domain).attrs
+    |> Option.map ~f:(fun base -> (CanonValue.canon' astate base :> AbstractValue.t))
 
 
   let get_last_lookup v astate = SafeAttributes.get_last_lookup (CanonValue.canon' astate v) astate

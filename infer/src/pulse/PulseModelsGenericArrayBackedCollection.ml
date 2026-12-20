@@ -159,6 +159,35 @@ module Iterator = struct
     PulseOperations.eval_access path mode location iterator internal_pointer_access astate
 
 
+  (** the backing array of [iter] and its current position, read without abducing *)
+  let array_and_position (iter, _) astate =
+    let open IOption.Let_syntax in
+    let* array_cell, _ = Memory.find_edge_opt iter access astate in
+    let* array, _ = Memory.find_edge_opt array_cell Dereference astate in
+    let* pointer, _ = Memory.find_edge_opt iter internal_pointer_access astate in
+    let+ position, _ = Memory.find_edge_opt pointer Dereference astate in
+    (array, position)
+
+
+  (* [iter] was just made to point at element 0 of its array, by [begin()]: its position becomes
+     the base the array's keys are computed from (see [Attribute.ArrayBase]), so that the element
+     an iterator reads is the one indexing reads. Kept when the array has one already. *)
+  let record_array_base iter astate =
+    match array_and_position iter astate with
+    | Some (array, position) when Option.is_none (AddressAttributes.get_array_base array astate) ->
+        AddressAttributes.add_one array (ArrayBase position) astate
+    | Some _ | None ->
+        astate
+
+
+  let has_array_base (iter, _) astate =
+    (let open IOption.Let_syntax in
+     let* array_cell, _ = Memory.find_edge_opt iter access astate in
+     let+ array, _ = Memory.find_edge_opt array_cell Dereference astate in
+     Option.is_some (AddressAttributes.get_array_base array astate) )
+    |> Option.value ~default:false
+
+
   let to_internal_pointer_deref path mode location iterator astate =
     let* astate, pointer = to_internal_pointer path Read location iterator astate in
     let+ astate, index =
@@ -268,8 +297,17 @@ module Iterator = struct
     let* astate =
       if is_minus_minus then Ok astate else check_not_end location ~index pointer astate
     in
-    (* We do not want to create internal array if iterator pointer has an invalid value *)
-    let* astate = PulseOperations.check_addr_access path Read location index astate in
+    (* We do not want to create internal array if iterator pointer has an invalid value. On an
+       array with a base, the position of element 0 is the element's own address (that of
+       [begin()]), so an element destroyed in place, as in [it->~T()], must leave the iterator
+       usable: it only needs the storage. A use of the destroyed element is checked through the
+       element. *)
+    let must_be_valid_reason =
+      Option.some_if (has_array_base iterator astate) Invalidation.CppStorageOnly
+    in
+    let* astate =
+      PulseOperations.check_addr_access path ?must_be_valid_reason Read location index astate
+    in
     let+ astate, elem = element path location iterator (fst index) astate in
     (astate, pointer, index, elem)
 

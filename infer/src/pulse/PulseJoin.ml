@@ -244,6 +244,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CopiedInto _
   | CopiedReturn _
   | DerivedFrom _
+  | ArrayBase _
   | InReportedRetainCycle
   | LastLookup _
   | SourceOriginOfCopy _
@@ -346,6 +347,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       else None
   | DerivedFrom base1, DerivedFrom base2 ->
       mk_from_joined_values base1 base2 ~f:(fun base -> DerivedFrom base)
+  | ArrayBase base1, ArrayBase base2 ->
+      mk_from_joined_values base1 base2 ~f:(fun base -> ArrayBase base)
   | LastLookup v1, LastLookup v2 ->
       mk_from_joined_values v1 v2 ~f:(fun v -> LastLookup v)
   | ( LastLookupValue {key= key1; first_key= first1; known_present= present1}
@@ -425,7 +428,7 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       Some (FailureOutcome (Attribute.FailureOriginSet.union_capped origins1 origins2))
   | WrittenTo (ts1, _), WrittenTo (ts2, _) ->
       (* pick the most recent event *)
-      if Timestamp.compare ts1 ts2 >= 0 then Some attr1 else Some attr2
+      if Timestamp.compare_trace ts1 ts2 >= 0 then Some attr1 else Some attr2
   | _, _ ->
       (* impossible unless this is called with attributes of different ranks *)
       L.die InternalError "joining attributes with different kinds"

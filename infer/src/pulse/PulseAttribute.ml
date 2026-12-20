@@ -317,7 +317,9 @@ module Attribute = struct
     | UnknownEffect of CallEvent.t * ValueHistory.t
     | UnreachableAt of Location.t
     | UsedAsBranchCond of Procname.t * Location.t * Trace.t
-    | WrittenTo of Timestamp.t * Trace.t
+    | WrittenTo of Timestamp.trace * Trace.t
+      (* the timestamps of the calls the write was made in, outermost first, then that of the
+         write itself: see [add_call_and_subst] *)
     | LastLookupValue of {key: lookup_key; first_key: lookup_key option; known_present: bool}
     | StdVectorCapacity of IntLit.t option
     | AbsentFromContainer
@@ -354,6 +356,10 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | ArrayBase of AbstractValue.t
+      (* [array -> ArrayBase b]: positions into [array] are computed from [b], the position of
+         its element 0, so a key of [array] proved equal to [b + j] names the element at index
+         [j]. Post-only; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -361,6 +367,8 @@ module Attribute = struct
   let to_rank = Variants.to_rank
 
   let file_descriptor_ownership_transferred_rank = Variants.filedescriptorownershiptransferred.rank
+
+  let array_base_rank = Variants.arraybase.rank
 
   let failure_outcome_rank = Variants.failureoutcome.rank
 
@@ -471,6 +479,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | ArrayBase base ->
+        F.fprintf f "ArrayBase(%a)" AbstractValue.pp base
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -588,9 +598,9 @@ module Attribute = struct
         F.fprintf f "UsedAsBranchCond(%a, %a, %a)" Procname.pp pname Location.pp location
           (Trace.pp ~pp_immediate:(pp_string_if_debug "used"))
           trace
-    | WrittenTo (timestamp, trace) ->
+    | WrittenTo (order, trace) ->
         F.fprintf f "WrittenTo (%d, %a)"
-          (timestamp :> int)
+          (Timestamp.trace_head order :> int)
           (Trace.pp ~pp_immediate:(pp_string_if_debug "mutation"))
           trace
 
@@ -611,6 +621,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ArrayBase _
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +683,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ArrayBase _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -728,6 +740,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | ArrayBase _
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -773,6 +786,9 @@ module Attribute = struct
         Some attr
 
 
+  (** how many levels of calls the order of a [WrittenTo] keeps; deeper levels compare equal *)
+  let written_to_order_depth = 4
+
   let add_call_and_subst subst timestamp proc_name call_location caller_history attr =
     let add_call_to_trace in_call =
       Trace.ViaCall {f= Call proc_name; location= call_location; history= caller_history; in_call}
@@ -801,6 +817,8 @@ module Attribute = struct
         CopiedReturn {source= subst source; is_const_ref; from; copied_location}
     | DerivedFrom base ->
         DerivedFrom (subst base)
+    | ArrayBase base ->
+        ArrayBase (subst base)
     | DictReadConstKeys const_keys ->
         DictReadConstKeys
           (ConstKeys.map
@@ -862,8 +880,12 @@ module Attribute = struct
         UnknownEffect (call, add_call_to_history hist)
     | StdVectorErased trace ->
         StdVectorErased (add_call_to_trace trace)
-    | WrittenTo (_timestamp, trace) ->
-        WrittenTo (timestamp, add_call_to_trace trace)
+    | WrittenTo (order, trace) ->
+        (* the call's timestamp orders the write among the caller's own; the callee's keeps it
+           ordered among the writes of the same call, for [PulseInterproc]'s latest-write rule *)
+        WrittenTo
+          ( Timestamp.add_to_trace_capped ~max_length:written_to_order_depth order timestamp
+          , add_call_to_trace trace )
     | CopiedInto _ | SourceOriginOfCopy _ ->
         L.die InternalError "Unexpected attribute %a in the summary of %a" pp attr Procname.pp
           proc_name
@@ -976,7 +998,10 @@ module Attribute = struct
       else Some (Hashtbl.to_seq_keys to_keep |> Stdlib.List.of_seq)
     in
     match attr with
-    | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
+    | ConfigUsage (StringParam {v= source})
+    | CopiedReturn {source}
+    | DerivedFrom source
+    | ArrayBase source ->
         Option.some_if (f_keep source) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
@@ -1257,7 +1282,12 @@ module Attributes = struct
 
   let get_written_to =
     get_by_rank Attribute.written_to_rank ~dest:(function[@warning "-partial-match"]
-        | WrittenTo (timestamp, trace) -> (timestamp, trace) )
+        | WrittenTo (order, trace) -> (Timestamp.trace_head order, trace) )
+
+
+  let get_written_to_order =
+    get_by_rank Attribute.written_to_rank ~dest:(function[@warning "-partial-match"]
+        | WrittenTo (order, _) -> order )
 
 
   let get_closure_proc_name =
@@ -1288,6 +1318,8 @@ module Attributes = struct
 
   let remove_copied_return = remove_by_rank Attribute.copied_return_rank
 
+  let remove_array_base = remove_by_rank Attribute.array_base_rank
+
   let get_source_origin_of_copy =
     get_by_rank Attribute.copy_origin_rank ~dest:(function[@warning "-partial-match"]
         | SourceOriginOfCopy {source; is_unmovable_source} -> (source, is_unmovable_source) )
@@ -1317,6 +1349,11 @@ module Attributes = struct
   let get_derived_from =
     get_by_rank Attribute.derived_from_rank ~dest:(function[@warning "-partial-match"]
         | DerivedFrom base -> base )
+
+
+  let get_array_base =
+    get_by_rank Attribute.array_base_rank ~dest:(function[@warning "-partial-match"]
+        | ArrayBase base -> base )
 
 
   let get_last_lookup =

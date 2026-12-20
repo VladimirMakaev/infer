@@ -156,9 +156,14 @@ module Memory : sig
     -> t
 
   val eval_edge :
-    AbstractValue.t * ValueHistory.t -> PulseAccess.t -> t -> t * (AbstractValue.t * ValueHistory.t)
+       ?canonical:bool
+    -> AbstractValue.t * ValueHistory.t
+    -> PulseAccess.t
+    -> t
+    -> t * (AbstractValue.t * ValueHistory.t)
   (** [eval_edge (addr,hist) access astate] follows the edge [addr --access--> .] in memory and
-      returns what it points to or creates a fresh value if that edge didn't exist. *)
+      returns what it points to or creates a fresh value if that edge didn't exist. [~canonical]
+      says that [access] comes from {!canon_array_access} already. *)
 
   val fold_edges :
        ?pre_or_post:[`Pre | `Post]
@@ -168,6 +173,11 @@ module Memory : sig
 
   val find_edge_opt :
     AbstractValue.t -> PulseAccess.t -> t -> (AbstractValue.t * ValueHistory.t) option
+
+  val canon_array_access : t -> AbstractValue.t -> PulseAccess.t -> t * PulseAccess.t
+  (** [canon_array_access astate addr access] is the key [add_edge] and [eval_edge] use for [access]
+      from [addr]: on an array with an [ArrayBase], the index a position names, see
+      {!Attribute.ArrayBase}. An edge recorded under the position is folded into the index's. *)
 
   val exists_edge :
        ?pre_or_post:[`Pre | `Post]
@@ -347,6 +357,9 @@ module AddressAttributes : sig
   val is_end_of_collection : AbstractValue.t -> t -> bool
 
   val mark_as_end_of_collection : AbstractValue.t -> t -> t
+
+  val get_array_base : AbstractValue.t -> t -> AbstractValue.t option
+  (** the [ArrayBase] of an array, see {!Attribute.ArrayBase} *)
 
   val is_std_vector_reserved : AbstractValue.t -> t -> bool
 

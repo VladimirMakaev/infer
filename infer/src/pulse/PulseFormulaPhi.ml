@@ -1086,6 +1086,10 @@ module Normalizer : sig
   val and_below : Var.t -> Typ.t -> t * new_eqs -> (t * new_eqs) SatUnsat.t
 
   val and_notbelow : Var.t -> Typ.t -> t * new_eqs -> (t * new_eqs) SatUnsat.t
+
+  val normalize_linear : t -> LinArith.t -> LinArith.t
+  (** substitute the variables of a linear term with their definitions in [linear_eqs]: two linear
+      terms equal according to [linear_eqs] have the same normal form *)
 end = struct
   (* Use the monadic notations when normalizing formulas. *)
   open SatUnsat.Import

@@ -1241,7 +1241,9 @@ let shallow_copy ?(ask_specialization = false) path location addr_hist astate =
   let astate =
     if ask_specialization then ask_dynamic_type_specialization astate addr_hist else astate
   in
-  ( Option.value_map cell_opt ~default:astate ~f:(fun cell ->
+  ( Option.value_map cell_opt ~default:astate ~f:(fun (edges, attrs) ->
+        (* the positions of the source's elements are not those of the copy's *)
+        let cell = (edges, Attributes.remove_array_base attrs) in
         let astate = AbductiveDomain.set_post_cell path copy cell location astate in
         PulseArithmetic.copy_type_constraints (fst addr_hist) (fst copy) astate )
   , copy )
@@ -1270,7 +1272,8 @@ let rec deep_copy ?depth_max ({PathContext.timestamp} as path) location addr_his
       let astate =
         AddressAttributes.find_opt `Post (fst addr_hist_src) astate
         |> Option.value_map ~default:astate ~f:(fun src_attrs ->
-            AddressAttributes.add_all (fst copy) src_attrs astate )
+            (* the positions of the source's elements are not those of the copy's *)
+            AddressAttributes.add_all (fst copy) (Attributes.remove_array_base src_attrs) astate )
       in
       (astate, copy)
 

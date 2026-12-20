@@ -109,6 +109,8 @@ module type S = sig
 
   val get_written_to : key -> t -> (Timestamp.t * Trace.t) option
 
+  val get_written_to_order : key -> t -> Timestamp.trace option
+
   val std_vector_reserve : key -> t -> t
 
   val is_java_resource_released : key -> t -> bool
@@ -122,6 +124,8 @@ module type S = sig
   val is_std_vector_reserved : key -> t -> bool
 
   val get_derived_from : key -> t -> AbstractValue.t option
+
+  val get_array_base : key -> t -> AbstractValue.t option
 
   val get_last_lookup : key -> t -> AbstractValue.t option
 

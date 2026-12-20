@@ -21,10 +21,14 @@ let max = Int.max
 (** A trace of timestamps: a way of recording evolution of a timestamp over the course of analysis.
     In particular, this can permit lightweight comparison of histories across interprocedural calls.
 *)
-type trace = t list [@@deriving compare, equal]
+type trace = t list [@@deriving compare, equal, yojson_of]
 
 let trace0 time = [time]
 
 let pp_trace = Pp.seq ~sep:"," pp
 
 let add_to_trace trace time = time :: trace
+
+let add_to_trace_capped ~max_length trace time = List.take (time :: trace) max_length
+
+let trace_head = function time :: _ -> time | [] -> t0

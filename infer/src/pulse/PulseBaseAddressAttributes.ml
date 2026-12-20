@@ -330,6 +330,8 @@ let get_must_be_initialized = get_attribute Attributes.get_must_be_initialized
 
 let get_written_to = get_attribute Attributes.get_written_to
 
+let get_written_to_order = get_attribute Attributes.get_written_to_order
+
 let get_returned_from_unknown = get_attribute Attributes.get_returned_from_unknown
 
 let add_dict_contain_const_keys address memory = add_one address DictContainConstKeys memory
@@ -395,6 +397,8 @@ let get_unawaited_awaitable address attrs =
 
 
 let get_derived_from address attrs = get_attribute Attributes.get_derived_from address attrs
+
+let get_array_base address attrs = get_attribute Attributes.get_array_base address attrs
 
 let get_last_lookup address attrs = get_attribute Attributes.get_last_lookup address attrs
 
@@ -557,6 +561,8 @@ module type S = sig
 
   val get_written_to : key -> t -> (Timestamp.t * Trace.t) option
 
+  val get_written_to_order : key -> t -> Timestamp.trace option
+
   val std_vector_reserve : key -> t -> t
 
   val is_java_resource_released : key -> t -> bool
@@ -570,6 +576,8 @@ module type S = sig
   val is_std_vector_reserved : key -> t -> bool
 
   val get_derived_from : key -> t -> AbstractValue.t option
+
+  val get_array_base : key -> t -> AbstractValue.t option
 
   val get_last_lookup : key -> t -> AbstractValue.t option
 
