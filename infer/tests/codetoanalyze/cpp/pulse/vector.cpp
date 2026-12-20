@@ -896,3 +896,38 @@ void emplace_back_new_ptr_into_object_ok(std::vector<PtrWrapper>& vec) {
   int* p = new int(0);
   vec.emplace_back(p);
 }
+
+// a copy assignment of a vector to itself does nothing: iterators stay valid
+int self_copy_assign_keeps_iterator_ok() {
+  std::vector<int> v;
+  v.push_back(1);
+  auto it = v.begin();
+  const std::vector<int>& same = v;
+  v = same;
+  return *it;
+}
+
+int copy_assign_invalidates_iterator_bad() {
+  std::vector<int> v;
+  v.push_back(1);
+  auto it = v.begin();
+  std::vector<int> other;
+  other.push_back(2);
+  v = other;
+  return *it;
+}
+
+struct LeftLongs : std::vector<long> {};
+struct RightLongs : std::vector<long> {};
+struct BothLongs : LeftLongs, RightLongs {};
+
+// two base subobjects of one object, which Pulse gives one address, are distinct
+long sibling_bases_copy_assign_invalidates_iterator_bad() {
+  BothLongs both;
+  std::vector<long>& dest = static_cast<LeftLongs&>(both);
+  const std::vector<long>& source = static_cast<RightLongs&>(both);
+  dest.push_back(1);
+  auto it = dest.begin();
+  dest = source;
+  return *it;
+}

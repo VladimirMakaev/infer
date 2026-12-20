@@ -2263,3 +2263,42 @@ class MovedIntoField_Bad {
   MovedIntoField_Bad(Value v) : field(v) {}
 };
 } // namespace reference_autofix_dropped
+
+// assigning an object to itself copies nothing
+namespace self_copy_assignment {
+void local_ok() {
+  std::set<int> local;
+  std::set<int>& same = local;
+  local = same;
+}
+
+struct Holder {
+  std::set<int> set;
+};
+
+void field_ok() {
+  Holder local;
+  Holder& same = local;
+  local.set = same.set;
+}
+
+void distinct_bad() {
+  std::set<int> local;
+  std::set<int> other;
+  local = other;
+}
+
+// the first element, at the address of the array, copied into another element
+void array_element_from_first_bad() {
+  std::set<int> arr[2];
+  arr[0].insert(1);
+  arr[1] = *arr;
+}
+
+void array_element_through_pointer_bad() {
+  std::set<int> arr[2];
+  arr[0].insert(1);
+  std::set<int>* first = arr;
+  arr[1] = *first;
+}
+} // namespace self_copy_assignment

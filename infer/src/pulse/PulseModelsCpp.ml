@@ -604,6 +604,13 @@ module BasicString = struct
     if returns_this then PulseOperations.write_id (fst ret) this astate else astate
 
 
+  (** [operator=(other)]: a copy assignment does nothing on a known self-assignment, which keeps the
+      buffer returned by [data()] valid *)
+  let assign this other : model =
+    Basic.assign_unless_self ~this:this.FuncArg.arg_payload other
+      (lift_model (mutator OperatorAssign this [other]))
+
+
   let empty this_hist : model =
     let open PulseModelsDSL.Syntax in
     start_named_model "std::basic_string::empty()"
@@ -2210,26 +2217,30 @@ module Vector = struct
           in
           (Basic.ok_continue (PulseOperations.write_id (fst model_data.ret) vector astate), non_disj) )
     else
-      let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
-      let rec object_typ typ =
-        match typ.Typ.desc with Tptr (typ, _) -> object_typ typ | _ -> typ
-      in
-      let size =
-        if InitializerList.is_type (object_typ rhs.typ) then
-          post_size InitializerList.size_field rhs.arg_payload astate
-        else if Option.is_some (capacity_lower_bound rhs.arg_payload astate) then
-          post_size GenericArrayBackedCollection.size_field rhs.arg_payload astate
-        else None
-      in
-      let<*> astate =
-        match size with
-        | Some size ->
-            GenericArrayBackedCollection.assign_size path location vector size
-              ~desc:"std::vector::operator=()" astate
-        | None ->
-            Ok astate
-      in
-      lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
+      (* a copy assignment does nothing on a known self-assignment, which keeps iterators valid *)
+      Basic.assign_unless_self ~this:vector rhs
+        (fun model_data astate non_disj ->
+          let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+          let rec object_typ typ =
+            match typ.Typ.desc with Tptr (typ, _) -> object_typ typ | _ -> typ
+          in
+          let size =
+            if InitializerList.is_type (object_typ rhs.typ) then
+              post_size InitializerList.size_field rhs.arg_payload astate
+            else if Option.is_some (capacity_lower_bound rhs.arg_payload astate) then
+              post_size GenericArrayBackedCollection.size_field rhs.arg_payload astate
+            else None
+          in
+          let<*> astate =
+            match size with
+            | Some size ->
+                GenericArrayBackedCollection.assign_size path location vector size
+                  ~desc:"std::vector::operator=()" astate
+            | None ->
+                Ok astate
+          in
+          lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj )
+        model_data astate non_disj
 
 
   let at ~desc vector index : model_no_non_disj =
@@ -5296,6 +5307,7 @@ let map_matchers =
     ; -"std" &:: "basic_string" &:: "length" <>$ capt_arg_payload $--> BasicString.length
     ; -"std" &:: "basic_string" &:: "~basic_string" <>$ capt_arg_payload $--> BasicString.destructor
     ]
+    @ [-"std" &:: "basic_string" &:: "operator=" $ capt_arg $+ capt_arg $--> BasicString.assign]
     @ List.map Invalidation.all_std_string_functions ~f:(fun string_f ->
         -"std" &:: "basic_string"
         &:: Invalidation.std_string_method_name string_f
