@@ -291,6 +291,12 @@ module Variables = struct
     ; labels: VarToDestroySet.t ClangPointers.Map.t
           (** variables in scope at each label, by the pointer of its [LabelDecl] *) }
 
+  (* the label may not have been visited yet, see [add_gotos_to_map] *)
+  let add_goto stmt_info label scope acc =
+    let goto = (stmt_info.Clang_ast_t.si_pointer, label, collect_until [InitialScope] scope) in
+    {acc with gotos= goto :: acc.gotos}
+
+
   let rec visit_stmt context stmt ((scope, acc) as scope_acc) =
     L.debug Capture Verbose "%a{%a}@;"
       (Pp.of_string ~f:Clang_ast_proj.get_stmt_kind_string)
@@ -332,11 +338,15 @@ module Variables = struct
         let map = ClangPointers.Map.add stmt_info.Clang_ast_t.si_pointer vars_to_destroy acc.map in
         (scope, {acc with map})
     | `GotoStmt (stmt_info, _, {gsi_pointer}) ->
-        (* the label may not have been visited yet, see [add_gotos_to_map] *)
-        let goto =
-          (stmt_info.Clang_ast_t.si_pointer, gsi_pointer, collect_until [InitialScope] scope)
-        in
-        (scope, {acc with gotos= goto :: acc.gotos})
+        (scope, add_goto stmt_info gsi_pointer scope acc)
+    | `IndirectGotoStmt (stmt_info, ([target] as stmt_list)) -> (
+      match CAst_utils.IndirectGoto.constant_target target with
+      | Some {pointer= label} ->
+          (* [goto *&&l] is translated as [goto l] *)
+          (scope, add_goto stmt_info label scope acc)
+      | None ->
+          (* C++ rejects an indirect goto out of the scope of a variable with a destructor *)
+          visit_stmt_list context stmt_list scope_acc )
     | `LabelStmt (_, stmt_list, {lsi_pointer}) ->
         let in_scope = collect_until [InitialScope] scope |> VarToDestroySet.of_list in
         let labels = ClangPointers.Map.add lsi_pointer in_scope acc.labels in
@@ -459,9 +469,13 @@ module Variables = struct
 
   let empty_scope = {current= []; current_kind= InitialScope; outers= []}
 
-  let compute_vars_to_destroy_map context body =
+  let compute_vars_to_destroy_map context roots =
     let acc = {map= ClangPointers.Map.empty; gotos= []; labels= ClangPointers.Map.empty} in
-    let map = visit_stmt context body (empty_scope, acc) |> snd |> add_gotos_to_map in
+    let map =
+      List.fold roots ~init:acc ~f:(fun acc root ->
+          visit_stmt context root (empty_scope, acc) |> snd )
+      |> add_gotos_to_map
+    in
     L.debug Capture Verbose "@\n" ;
     map
 end

@@ -5904,6 +5904,141 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       {empty_control with root_nodes; leaf_nodes= trans_state.succ_nodes}
 
 
+  (** [goto *e] evaluates [e], then jumps to the labels [e] may be the address of
+      ([CAst_utils.IndirectGoto.classify]): straight to the label when there is only one; else to a
+      dispatch node that compares the index into a jump table, or the value of [e] read through
+      variables only computed gotos read, with each label's; else, when [e] has an unknown origin,
+      to a node that goes to every label whose address the procedure takes. A dispatch node is
+      shared by all the jumps to the same labels, so that the edges stay linear in the number of
+      jumps and labels, and the comparisons keep which label is taken tied to the selecting value.
+      Valid C++ never jumps this way out of the scope of a variable with a destructor. [goto *&&l]
+      is [goto l]. *)
+  and indirectGotoStmt_trans trans_state stmt_info target =
+    match CAst_utils.IndirectGoto.constant_target target with
+    | Some {pointer; name} ->
+        gotoStmt_trans trans_state stmt_info pointer name
+    | None ->
+        let context = trans_state.context in
+        let procdesc = context.CContext.procdesc in
+        let sil_loc =
+          CLocation.location_of_stmt_info context.translation_unit_context.source_file stmt_info
+        in
+        let indirect_gotos = Lazy.force context.CContext.indirect_gotos in
+        let label_node {CAst_utils.IndirectGoto.pointer; name} =
+          GotoLabel.find_goto_label context pointer name sil_loc
+        in
+        let shared key create =
+          match Stdlib.Hashtbl.find_opt context.CContext.indirect_goto_dispatches key with
+          | Some node_selector ->
+              node_selector
+          | None ->
+              let node_selector = create () in
+              Stdlib.Hashtbl.add context.CContext.indirect_goto_dispatches key node_selector ;
+              node_selector
+        in
+        let dispatch_node succs =
+          let node = Procdesc.create_node procdesc sil_loc (Skip_node "IndirectGotoDispatch") [] in
+          Procdesc.node_set_succs procdesc node ~normal:succs ~exn:[] ;
+          node
+        in
+        (* the dispatch node for [key], which jumps to the label of each case whose value [value]
+           is, through a selector variable *)
+        let jump_on key cases (value_exp, value_typ) =
+          let dispatch, selector =
+            shared key (fun () ->
+                let selector = CVar_decl.mk_temp_sil_var procdesc ~name:"indirect_goto_selector" in
+                Procdesc.append_locals procdesc [ProcAttributes.default_var_data selector value_typ] ;
+                let case_node (value, label) =
+                  let id = Ident.create_fresh Ident.knormal in
+                  let load = Sil.Load {id; e= Exp.Lvar selector; typ= value_typ; loc= sil_loc} in
+                  let cond = Exp.BinOp (Binop.Eq, Exp.Var id, Exp.Const (Const.Cint value)) in
+                  (* not a condition of the program, whose outcome checkers would report *)
+                  let prune_node =
+                    create_prune_node procdesc ~branch:true ~negate_cond:false cond [load] sil_loc
+                      Sil.Ik_bexp
+                  in
+                  Procdesc.node_set_succs procdesc prune_node ~normal:[label_node label] ~exn:[] ;
+                  prune_node
+                in
+                (dispatch_node (List.map cases ~f:case_node), Some selector) )
+          in
+          let store selector =
+            Sil.Store {e1= Exp.Lvar selector; typ= value_typ; e2= value_exp; loc= sil_loc}
+          in
+          (Option.map selector ~f:store |> Option.to_list, dispatch)
+        in
+        let jump_on_value labels value =
+          let cases =
+            List.filter_map labels ~f:(fun (label : CAst_utils.IndirectGoto.label) ->
+                CAst_utils.IndirectGoto.label_value indirect_gotos label.pointer
+                |> Option.map ~f:(fun value -> (value, label)) )
+          in
+          let key =
+            `Labels (List.map labels ~f:(fun {CAst_utils.IndirectGoto.pointer} -> pointer))
+          in
+          jump_on key cases value
+        in
+        let trans_state_pri = PriorityNode.try_claim_priority_node trans_state stmt_info in
+        let trans_state_target = {trans_state_pri with succ_nodes= []} in
+        let target_result, jump_instrs, jump_node =
+          match CAst_utils.IndirectGoto.classify indirect_gotos target with
+          | Single label ->
+              (instruction trans_state_target target, [], label_node label)
+          | Values labels ->
+              let target_result = instruction trans_state_target target in
+              let jump_instrs, dispatch_node = jump_on_value labels target_result.return in
+              (target_result, jump_instrs, dispatch_node)
+          | Table {table; subscript; entries} -> (
+              (* read [table[i]], as the program does, and jump on [i] *)
+              let target_result = instruction trans_state_target subscript in
+              let entry_exp, entry_typ = target_result.return in
+              let entry_id = Ident.create_fresh Ident.knormal in
+              let read = Sil.Load {id= entry_id; e= entry_exp; typ= entry_typ; loc= sil_loc} in
+              match (entry_exp, subscript) with
+              | Exp.Lindex (_, index_exp), `ArraySubscriptExpr (_, [_; index], _) ->
+                  let index_typ =
+                    Clang_ast_proj.get_expr_tuple index
+                    |> Option.value_map ~default:StdTyp.long ~f:(fun (_, _, expr_info) ->
+                        CType_decl.get_type_from_expr_info expr_info context.CContext.tenv )
+                  in
+                  let cases = List.map entries ~f:(fun (i, label) -> (IntLit.of_int i, label)) in
+                  let store, dispatch_node = jump_on (`Table table) cases (index_exp, index_typ) in
+                  (target_result, read :: store, dispatch_node)
+              | _ ->
+                  let labels =
+                    List.map entries ~f:snd
+                    |> List.dedup_and_sort
+                         ~compare:(fun
+                             (label1 : CAst_utils.IndirectGoto.label)
+                             (label2 : CAst_utils.IndirectGoto.label)
+                           -> Int.compare label1.pointer label2.pointer )
+                  in
+                  let jump_instrs, dispatch_node =
+                    jump_on_value labels (Exp.Var entry_id, entry_typ)
+                  in
+                  (target_result, read :: jump_instrs, dispatch_node) )
+          | Any labels ->
+              let any_label, _ =
+                shared `Any (fun () -> (dispatch_node (List.map labels ~f:label_node), None))
+              in
+              (instruction trans_state_target target, [], any_label)
+        in
+        let goto_node =
+          Procdesc.create_node procdesc sil_loc (Stmt_node CompoundStmt)
+            (target_result.control.instrs @ jump_instrs)
+        in
+        Procdesc.node_set_succs procdesc goto_node ~normal:[jump_node] ~exn:[] ;
+        (* keep the exceptional successors of the evaluation of [e] *)
+        List.iter target_result.control.leaf_nodes ~f:(fun leaf ->
+            Procdesc.set_succs leaf ~normal:(Some [goto_node]) ~exn:None ) ;
+        let root_nodes =
+          if List.is_empty target_result.control.root_nodes then [goto_node]
+          else target_result.control.root_nodes
+        in
+        mk_trans_result (mk_fresh_void_exp_typ ())
+          {empty_control with root_nodes; leaf_nodes= trans_state.succ_nodes}
+
+
   and continueStmt_trans trans_state stmt_info =
     match trans_state.continuation with
     | Some bn -> (
@@ -6428,6 +6563,23 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     match instr with
     | `GotoStmt (stmt_info, _, {Clang_ast_t.gsi_label; gsi_pointer}) ->
         gotoStmt_trans trans_state stmt_info gsi_pointer gsi_label
+    | `IndirectGotoStmt (stmt_info, [target]) ->
+        indirectGotoStmt_trans trans_state stmt_info target
+    | `AddrLabelExpr (stmt_info, _, expr_info, {Clang_ast_t.alei_pointer}) -> (
+        let context = trans_state.context in
+        let typ = CType_decl.get_type_from_expr_info expr_info context.CContext.tenv in
+        (* a constant, distinct for each label, that [indirectGotoStmt_trans] compares targets to,
+           when only computed gotos read the value; else the address stays unknown *)
+        match
+          CAst_utils.IndirectGoto.tag
+            (Lazy.force context.CContext.indirect_gotos)
+            ~expr:stmt_info.Clang_ast_t.si_pointer alei_pointer
+        with
+        | Some value ->
+            mk_trans_result (Exp.Const (Const.Cint value), typ) empty_control
+        | None ->
+            call_function_with_args Procdesc.Node.Skip BuiltinDecl.__infer_skip trans_state
+              stmt_info typ [] )
     | `LabelStmt (stmt_info, stmt_list, {Clang_ast_t.lsi_label; lsi_pointer}) ->
         labelStmt_trans trans_state stmt_info stmt_list lsi_pointer lsi_label
     | `ArraySubscriptExpr (_, stmt_list, expr_info) ->
@@ -6807,7 +6959,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     | `OMPUnrollDirective (stmt_info, stmts, omp_info)
     | `OMPStripeDirective (stmt_info, stmts, omp_info) ->
         ompExecutableDirective_trans trans_state stmt_info stmts omp_info
-    | `AddrLabelExpr _
+    | `ChooseExpr _ when Option.is_some (CAst_utils.chosen_arm instr) ->
+        (* [__builtin_choose_expr (c, a, b)] only evaluates the arm the constant [c] selects *)
+        instruction trans_state (Option.value_exn (CAst_utils.chosen_arm instr))
     | `ArraySectionExpr _
     | `ArrayTypeTraitExpr _
     | `AsTypeExpr _

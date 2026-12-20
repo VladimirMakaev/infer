@@ -54,6 +54,16 @@ type t =
   ; label_map: (Clang_ast_t.pointer, Procdesc.Node.t) Stdlib.Hashtbl.t
         (** label nodes, indexed by the pointer of the [LabelDecl] of the label rather than by its
             name, since GNU local labels ([__label__]) can give distinct labels the same name *)
+  ; indirect_gotos: CAst_utils.IndirectGoto.t Lazy.t
+        (** where the indirect gotos of the procedure may jump, read from its body and its
+            constructor initializers *)
+  ; indirect_goto_dispatches:
+      ( [`Labels of Clang_ast_t.pointer list | `Table of Clang_ast_t.pointer | `Any]
+      , Procdesc.Node.t * Pvar.t option )
+      Stdlib.Hashtbl.t
+        (** the node that jumps to the labels of a [goto *e], shared by all the jumps to the same
+            labels or through the same table, with the variable it reads the label or index from, if
+            it compares one *)
   ; vars_to_destroy: var_to_destroy list StmtMap.t
         (** mapping from a statement to a list of variables, that go out of scope after the end of
             the statement *)

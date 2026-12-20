@@ -56,6 +56,11 @@ type t =
   ; outer_context: t option
   ; mutable blocks_static_vars: (Pvar.t * Typ.t) list Procname.Map.t
   ; label_map: (Clang_ast_t.pointer, Procdesc.Node.t) Hashtbl.t
+  ; indirect_gotos: CAst_utils.IndirectGoto.t Lazy.t
+  ; indirect_goto_dispatches:
+      ( [`Labels of Clang_ast_t.pointer list | `Table of Clang_ast_t.pointer | `Any]
+      , Procdesc.Node.t * Pvar.t option )
+      Hashtbl.t
   ; vars_to_destroy: var_to_destroy list StmtMap.t
   ; temporary_names: (Clang_ast_t.pointer, Pvar.t * Typ.t) Hashtbl.t
   ; temporaries_constructor_markers: (Pvar.t * Typ.t) Pvar.Map.t
@@ -79,6 +84,8 @@ let create_context translation_unit_context tenv cfg procdesc immediate_curr_cla
   ; outer_context
   ; blocks_static_vars= Procname.Map.empty
   ; label_map= Hashtbl.create 32
+  ; indirect_gotos= lazy (CAst_utils.IndirectGoto.collect [])
+  ; indirect_goto_dispatches= Hashtbl.create 0
   ; vars_to_destroy= StmtMap.empty
   ; temporary_names= Hashtbl.create 0
   ; temporaries_constructor_markers= Pvar.Map.empty

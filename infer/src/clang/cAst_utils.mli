@@ -157,3 +157,48 @@ val get_structured_binding :
   Clang_ast_t.qual_type -> Clang_ast_t.binding_decl_info -> structured_binding option
 (** [get_structured_binding qual_type binding_info] for a binding of type [qual_type]; [None] when
     the AST does not say what the binding refers to *)
+
+val chosen_arm : Clang_ast_t.stmt -> Clang_ast_t.stmt option
+(** the arm of [__builtin_choose_expr (c, a, b)] that the constant [c] selects, the only one
+    evaluated *)
+
+(** The labels a GNU computed goto, [goto *e], may jump to, read from the AST of a procedure. *)
+module IndirectGoto : sig
+  type label = {pointer: Clang_ast_t.pointer  (** of the [LabelDecl] *); name: string}
+
+  type t
+
+  val collect : Clang_ast_t.stmt list -> t
+  (** reads the statements translated into one procedure: its body and its constructor initializers.
+      Unevaluated operands, discarded branches and unselected arms are not read. Nested code (lambda
+      and block bodies, local classes) is another procedure: its labels are not read, and the
+      variables it names are not tracked. Neither are the variables that code with no translation
+      names, such as the size of a variable length array that [sizeof] measures, nor the variables
+      read other than by a computed goto or by the definition of another tracked variable. *)
+
+  val label_value : t -> Clang_ast_t.pointer -> IntLit.t option
+  (** a constant standing for the address of a label in the computed gotos of the procedure,
+      distinct for each label whose address it takes *)
+
+  val tag : t -> expr:Clang_ast_t.pointer -> Clang_ast_t.pointer -> IntLit.t option
+  (** [tag t ~expr l] is [label_value t l] when the value of the [&&l] expression [expr] only
+      reaches computed gotos, possibly through tracked variables and arrays; other expressions keep
+      the address unknown *)
+
+  val constant_target : Clang_ast_t.stmt -> label option
+  (** [l] when the target of an indirect goto is [&&l]: clang compiles [goto *&&l] as [goto l] *)
+
+  (** where a [goto *e] that is not [goto *&&l] may jump *)
+  type jump =
+    | Single of label  (** [e] can only be the address of this label *)
+    | Values of label list
+        (** [e] is the value of one of these labels, read through tracked variables and arrays *)
+    | Table of {table: Clang_ast_t.pointer; subscript: Clang_ast_t.stmt; entries: (int * label) list}
+        (** [e] is [table[i]], for a tracked array initialized with label addresses: entry [i].
+            [subscript] is the [table[i]] expression. *)
+    | Any of label list
+        (** [e] has an unknown origin: it is the address of any label whose address the procedure
+            takes in code it evaluates *)
+
+  val classify : t -> Clang_ast_t.stmt -> jump
+end

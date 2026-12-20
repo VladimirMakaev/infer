@@ -1,0 +1,138 @@
+/* @generated */
+digraph cfg {
+"constant_target_destroys#computed.92c8f48cf7bf94ec_1" [label="1: Start computed_goto_scope::constant_target_destroys\nFormals:  b:_Bool\nLocals:  x:computed_goto_scope::X \n  " color=yellow style=filled]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_1" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_12" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_2" [label="2: Exit computed_goto_scope::constant_target_destroys \n  " color=yellow style=filled]
+	
+
+"constant_target_destroys#computed.92c8f48cf7bf94ec_3" [label="3:  Return Stmt \n   *&return:int=1 [line 23, column 3]\n " shape="box"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_3" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_2" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_4" [label="4: Skip GotoLabel_out \n  " color="gray"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_4" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_3" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_5" [label="5:  Return Stmt \n   *&return:int=0 [line 21, column 3]\n " shape="box"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_5" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_2" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_6" [label="6:  Destruction(Scope) \n   _=*&x:computed_goto_scope::X [line 20, column 3]\n  n$1=_fun_computed_goto_scope::X::~X(&x:computed_goto_scope::X*) injected [line 20, column 3]\n " shape="box"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_6" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_5" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_7" [label="7: + \n  " ]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_7" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_6" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_8" [label="8: Prune (true branch, if) \n   n$3=*&b:_Bool [line 17, column 9]\n  PRUNE(n$3, true); [line 17, column 9]\n " shape="invhouse"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_8" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_11" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_9" [label="9: Prune (false branch, if) \n   n$3=*&b:_Bool [line 17, column 9]\n  PRUNE(!n$3, false); [line 17, column 9]\n " shape="invhouse"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_9" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_7" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_10" [label="10:  Destruction(Scope) \n   _=*&x:computed_goto_scope::X [line 18, column 15]\n  n$5=_fun_computed_goto_scope::X::~X(&x:computed_goto_scope::X*) injected [line 18, column 15]\n " shape="box"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_10" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_7" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_11" [label="11:  Destruction(goto) \n   _=*&x:computed_goto_scope::X [line 18, column 15]\n  n$8=_fun_computed_goto_scope::X::~X(&x:computed_goto_scope::X*) injected [line 18, column 15]\n " shape="box"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_11" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_4" ;
+"constant_target_destroys#computed.92c8f48cf7bf94ec_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(x:computed_goto_scope::X); [line 16, column 5]\n  n$13=_fun_computed_goto_scope::X::X(&x:computed_goto_scope::X*) [line 16, column 7]\n " shape="box"]
+	
+
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_12" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_8" ;
+	 "constant_target_destroys#computed.92c8f48cf7bf94ec_12" -> "constant_target_destroys#computed.92c8f48cf7bf94ec_9" ;
+"constant_target_in_initializer#co.8e837d146853270e_1" [label="1: Start computed_goto_scope::constant_target_in_initializer\nFormals: \nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:computed_goto_scope::ConstantTargetInInitializer \n  " color=yellow style=filled]
+	
+
+	 "constant_target_in_initializer#co.8e837d146853270e_1" -> "constant_target_in_initializer#co.8e837d146853270e_3" ;
+"constant_target_in_initializer#co.8e837d146853270e_2" [label="2: Exit computed_goto_scope::constant_target_in_initializer \n  " color=yellow style=filled]
+	
+
+"constant_target_in_initializer#co.8e837d146853270e_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:computed_goto_scope::ConstantTargetInInitializer); [line 42, column 10]\n  n$1=_fun_computed_goto_scope::ConstantTargetInInitializer::ConstantTargetInInitializer(&0$?%__sil_tmpSIL_materialize_temp__n$0:computed_goto_scope::ConstantTargetInInitializer*) [line 42, column 10]\n " shape="box"]
+	
+
+	 "constant_target_in_initializer#co.8e837d146853270e_3" -> "constant_target_in_initializer#co.8e837d146853270e_4" ;
+"constant_target_in_initializer#co.8e837d146853270e_4" [label="4:  Return Stmt \n   n$2=*&0$?%__sil_tmpSIL_materialize_temp__n$0.value:int [line 42, column 10]\n " shape="box"]
+	
+
+	 "constant_target_in_initializer#co.8e837d146853270e_4" -> "constant_target_in_initializer#co.8e837d146853270e_5" ;
+"constant_target_in_initializer#co.8e837d146853270e_5" [label="5:  Return Stmt \n   *&return:int=n$2 [line 42, column 3]\n " shape="box"]
+	
+
+	 "constant_target_in_initializer#co.8e837d146853270e_5" -> "constant_target_in_initializer#co.8e837d146853270e_2" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_1" [label="1: Start computed_goto_scope::ConstantTargetInInitializer::ConstantTargetInInitializer\nFormals:  this:computed_goto_scope::ConstantTargetInInitializer*\nLocals:  x:computed_goto_scope::X out:int \n  " color=yellow style=filled]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_1" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_3" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_2" [label="2: Exit computed_goto_scope::ConstantTargetInInitializer::ConstantTargetInInitializer \n  " color=yellow style=filled]
+	
+
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_3" [label="3:  Constructor Init \n   n$1=*&this:computed_goto_scope::ConstantTargetInInitializer* [line 30, column 9]\n " shape="box"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_3" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_10" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_4" [label="4:  Compound statement \n   n$2=*&out:int [line 37, column 11]\n " shape="box"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_4" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_11" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_5" [label="5: Skip GotoLabel_done \n  " color="gray"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_5" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_4" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_6" [label="6:  Destruction(Scope) \n   _=*&x:computed_goto_scope::X [line 35, column 11]\n  n$4=_fun_computed_goto_scope::X::~X(&x:computed_goto_scope::X*) injected [line 35, column 11]\n " shape="box"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_6" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_5" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_7" [label="7:  Destruction(Scope) \n   _=*&x:computed_goto_scope::X [line 34, column 21]\n  n$7=_fun_computed_goto_scope::X::~X(&x:computed_goto_scope::X*) injected [line 34, column 21]\n " shape="box"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_7" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_6" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_8" [label="8:  Destruction(goto) \n   _=*&x:computed_goto_scope::X [line 34, column 21]\n  n$10=_fun_computed_goto_scope::X::~X(&x:computed_goto_scope::X*) injected [line 34, column 21]\n " shape="box"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_8" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_5" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(x:computed_goto_scope::X); [line 33, column 13]\n  n$13=_fun_computed_goto_scope::X::X(&x:computed_goto_scope::X*) [line 33, column 15]\n " shape="box"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_9" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_8" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(out:int); [line 31, column 11]\n  *&out:int=1 [line 31, column 11]\n " shape="box"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_10" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_9" ;
+"ConstantTargetInInitializer#Const.d23ed5608f712b6f_11" [label="11:  Constructor Init \n   *n$1.value:int=n$2 [line 30, column 9]\n " shape="box"]
+	
+
+	 "ConstantTargetInInitializer#Const.d23ed5608f712b6f_11" -> "ConstantTargetInInitializer#Const.d23ed5608f712b6f_2" ;
+"X#X#computed_goto_scope#{12743383.ad5813fb606183f7_1" [label="1: Start computed_goto_scope::X::X\nFormals:  this:computed_goto_scope::X*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "X#X#computed_goto_scope#{12743383.ad5813fb606183f7_1" -> "X#X#computed_goto_scope#{12743383.ad5813fb606183f7_2" ;
+"X#X#computed_goto_scope#{12743383.ad5813fb606183f7_2" [label="2: Exit computed_goto_scope::X::X \n  " color=yellow style=filled]
+	
+
+"__infer_inner_destructor_~X#X#com.e1ea5061d4dfe5ed_1" [label="1: Start computed_goto_scope::X::__infer_inner_destructor_~X\nFormals:  this:computed_goto_scope::X*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "__infer_inner_destructor_~X#X#com.e1ea5061d4dfe5ed_1" -> "__infer_inner_destructor_~X#X#com.e1ea5061d4dfe5ed_2" ;
+"__infer_inner_destructor_~X#X#com.e1ea5061d4dfe5ed_2" [label="2: Exit computed_goto_scope::X::__infer_inner_destructor_~X \n  " color=yellow style=filled]
+	
+
+"~X#X#computed_goto_scope#(1032079.de81865f9a6731ae_1" [label="1: Start computed_goto_scope::X::~X\nFormals:  this:computed_goto_scope::X*\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "~X#X#computed_goto_scope#(1032079.de81865f9a6731ae_1" -> "~X#X#computed_goto_scope#(1032079.de81865f9a6731ae_3" ;
+"~X#X#computed_goto_scope#(1032079.de81865f9a6731ae_2" [label="2: Exit computed_goto_scope::X::~X \n  " color=yellow style=filled]
+	
+
+"~X#X#computed_goto_scope#(1032079.de81865f9a6731ae_3" [label="3:  Destruction(virtual base) \n   n$0=*&this:computed_goto_scope::X* [line 10, column 9]\n  _=*n$0:computed_goto_scope::X [line 10, column 9]\n  n$2=_fun_computed_goto_scope::X::__infer_inner_destructor_~X(n$0:computed_goto_scope::X*) injected [line 10, column 9]\n " shape="box"]
+	
+
+	 "~X#X#computed_goto_scope#(1032079.de81865f9a6731ae_3" -> "~X#X#computed_goto_scope#(1032079.de81865f9a6731ae_2" ;
+}

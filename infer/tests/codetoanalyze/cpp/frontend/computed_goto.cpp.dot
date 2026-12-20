@@ -1,0 +1,236 @@
+/* @generated */
+digraph cfg {
+"initializer_jump#computed_goto#15.b50430064aa90779_1" [label="1: Start computed_goto::initializer_jump\nFormals:  x:int\nLocals:  0$?%__sil_tmpSIL_materialize_temp__n$0:computed_goto::InitializerJump \n  " color=yellow style=filled]
+	
+
+	 "initializer_jump#computed_goto#15.b50430064aa90779_1" -> "initializer_jump#computed_goto#15.b50430064aa90779_3" ;
+"initializer_jump#computed_goto#15.b50430064aa90779_2" [label="2: Exit computed_goto::initializer_jump \n  " color=yellow style=filled]
+	
+
+"initializer_jump#computed_goto#15.b50430064aa90779_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$0:computed_goto::InitializerJump); [line 44, column 38]\n  n$1=*&x:int [line 44, column 54]\n  n$2=_fun_computed_goto::InitializerJump::InitializerJump(&0$?%__sil_tmpSIL_materialize_temp__n$0:computed_goto::InitializerJump*,n$1:int) [line 44, column 38]\n " shape="box"]
+	
+
+	 "initializer_jump#computed_goto#15.b50430064aa90779_3" -> "initializer_jump#computed_goto#15.b50430064aa90779_4" ;
+"initializer_jump#computed_goto#15.b50430064aa90779_4" [label="4:  Return Stmt \n   n$3=*&0$?%__sil_tmpSIL_materialize_temp__n$0.value:int [line 44, column 38]\n " shape="box"]
+	
+
+	 "initializer_jump#computed_goto#15.b50430064aa90779_4" -> "initializer_jump#computed_goto#15.b50430064aa90779_5" ;
+"initializer_jump#computed_goto#15.b50430064aa90779_5" [label="5:  Return Stmt \n   *&return:int=n$3 [line 44, column 31]\n " shape="box"]
+	
+
+	 "initializer_jump#computed_goto#15.b50430064aa90779_5" -> "initializer_jump#computed_goto#15.b50430064aa90779_2" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_1" [label="1: Start computed_goto::lambda_labels\nFormals:  i:int\nLocals:  0$?%__sil_tmpindirect_goto_selectorn$6:int f:lambda_computed_goto.cpp:49_c9c80253 0$?%__sil_tmpSIL_materialize_temp__n$10:lambda_computed_goto.cpp:49_c9c80253 \n  " color=yellow style=filled]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_1" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_13" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_2" [label="2: Exit computed_goto::lambda_labels \n  " color=yellow style=filled]
+	
+
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_3" [label="3:  Return Stmt \n   n$1=*&i:int [line 61, column 12]\n  n$2=_fun_lambda_computed_goto.cpp:49_c9c80253::operator()(&f:lambda_computed_goto.cpp:49_c9c80253&,n$1:int) [line 61, column 10]\n " shape="box"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_3" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_4" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_4" [label="4:  Return Stmt \n   *&return:int=n$2 [line 61, column 3]\n " shape="box"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_4" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_2" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_5" [label="5: Skip GotoLabel_outer \n  " color="gray"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_5" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_3" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_6" [label="6:  UnaryOperator \n   n$3=*&i:int [line 59, column 3]\n  *&i:int=(n$3 + 1) [line 59, column 3]\n " shape="box"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_6" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_5" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_7" [label="7: Skip GotoLabel_other \n  " color="gray"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_7" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_6" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_8" [label="8: Prune (true branch, boolean exp) \n   n$7=*&0$?%__sil_tmpindirect_goto_selectorn$6:int [line 57, column 3]\n  PRUNE((n$7 == 0), true); [line 57, column 3]\n " shape="invhouse"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_8" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_5" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_9" [label="9: Prune (true branch, boolean exp) \n   n$8=*&0$?%__sil_tmpindirect_goto_selectorn$6:int [line 57, column 3]\n  PRUNE((n$8 == 1), true); [line 57, column 3]\n " shape="invhouse"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_9" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_7" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_10" [label="10: Skip IndirectGotoDispatch \n  " color="gray"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_10" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_8" ;
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_10" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_9" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_11" [label="11:  Compound statement \n   n$4=*&i:int [line 57, column 23]\n  n$5=*&#GB<codetoanalyze/cpp/frontend/computed_goto.cpp>$computed_goto::lambda_labels.outer_targets[(n$4 & 1)]:void* const  [line 57, column 3]\n  *&0$?%__sil_tmpindirect_goto_selectorn$6:int=(n$4 & 1) [line 57, column 3]\n " shape="box"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_11" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_10" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$10:lambda_computed_goto.cpp:49_c9c80253); [line 49, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$10:lambda_computed_goto.cpp:49_c9c80253=(_fun_lambda_computed_goto.cpp:49_c9c80253::operator()) [line 49, column 12]\n " shape="box"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_12" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_14" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_13" [label="13:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_computed_goto.cpp:49_c9c80253); [line 49, column 3]\n " shape="box"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_13" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_12" ;
+"lambda_labels#computed_goto#12915.ef790efa66f2984a_14" [label="14:  DeclStmt \n   n$12=*&0$?%__sil_tmpSIL_materialize_temp__n$10:lambda_computed_goto.cpp:49_c9c80253& [line 49, column 12]\n  *&f:lambda_computed_goto.cpp:49_c9c80253*=n$12 [line 49, column 12]\n " shape="box"]
+	
+
+	 "lambda_labels#computed_goto#12915.ef790efa66f2984a_14" -> "lambda_labels#computed_goto#12915.ef790efa66f2984a_11" ;
+"value_after_computed_goto#compute.398226f2c70a8815_1" [label="1: Start computed_goto::value_after_computed_goto\nFormals:  maybe:std::optional<int>&\nLocals:  dest:void* \n  " color=yellow style=filled]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_1" -> "value_after_computed_goto#compute.398226f2c70a8815_9" ;
+"value_after_computed_goto#compute.398226f2c70a8815_2" [label="2: Exit computed_goto::value_after_computed_goto \n  " color=yellow style=filled]
+	
+
+"value_after_computed_goto#compute.398226f2c70a8815_4" [label="4:  Return Stmt \n   n$0=*&maybe:std::optional<int>& [line 24, column 12]\n  _=*n$0:std::optional<int> [line 24, column 12]\n  n$2=_fun_std::optional<int>::value(n$0:std::optional<int>&) optional_value_caught [line 24, column 12]\n " shape="box"]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_4" -> "value_after_computed_goto#compute.398226f2c70a8815_5" ;
+	 "value_after_computed_goto#compute.398226f2c70a8815_4" -> "value_after_computed_goto#compute.398226f2c70a8815_11" [color="red" ];
+"value_after_computed_goto#compute.398226f2c70a8815_5" [label="5:  Return Stmt \n   *&return:int=n$2 [line 24, column 5]\n " shape="box"]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_5" -> "value_after_computed_goto#compute.398226f2c70a8815_2" ;
+	 "value_after_computed_goto#compute.398226f2c70a8815_5" -> "value_after_computed_goto#compute.398226f2c70a8815_11" [color="red" ];
+"value_after_computed_goto#compute.398226f2c70a8815_6" [label="6: Skip GotoLabel_target \n  " color="gray"]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_6" -> "value_after_computed_goto#compute.398226f2c70a8815_4" ;
+"value_after_computed_goto#compute.398226f2c70a8815_7" [label="7:  Compound statement \n   n$3=*&dest:void* [line 22, column 11]\n " shape="box"]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_7" -> "value_after_computed_goto#compute.398226f2c70a8815_6" ;
+"value_after_computed_goto#compute.398226f2c70a8815_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(dest:void*); [line 21, column 5]\n  *&dest:void*=2 [line 21, column 5]\n " shape="box"]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_8" -> "value_after_computed_goto#compute.398226f2c70a8815_7" ;
+"value_after_computed_goto#compute.398226f2c70a8815_9" [label="9:  CXXTry \n   TRY_ENTRY; [line 20, column 3]\n " shape="box"]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_9" -> "value_after_computed_goto#compute.398226f2c70a8815_8" ;
+"value_after_computed_goto#compute.398226f2c70a8815_10" [label="10:  Return Stmt \n   *&return:int=0 [line 26, column 5]\n " shape="box"]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_10" -> "value_after_computed_goto#compute.398226f2c70a8815_2" ;
+"value_after_computed_goto#compute.398226f2c70a8815_11" [label="11:  CXXTry \n   CATCH_ENTRY; [line 20, column 3]\n " shape="box"]
+	
+
+	 "value_after_computed_goto#compute.398226f2c70a8815_11" -> "value_after_computed_goto#compute.398226f2c70a8815_10" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_1" [label="1: Start computed_goto::InitializerJump::InitializerJump\nFormals:  this:computed_goto::InitializerJump* x:int\nLocals:  0$?%__sil_tmpindirect_goto_selectorn$5:void* dest:void* \n  " color=yellow style=filled]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_1" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_3" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_2" [label="2: Exit computed_goto::InitializerJump::InitializerJump \n  " color=yellow style=filled]
+	
+
+"InitializerJump#InitializerJump#c.a359fa11626d1933_3" [label="3:  Constructor Init \n   n$1=*&this:computed_goto::InitializerJump* [line 34, column 9]\n " shape="box"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_3" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_17" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_4" [label="4:  Compound statement \n   n$2=*&x:int [line 40, column 11]\n " shape="box"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_4" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_18" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_5" [label="5: Skip GotoLabel_ready \n  " color="gray"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_5" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_4" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_6" [label="6:  UnaryOperator \n   n$3=*&x:int [line 38, column 11]\n  *&x:int=(n$3 + 1) [line 38, column 11]\n " shape="box"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_6" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_5" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_7" [label="7: Skip GotoLabel_other \n  " color="gray"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_7" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_6" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_8" [label="8: Prune (true branch, boolean exp) \n   n$6=*&0$?%__sil_tmpindirect_goto_selectorn$5:void* [line 36, column 11]\n  PRUNE((n$6 == 2), true); [line 36, column 11]\n " shape="invhouse"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_8" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_5" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_9" [label="9: Prune (true branch, boolean exp) \n   n$7=*&0$?%__sil_tmpindirect_goto_selectorn$5:void* [line 36, column 11]\n  PRUNE((n$7 == 3), true); [line 36, column 11]\n " shape="invhouse"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_9" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_7" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_10" [label="10: Skip IndirectGotoDispatch \n  " color="gray"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_10" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_8" ;
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_10" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_9" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_11" [label="11:  Compound statement \n   n$4=*&dest:void* [line 36, column 17]\n  *&0$?%__sil_tmpindirect_goto_selectorn$5:void*=n$4 [line 36, column 11]\n " shape="box"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_11" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_10" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_12" [label="12: + \n  " ]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_12" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_11" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_13" [label="13: Prune (true branch, boolean exp) \n   n$9=*&x:int [line 35, column 24]\n  PRUNE(n$9, true); [line 35, column 24]\n " shape="invhouse"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_13" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_15" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_14" [label="14: Prune (false branch, boolean exp) \n   n$9=*&x:int [line 35, column 24]\n  PRUNE(!n$9, false); [line 35, column 24]\n " shape="invhouse"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_14" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_16" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_15" [label="15:  ConditionalStmt Branch \n   *&dest:void*=2 [line 35, column 24]\n " shape="box"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_15" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_12" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_16" [label="16:  ConditionalStmt Branch \n   *&dest:void*=3 [line 35, column 24]\n " shape="box"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_16" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_12" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_17" [label="17:  DeclStmt \n   VARIABLE_DECLARED(dest:void*); [line 35, column 11]\n " shape="box"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_17" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_13" ;
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_17" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_14" ;
+"InitializerJump#InitializerJump#c.a359fa11626d1933_18" [label="18:  Constructor Init \n   *n$1.value:int=n$2 [line 34, column 9]\n " shape="box"]
+	
+
+	 "InitializerJump#InitializerJump#c.a359fa11626d1933_18" -> "InitializerJump#InitializerJump#c.a359fa11626d1933_2" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_1" [label="1: Start lambda_computed_goto.cpp:49_c9c80253::operator()\nFormals:  this:lambda_computed_goto.cpp:49_c9c80253 const * j:int\nLocals:  0$?%__sil_tmpindirect_goto_selectorn$3:int \n  " color=yellow style=filled]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_1" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_11" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_2" [label="2: Exit lambda_computed_goto.cpp:49_c9c80253::operator() \n  " color=yellow style=filled]
+	
+
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_3" [label="3:  Return Stmt \n   *&return:int=0 [line 55, column 5]\n " shape="box"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_3" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_2" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_4" [label="4: Skip GotoLabel_in2 \n  " color="gray"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_4" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_3" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_5" [label="5:  Return Stmt \n   n$0=*&j:int [line 53, column 12]\n " shape="box"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_5" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_6" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_6" [label="6:  Return Stmt \n   *&return:int=n$0 [line 53, column 5]\n " shape="box"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_6" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_2" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_7" [label="7: Skip GotoLabel_in1 \n  " color="gray"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_7" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_5" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_8" [label="8: Prune (true branch, boolean exp) \n   n$4=*&0$?%__sil_tmpindirect_goto_selectorn$3:int [line 51, column 5]\n  PRUNE((n$4 == 0), true); [line 51, column 5]\n " shape="invhouse"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_8" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_7" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_9" [label="9: Prune (true branch, boolean exp) \n   n$5=*&0$?%__sil_tmpindirect_goto_selectorn$3:int [line 51, column 5]\n  PRUNE((n$5 == 1), true); [line 51, column 5]\n " shape="invhouse"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_9" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_4" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_10" [label="10: Skip IndirectGotoDispatch \n  " color="gray"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_10" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_8" ;
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_10" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_9" ;
+"operator()#lambda_computed_goto.c.a59470790ffe24f3_11" [label="11:  Compound statement \n   n$1=*&j:int [line 51, column 25]\n  n$2=*&#GB<codetoanalyze/cpp/frontend/computed_goto.cpp>$lambda_computed_goto.cpp:49_c9c80253::operator().inner_targets[(n$1 & 1)]:void* const  [line 51, column 5]\n  *&0$?%__sil_tmpindirect_goto_selectorn$3:int=(n$1 & 1) [line 51, column 5]\n " shape="box"]
+	
+
+	 "operator()#lambda_computed_goto.c.a59470790ffe24f3_11" -> "operator()#lambda_computed_goto.c.a59470790ffe24f3_10" ;
+}

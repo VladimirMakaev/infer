@@ -39,8 +39,19 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
             CContext.create_context trans_unit_ctx tenv cfg procdesc class_decl_opt has_return_param
               outer_context_opt
           in
+          (* the statements translated into the procedure: its body and constructor initializers *)
+          let roots =
+            body
+            :: List.filter_map extra_instrs ~f:(function
+              | CFrontend_config.ClangStmt (_, stmt) ->
+                  Some stmt
+              | CFrontend_config.CXXConstructorInit {Clang_ast_t.xci_init_expr} ->
+                  xci_init_expr )
+          in
           let context =
-            {context with vars_to_destroy= CScope.Variables.compute_vars_to_destroy_map context body}
+            { context with
+              vars_to_destroy= CScope.Variables.compute_vars_to_destroy_map context roots
+            ; indirect_gotos= lazy (CAst_utils.IndirectGoto.collect roots) }
           in
           let start_node = Procdesc.get_start_node procdesc in
           let exit_node = Procdesc.get_exit_node procdesc in
