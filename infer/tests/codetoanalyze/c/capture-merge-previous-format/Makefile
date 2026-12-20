@@ -10,14 +10,16 @@ TESTS_DIR = ../../..
 # rows in the merged capture.db, instead of being copied in and later read with the wrong type.
 # check_merge_refused.py merges the capture of merged.c once as it is (the control, whose result
 # is analyzed below) and once after renaming the column back, which is the only difference
-# between the two formats of capture.db.
+# between the two formats of capture.db. It also checks that a capture whose procedures have an
+# older layout is neither merged nor analyzed again.
 
 CLANG_OPTIONS = -c
 INFER_OPTIONS = --pulse-only --debug-exceptions --project-root $(TESTS_DIR)
 INFERPRINT_OPTIONS = --issues-tests
 
 SOURCES = merged.c
-CLEAN_EXTRA = infer-out-capture infer-out-refused
+CLEAN_EXTRA = infer-out-capture infer-out-capture-old-layout infer-out-capture-old-run-state \
+  infer-out-refused
 
 include $(TESTS_DIR)/infer.make
 include $(TESTS_DIR)/clang-base.make

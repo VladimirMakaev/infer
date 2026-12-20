@@ -1514,6 +1514,29 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         (Clang_ast_j.string_of_atomic_expr_kind atomic_expr_info.Clang_ast_t.aei_kind)
         (List.length stmt_list)
     in
+    (* The load or store a builtin makes through its target operand [ptr_exp] is atomic, which the
+       type of a plain global does not say. Mark the type of exactly that instruction (the other
+       operands are accessed plainly) when the target may be a whole global: the address of a
+       global, or a pointer value. *)
+    let target_typ ptr_exp typ =
+      let rec strip_casts : Exp.t -> Exp.t = function Cast (_, e) -> strip_casts e | e -> e in
+      match strip_casts ptr_exp with
+      | Lvar pvar ->
+          if Pvar.is_global pvar then Typ.set_to_atomic typ else typ
+      | Lfield _ | Lindex _ | Const _ | Sizeof _ | Closure _ ->
+          typ
+      | Var _ | UnOp _ | BinOp _ | Exn _ | Cast _ ->
+          Typ.set_to_atomic typ
+    in
+    let mark_target ptr_exp (instr : Sil.instr) =
+      match instr with
+      | Load ({typ} as load) ->
+          Sil.Load {load with typ= target_typ ptr_exp typ}
+      | Store ({typ} as store) ->
+          Sil.Store {store with typ= target_typ ptr_exp typ}
+      | instr ->
+          instr
+    in
     match atomic_expr_info.Clang_ast_t.aei_kind with
     | `AO__atomic_test_and_set | `AO__atomic_clear ->
         let trans_state_pri = PriorityNode.try_claim_priority_node trans_state stmt_info in
@@ -1541,6 +1564,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
               ( [Sil.Store {e1= ptr_exp; e2= Exp.zero; typ= byte_typ; loc= sil_loc}]
               , mk_fresh_void_exp_typ () )
         in
+        (* both instructions go through the target *)
+        let instrs = List.map instrs ~f:(mark_target ptr_exp) in
         let all_control = mem_controls @ [res_trans_ptr.control; {empty_control with instrs}] in
         PriorityNode.compute_controls_to_parent trans_state_pri sil_loc node_name stmt_info
           all_control
@@ -1609,7 +1634,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           | None ->
               unexpected_shape ()
         in
-        let atomic_op_control = {empty_control with instrs= instr_op} in
+        (* every load and store of the operation goes through the target [sil_e1] *)
+        let atomic_op_control =
+          {empty_control with instrs= List.map instr_op ~f:(mark_target sil_e1)}
+        in
         let all_control =
           mem_controls @ [res_trans_s1.control; res_trans_s2.control; atomic_op_control]
         in
@@ -1638,7 +1666,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let res_trans_ptr = instruction trans_state' ptr in
         let e, _ = res_trans_ptr.return in
         let id = Ident.create_fresh Ident.knormal in
-        let instrs = [Sil.Load {id; e; typ= ret_typ; loc= sil_loc}] in
+        let instrs = [Sil.Load {id; e; typ= target_typ e ret_typ; loc= sil_loc}] in
         let load_control = {empty_control with instrs} in
         let all_control = mem_controls @ [res_trans_ptr.control; load_control] in
         PriorityNode.compute_controls_to_parent trans_state_pri sil_loc node_name stmt_info
@@ -1660,8 +1688,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let res_trans_ptr = instruction trans_state' ptr in
         let ptr_exp, ptr_typ = res_trans_ptr.return in
         let ptr_id = Ident.create_fresh Ident.knormal in
+        (* the load from the target is atomic, the store to the output operand is not *)
         let instrs =
-          [ Sil.Load {id= ptr_id; e= ptr_exp; typ= Typ.strip_ptr ptr_typ; loc= sil_loc}
+          [ Sil.Load
+              {id= ptr_id; e= ptr_exp; typ= target_typ ptr_exp (Typ.strip_ptr ptr_typ); loc= sil_loc}
           ; Sil.Store {e1= ret_exp; e2= Exp.Var ptr_id; typ= Typ.strip_ptr ret_typ; loc= sil_loc} ]
         in
         let load_control = {empty_control with instrs} in
@@ -1698,7 +1728,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let ptr_exp, _ = res_trans_ptr.return in
         let res_trans_value = instruction trans_state' value in
         let value_exp, value_typ = res_trans_value.return in
-        let instrs = [Sil.Store {e1= ptr_exp; e2= value_exp; typ= value_typ; loc= sil_loc}] in
+        let instrs =
+          [Sil.Store {e1= ptr_exp; e2= value_exp; typ= target_typ ptr_exp value_typ; loc= sil_loc}]
+        in
         let load_control = {empty_control with instrs} in
         let all_control =
           mem_controls @ [res_trans_ptr.control; res_trans_value.control; load_control]
@@ -1723,9 +1755,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let value_exp, value_typ = res_trans_value.return in
         let typ = Typ.strip_ptr value_typ in
         let id = Ident.create_fresh Ident.knormal in
+        (* the load from the input operand is plain, the store to the target is atomic *)
         let instrs =
           [ Sil.Load {id; e= value_exp; typ; loc= sil_loc}
-          ; Sil.Store {e1= ptr_exp; e2= Exp.Var id; typ; loc= sil_loc} ]
+          ; Sil.Store {e1= ptr_exp; e2= Exp.Var id; typ= target_typ ptr_exp typ; loc= sil_loc} ]
         in
         let load_control = {empty_control with instrs} in
         let all_control =
@@ -1759,8 +1792,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let value_exp, value_typ = res_trans_value.return in
         let id = Ident.create_fresh Ident.knormal in
         let instrs =
-          [ Sil.Load {id; e= ptr_exp; typ= ret_typ; loc= sil_loc}
-          ; Sil.Store {e1= ptr_exp; e2= value_exp; typ= value_typ; loc= sil_loc} ]
+          [ Sil.Load {id; e= ptr_exp; typ= target_typ ptr_exp ret_typ; loc= sil_loc}
+          ; Sil.Store {e1= ptr_exp; e2= value_exp; typ= target_typ ptr_exp value_typ; loc= sil_loc}
+          ]
         in
         let load_control = {empty_control with instrs} in
         let all_control =
@@ -1789,10 +1823,12 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let ptr_id = Ident.create_fresh Ident.knormal in
         let value_id = Ident.create_fresh Ident.knormal in
         let typ = Typ.strip_ptr value_typ in
+        (* the load and store through the target are atomic; the input and output operands are not *)
+        let atomic_typ = target_typ ptr_exp typ in
         let instrs =
-          [ Sil.Load {id= ptr_id; e= ptr_exp; typ; loc= sil_loc}
+          [ Sil.Load {id= ptr_id; e= ptr_exp; typ= atomic_typ; loc= sil_loc}
           ; Sil.Load {id= value_id; e= value_exp; typ; loc= sil_loc}
-          ; Sil.Store {e1= ptr_exp; e2= Exp.Var value_id; typ; loc= sil_loc}
+          ; Sil.Store {e1= ptr_exp; e2= Exp.Var value_id; typ= atomic_typ; loc= sil_loc}
           ; Sil.Store {e1= ret_exp; e2= Exp.Var ptr_id; typ; loc= sil_loc} ]
         in
         let load_control = {empty_control with instrs} in
@@ -1857,8 +1893,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
               (res_trans_desired.return, [])
         in
         let is_expected_cond = Exp.BinOp (Binop.Eq, Exp.Var ptr_id, Exp.Var expected_id) in
+        (* only the accesses through the target are atomic; expected and desired are plain *)
+        let atomic_typ = target_typ ptr_exp typ in
         let load_instrs =
-          [ Sil.Load {id= ptr_id; e= ptr_exp; typ; loc= sil_loc}
+          [ Sil.Load {id= ptr_id; e= ptr_exp; typ= atomic_typ; loc= sil_loc}
           ; Sil.Load {id= expected_id; e= expected_exp; typ; loc= sil_loc} ]
           @ desired_instrs
         in
@@ -1885,8 +1923,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           let instrs =
             (* NOTE: Added dummy loads to avoid dead store false positives. *)
             if branch then
-              [ Sil.Store {e1= ptr_exp; e2= desired_exp; typ; loc= sil_loc}
-              ; Sil.Load {id= Ident.create_fresh Ident.knormal; e= ptr_exp; typ; loc= sil_loc}
+              [ Sil.Store {e1= ptr_exp; e2= desired_exp; typ= atomic_typ; loc= sil_loc}
+              ; Sil.Load
+                  {id= Ident.create_fresh Ident.knormal; e= ptr_exp; typ= atomic_typ; loc= sil_loc}
               ; Sil.Store {e1= exp_to_init; e2= Exp.one; typ= ret_typ; loc= sil_loc} ]
             else
               [ Sil.Store {e1= expected_exp; e2= Exp.Var ptr_id; typ; loc= sil_loc}

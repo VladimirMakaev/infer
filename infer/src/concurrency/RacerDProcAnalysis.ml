@@ -11,7 +11,59 @@ module F = Format
 module L = Logging
 
 type analysis_data =
-  {interproc: RacerDDomain.summary InterproceduralAnalysis.t; formals: FormalMap.t}
+  { interproc: RacerDDomain.summary InterproceduralAnalysis.t
+  ; formals: FormalMap.t
+  ; record_whole_global: is_write:bool -> Pvar.t -> bool
+        (** whether this procedure records its own access to a whole global *) }
+
+(* A global that a callee returns by value resolves, at each use of the returned value, to a new
+   read of the global, while the callee has already read it: this procedure does not record its own
+   reads of such a global. And an atomic builtin through a pointer value is atomic on whatever global
+   the pointer reaches, which is not known when the access is recorded: such a procedure records no
+   access to a whole global, as before they were tracked. The callee accesses it integrates, and the
+   accesses through the returned value, are kept. *)
+let whole_global_filter
+    ({InterproceduralAnalysis.proc_desc; tenv; analyze_dependency} : _ InterproceduralAnalysis.t) =
+  let returned_global callee_pname =
+    if
+      ReturnAliasDomain.is_supported_procname callee_pname
+      && (not (RacerDModels.acquires_ownership callee_pname tenv))
+      && (not (RacerDModels.is_container_write tenv callee_pname))
+      && (not (RacerDModels.is_container_read tenv callee_pname))
+      && not (RacerDModels.proc_is_ignored_by_racerd callee_pname)
+    then
+      match analyze_dependency callee_pname with
+      | Ok
+          { RacerDDomain.return_alias= Some (AccessExpression.Base (Var.ProgramVar pvar, _))
+          ; return_attribute= RacerDDomain.Attribute.Nothing }
+        when Pvar.is_global pvar ->
+          Some pvar
+      | _ ->
+          None
+    else None
+  in
+  let rec strip_casts : Exp.t -> Exp.t = function Cast (_, e) -> strip_casts e | e -> e in
+  let returned, through_pointer =
+    Procdesc.fold_instrs proc_desc ~init:(Pvar.Set.empty, false)
+      ~f:(fun ((returned, through_pointer) as acc) _node (instr : Sil.instr) ->
+        match instr with
+        | Call (_, Const (Cfun callee_pname), _, _, _) ->
+            returned_global callee_pname
+            |> Option.value_map ~default:acc ~f:(fun pvar ->
+                (Pvar.Set.add pvar returned, through_pointer) )
+        | (Load {e; typ} | Store {e1= e; typ}) when Typ.is_atomic typ.Typ.quals -> (
+          (* the frontend marks an atomic builtin's target as the address of a global or as a
+             pointer value *)
+          match strip_casts e with
+          | Lvar _ ->
+              acc
+          | _ ->
+              (returned, true) )
+        | _ ->
+            acc )
+  in
+  fun ~is_write pvar -> (not through_pointer) && (is_write || not (Pvar.Set.mem pvar returned))
+
 
 module GuardIdentity = struct
   module AE = HilExp.AccessExpression
@@ -790,9 +842,10 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     |> process_for_noreturn callee_pname
 
 
-  let do_assignment lhs_access_exp rhs_exp loc {interproc= {tenv}; formals} (astate : Domain.t) =
+  let do_assignment lhs_access_exp rhs_exp loc {interproc= {tenv}; formals; record_whole_global}
+      (astate : Domain.t) =
     let open Domain in
-    let astate = add_access tenv formals loc ~is_write:false astate rhs_exp in
+    let astate = add_access ~record_whole_global tenv formals loc ~is_write:false astate rhs_exp in
     let rhs_access_exprs = HilExp.get_access_exprs rhs_exp in
     let is_functional =
       (not (List.is_empty rhs_access_exprs))
@@ -812,7 +865,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         (* we want to forget about writes to @Functional fields altogether, otherwise we'll
            report spurious read/write races *)
         astate
-      else add_access tenv formals loc ~is_write:true astate (HilExp.AccessExpression lhs_access_exp)
+      else
+        add_access ~record_whole_global tenv formals loc ~is_write:true astate
+          (HilExp.AccessExpression lhs_access_exp)
     in
     let ownership = OwnershipDomain.propagate_assignment lhs_access_exp rhs_exp astate.ownership in
     let attribute_map =
@@ -824,7 +879,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     {astate with ownership; attribute_map; return_alias}
 
 
-  let do_assume formals assume_exp loc tenv (astate : Domain.t) =
+  let do_assume ~record_whole_global formals assume_exp loc tenv (astate : Domain.t) =
     let open Domain in
     let rec apply_choice bool_value (acc : Domain.t) = function
       | Attribute.(LockHeld | GuardLockHeld) ->
@@ -861,7 +916,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       | _ ->
           exp
     in
-    let astate = add_access tenv formals loc ~is_write:false astate assume_exp in
+    let astate =
+      add_access ~record_whole_global tenv formals loc ~is_write:false astate assume_exp
+    in
     match HilExp.get_access_exprs assume_exp with
     | [access_expr] ->
         let attribute = AttributeMapDomain.get access_expr astate.attribute_map in
@@ -882,10 +939,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let exec_instr astate
-      ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data) _ _ instr =
+      ( {interproc= {proc_desc; tenv; analyze_dependency}; formals; record_whole_global} as
+        analysis_data ) _ _ instr =
     match (instr : HilInstr.t) with
     | Call (ret_base, Direct callee_pname, actuals, call_flags, loc) ->
-        let astate = Domain.add_reads_of_hilexps tenv formals actuals loc astate in
+        let astate =
+          Domain.add_reads_of_hilexps ~record_whole_global tenv formals actuals loc astate
+        in
         (* The container branches model the call instead of analysing it, so neither reaches
            [process_call_summary]; they recover the callee's lock effect from its summary instead,
            because the element code a container runs is not visible here. The ownership branch
@@ -914,7 +974,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | Assign (lhs_access_expr, rhs_exp, loc) ->
         do_assignment lhs_access_expr rhs_exp loc analysis_data astate
     | Assume (assume_exp, _, _, loc) ->
-        do_assume formals assume_exp loc tenv astate
+        do_assume ~record_whole_global formals assume_exp loc tenv astate
     | Metadata _ ->
         astate
 
@@ -1015,7 +1075,7 @@ let analyze ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     in
     let initial = {initial with ownership; threads; locks; uses_locks} in
     let formals = FormalMap.make proc_attrs in
-    let analysis_data = {interproc; formals} in
+    let analysis_data = {interproc; formals; record_whole_global= whole_global_filter interproc} in
     Analyzer.compute_post analysis_data ~initial proc_desc
     |> Option.map ~f:(astate_to_summary proc_desc formals)
   else Some empty_summary

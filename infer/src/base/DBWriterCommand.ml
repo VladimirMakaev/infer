@@ -159,12 +159,30 @@ module Implementation : DBWriterS.S = struct
       in
       Int.equal (count "source_files") 0 && count "procedures" > 0
     in
+    (* the procedure descriptions are copied as they are, so a capture written with another layout
+       of them must not be merged: it would be misread *)
+    let check_cfg_format ~db_file infer_out_src =
+      let db = Database.get_database CaptureDatabase in
+      let log = Printf.sprintf "reading the capture format of database '%s'" db_file in
+      let stmt = Sqlite3.prepare db "PRAGMA attached.user_version" in
+      match SqliteUtils.result_single_column_option db ~log stmt with
+      | Some (Sqlite3.Data.INT n) when Int.equal (Int64.to_int_exn n) Database.cfg_format_version ->
+          ()
+      | found ->
+          L.die UserError
+            "The capture in %s was written with procedure format %s, but this infer reads format \
+             %d; capture it again with this infer before merging it.@\n"
+            infer_out_src
+            (Option.value_map found ~default:"unknown" ~f:Sqlite3.Data.to_string_debug)
+            Database.cfg_format_version
+    in
     let merge_db infer_out_src =
       let db_file = ResultsDirEntryName.get_path ~results_dir:infer_out_src CaptureDB in
       if not (ISys.file_exists db_file) then
         L.die InternalError "Tried to merge in DB at %s but path does not exist.@\n" db_file ;
       let main_db = Database.get_database CaptureDatabase in
       SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+          check_cfg_format ~db_file infer_out_src ;
           if records_no_source_file ~db_file then
             L.user_error
               "The capture in %s holds procedures but records no source file, so its capture did \

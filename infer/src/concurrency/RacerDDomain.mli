@@ -106,7 +106,8 @@ module AccessSnapshot : sig
       { access: Access.t
       ; thread: ThreadsDomain.t
       ; lock: LockDomain.t
-      ; ownership_precondition: OwnershipAbstractValue.t }
+      ; ownership_precondition: OwnershipAbstractValue.t
+      ; is_atomic: bool  (** a whole global loaded or stored by an atomic builtin *) }
   end
 
   include ExplicitTrace.TraceElem with type elem_t = AccessSnapshotElem.t
@@ -115,6 +116,9 @@ module AccessSnapshot : sig
   (** is it a write OR a container write *)
 
   val is_container_write : t -> bool
+
+  val is_atomic : t -> bool
+  (** a whole global loaded or stored by an atomic builtin *)
 
   val get_loc : t -> Location.t
 
@@ -183,6 +187,9 @@ type t =
         (** boolean which is true if a [noreturn] call is always reached *)
   ; accesses: AccessDomain.t
         (** read and writes accesses performed without ownership permissions *)
+  ; global_accesses: AccessDomain.t
+        (** reads and writes of whole global variables, kept apart from [accesses] so that they are
+            only reported and never change the evidence drawn from the other accesses *)
   ; ownership: OwnershipDomain.t  (** map of access paths to ownership predicates *)
   ; attribute_map: AttributeMapDomain.t
         (** map of access paths to attributes such as owned, functional, ... *)
@@ -204,6 +211,7 @@ type summary =
   ; locks: LockDomain.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
+  ; global_accesses: AccessDomain.t
   ; return_ownership: OwnershipAbstractValue.t
   ; return_attribute: Attribute.t
   ; return_alias: AccessExpression.t option
@@ -218,7 +226,16 @@ val pp_summary : F.formatter -> summary -> unit
 
 val astate_to_summary : Procdesc.t -> FormalMap.t -> t -> summary
 
-val add_access : Tenv.t -> FormalMap.t -> Location.t -> is_write:bool -> t -> HilExp.t -> t
+val add_access :
+     ?record_whole_global:(is_write:bool -> Pvar.t -> bool)
+  -> Tenv.t
+  -> FormalMap.t
+  -> Location.t
+  -> is_write:bool
+  -> t
+  -> HilExp.t
+  -> t
+(** [record_whole_global] says whether an access to a whole global is recorded (default: all) *)
 
 val add_container_access :
      Tenv.t
@@ -231,7 +248,14 @@ val add_container_access :
   -> t
   -> t
 
-val add_reads_of_hilexps : Tenv.t -> FormalMap.t -> HilExp.t list -> Location.t -> t -> t
+val add_reads_of_hilexps :
+     ?record_whole_global:(is_write:bool -> Pvar.t -> bool)
+  -> Tenv.t
+  -> FormalMap.t
+  -> HilExp.t list
+  -> Location.t
+  -> t
+  -> t
 
 val integrate_summary :
      FormalMap.t
