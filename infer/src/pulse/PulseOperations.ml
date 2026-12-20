@@ -229,6 +229,16 @@ end
 
 let pulse_model_type = Fieldname.pulse_model_class
 
+let memo_index_access index : Access.t = ArrayAccess (Typ.mk_struct pulse_model_type, index)
+
+let is_memo_access (access : Access.t) =
+  match access with
+  | ArrayAccess ({desc= Tstruct name}, _) ->
+      Typ.Name.equal name pulse_model_type
+  | _ ->
+      false
+
+
 module ModeledField = struct
   let string_length = Fieldname.pulse_model_string_length
 
