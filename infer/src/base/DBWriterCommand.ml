@@ -253,7 +253,7 @@ module Implementation : DBWriterS.S = struct
       (* The innermost SELECT returns 1 iff there is a row with the same procedure uid but which is strictly
          more defined than the one we are trying to store. This is either because the stored proc has a CFG
          and ours doesn't, or because the procedures are equally (un)defined but the attributes of the stored
-         one are lexicographically smaller. The latter is used purely to impose determinism.
+         one are lexicographically greater. The latter is used purely to impose determinism.
 
          The outermost operation will insert or replace the given values only if the innermost query returns
          nothing. *)
