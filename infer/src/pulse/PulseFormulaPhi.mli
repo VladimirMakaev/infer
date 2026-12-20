@@ -284,3 +284,6 @@ module Normalizer : sig
 end
 
 val is_neq_zero : t -> Term.t -> bool
+
+val is_function_application_result : t -> Var.t -> bool
+(** whether the representative [v] is the value of a term [f(x1, ..., xN)] *)

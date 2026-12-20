@@ -1252,6 +1252,10 @@ let as_constant_q formula v =
   |> Option.bind ~f:LinArith.get_as_const
 
 
+let is_function_application_result formula v =
+  Formula.is_function_application_result formula.phi (get_var_repr formula v)
+
+
 let as_constant_string formula v =
   match Var.Map.find_opt (get_var_repr formula v) formula.phi.const_eqs with
   | Some (String s) ->

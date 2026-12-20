@@ -344,8 +344,16 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       if Invalidation.equal invalidation1 invalidation2 then
         Some (Invalid (invalidation1, join_traces trace1 trace2))
       else None
-  | DerivedFrom base1, DerivedFrom base2 ->
-      mk_from_joined_values base1 base2 ~f:(fun base -> DerivedFrom base)
+  | DerivedFrom {base= base1; step= step1}, DerivedFrom {base= base2; step= step2} ->
+      (* a step that mentions a value would have to be joined too: keep only equal constants *)
+      let step =
+        match (step1, step2) with
+        | Some (Bytes n1), Some (Bytes n2) when Int.equal n1 n2 ->
+            step1
+        | _ ->
+            None
+      in
+      mk_from_joined_values base1 base2 ~f:(fun base -> DerivedFrom {base; step})
   | LastLookup v1, LastLookup v2 ->
       mk_from_joined_values v1 v2 ~f:(fun v -> LastLookup v)
   | ( LastLookupValue {key= key1; first_key= first1; known_present= present1}

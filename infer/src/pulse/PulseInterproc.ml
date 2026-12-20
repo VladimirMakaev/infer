@@ -1244,7 +1244,7 @@ let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
         (subst, post_edges) )
 
 
-let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
+let record_post_cell {PathContext.timestamp} ~fresh ~edges_pre_opt ~edges_callee_post
     (addr_caller, hist_caller) call_state =
   let subst, translated_post_edges =
     UnsafeMemory.Edges.fold ~init:(call_state.subst, BaseMemory.Edges.empty) edges_callee_post
@@ -1280,15 +1280,27 @@ let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
   let edges_post_caller =
     BaseMemory.Edges.union_left_biased translated_post_edges post_edges_minus_pre
   in
+  (* a cell at a value made for this call, such as the callee's return slot or what it allocated,
+     cannot hold bytes that the caller has views of, and a cell with no edges, such as a value that
+     only carries attributes, writes nothing *)
+  let writes_no_view =
+    AbductiveDomain.storage_views_settled call_state.astate
+    || UnsafeMemory.Edges.is_empty edges_callee_post
+    || Lazy.force fresh
+  in
+  let astate =
+    if writes_no_view then call_state.astate
+    else AbductiveDomain.havoc_storage_views addr_caller call_state.astate
+  in
   { call_state with
     subst
   ; astate=
-      call_state.astate
-      |> AbductiveDomain.havoc_storage_views addr_caller
-      |> AbductiveDomain.set_post_edges addr_caller edges_post_caller }
+      AbductiveDomain.set_post_edges ~fresh_address:writes_no_view addr_caller edges_post_caller
+        astate }
 
 
-let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
+let rec record_post_for_address path ?(fresh = lazy false) ~addr_callee ~addr_hist_caller call_state
+    =
   L.d_printf "visiting %a<->%a.. " AbstractValue.pp addr_callee AbstractValue.pp
     (fst addr_hist_caller) ;
   if AddressSet.mem addr_callee call_state.visited then Ok call_state
@@ -1304,11 +1316,23 @@ let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
         let edges_pre_opt =
           UnsafeMemory.find_opt addr_callee call_state.callee_pre.BaseDomain.heap
         in
+        (* the destinations that get a fresh caller value when the cell is recorded *)
+        let fresh_dests =
+          let call_state_before = call_state in
+          lazy
+            (UnsafeMemory.Edges.fold edges_callee_post ~init:AddressSet.empty
+               ~f:(fun fresh_dests (_access, (addr_callee_dest, _)) ->
+                 if Option.is_none (to_caller_value call_state_before addr_callee_dest) then
+                   AddressSet.add addr_callee_dest fresh_dests
+                 else fresh_dests ) )
+        in
         let call_state_after_post =
           if is_cell_read_only ~edges_pre_opt ~cell_post:cell_callee_post then (
             L.d_printfln "cell at %a is read-only, not modifying@\n" AbstractValue.pp addr_callee ;
             call_state )
-          else record_post_cell path ~edges_pre_opt addr_hist_caller ~edges_callee_post call_state
+          else
+            record_post_cell path ~fresh ~edges_pre_opt addr_hist_caller ~edges_callee_post
+              call_state
         in
         UnsafeMemory.Edges.fold ~init:(Ok call_state_after_post) edges_callee_post
           ~f:(fun call_state (_access, (addr_callee_dest, _)) ->
@@ -1317,8 +1341,9 @@ let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
               call_state_subst_find_or_new call_state addr_callee_dest
                 ~default_hist_caller:(snd addr_hist_caller)
             in
-            record_post_for_address path ~addr_callee:addr_callee_dest
-              ~addr_hist_caller:addr_hist_curr_dest call_state )
+            record_post_for_address path
+              ~fresh:(lazy (AddressSet.mem addr_callee_dest (Lazy.force fresh_dests)))
+              ~addr_callee:addr_callee_dest ~addr_hist_caller:addr_hist_curr_dest call_state )
 
 
 let apply_post_from_callee_pre path call_state =
@@ -1339,11 +1364,15 @@ let apply_post_from_callee_post path call_state =
       if AddressSet.mem addr_callee call_state.visited then call_state_result
       else
         let* call_state = call_state_result in
+        let fresh =
+          let call_state_before = call_state in
+          lazy (Option.is_none (to_caller_value call_state_before addr_callee))
+        in
         let call_state, addr_hist_caller =
           call_state_subst_find_or_new call_state addr_callee
             ~default_hist_caller:ValueHistory.epoch
         in
-        record_post_for_address path ~addr_callee ~addr_hist_caller call_state )
+        record_post_for_address path ~fresh ~addr_callee ~addr_hist_caller call_state )
     (AbductiveDomain.Summary.get_post call_state.callee_summary).heap (Ok call_state)
 
 
@@ -1649,6 +1678,65 @@ let invalidate_elements_of_reallocated_arrays elems call_state =
   {call_state with astate}
 
 
+(** The callee's reads, already in caller values. A read rooted at a pointer that the caller
+    computed by pointer arithmetic is placed in the caller's own storage: the caller's root, at the
+    sum of the distances. Bytes that the caller has read already, and that nothing has written since
+    (writes forget the views they may overlap), hold the same value: the views key the two values as
+    one, and a path where they cannot be equal, e.g. one where the callee found a field absent that
+    the caller found present, reports nothing (see {!AbductiveDomain.storage_reads_disagree}). Other
+    reads are remembered, within the caller's budget of views. An offset can mention the value of
+    another read, so matching is repeated while it finds reads of the same bytes. *)
+let rec apply_storage_reads call_state reads =
+  let views = normalize_caller_views call_state `Post in
+  let formula = call_state.astate.AbductiveDomain.path_condition in
+  let as_int v =
+    Formula.as_constant_q formula v
+    |> Option.bind ~f:(fun q ->
+        if QSafeCapped.is_rational q && Z.equal (Q.den q) Z.one then Some (Q.num q) else None )
+  in
+  let get_repr = PulseStorageView.key_repr views ~get_repr:(Formula.get_var_repr formula) in
+  let caller_cell (cell : PulseStorageView.cell) =
+    AbductiveDomain.storage_location call_state.astate views cell.location.base
+      ~offset:cell.location.byte_offset
+    |> Option.bind ~f:(fun (base, byte_offset) ->
+        PulseStorageView.normalize_cell ~get_repr ~as_int {cell with location= {base; byte_offset}}
+        |> fun cell -> storage_cell_in_views cell views )
+  in
+  let same_reads, unmatched =
+    List.fold reads ~init:([], []) ~f:(fun (same_reads, unmatched) ((cell, (value, _)) as read) ->
+        match caller_cell cell with
+        | None ->
+            (same_reads, unmatched)
+        | Some cell -> (
+          match PulseStorageView.find cell views with
+          | Some (value_caller, _) ->
+              if AbstractValue.equal value_caller (get_repr value) then (same_reads, unmatched)
+              else ((value_caller, value) :: same_reads, unmatched)
+          | None ->
+              (same_reads, read :: unmatched) ) )
+  in
+  if List.is_empty same_reads then
+    let post =
+      List.fold (List.rev unmatched) ~init:views ~f:(fun post (cell, value) ->
+          if PulseStorageView.cardinal_cells post >= AbductiveDomain.max_storage_reads then post
+          else
+            match caller_cell cell with
+            | Some cell ->
+                PulseStorageView.cache_read cell value post
+            | None ->
+                post )
+    in
+    {call_state with astate= AbductiveDomain.set_storage_views `Post post call_state.astate}
+  else
+    let views =
+      List.fold same_reads ~init:views ~f:(fun views (earlier, value) ->
+          PulseStorageView.add_alias ~later:(Formula.get_var_repr formula value) ~earlier views )
+    in
+    apply_storage_reads
+      {call_state with astate= AbductiveDomain.set_storage_views `Post views call_state.astate}
+      (List.rev unmatched)
+
+
 let apply_storage_post path call_state =
   let source = call_state.callee_post.BaseDomain.storage_views in
   if PulseStorageView.is_empty source then
@@ -1658,7 +1746,7 @@ let apply_storage_post path call_state =
         (PulseStorageView.absorb_unrecorded_writes ~from:source post)
         call_state.astate
     in
-    {call_state with astate}
+    Ok {call_state with astate}
   else
     let state = ref call_state in
     let f value =
@@ -1704,22 +1792,21 @@ let apply_storage_post path call_state =
           | Some cell, None ->
               PulseStorageView.forget_write cell post )
     in
-    let post =
-      PulseStorageView.fold_cells translated ~init:post ~f:(fun post cell value ->
-          match (storage_cell_in_views cell post, value) with
-          | Some cell, Some value ->
-              PulseStorageView.cache_read cell value post
-          | None, _ | _, None ->
-              post )
-    in
     (* Retain returned/derived pointer bindings as well as the translated cell effects, and the
        callee's writes that its relation could not describe. *)
     let post =
       PulseStorageView.overlay_bindings ~from:translated post
       |> PulseStorageView.keep_unrecorded_writes ~from:translated
+      |> PulseStorageView.absorb_marks ~from:translated
     in
-    let astate = AbductiveDomain.set_storage_views `Post post !state.astate in
-    {!state with astate}
+    let call_state =
+      {!state with astate= AbductiveDomain.set_storage_views `Post post !state.astate}
+    in
+    let reads =
+      PulseStorageView.fold_cells translated ~init:[] ~f:(fun reads cell value ->
+          Option.fold value ~init:reads ~f:(fun reads value -> (cell, value) :: reads) )
+    in
+    Ok (apply_storage_reads call_state (List.rev reads))
 
 
 let apply_post analysis_data path call_state =
@@ -1730,7 +1817,7 @@ let apply_post analysis_data path call_state =
     >>= apply_post_from_callee_post path
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
-    >>| apply_storage_post path
+    >>= apply_storage_post path
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls
     >>| record_transitive_info analysis_data

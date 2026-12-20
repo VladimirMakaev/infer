@@ -824,14 +824,32 @@ let summary_of_error_post proc_desc location mk_error astate =
       unsat
 
 
+(* an issue on a path where two reads of the same bytes disagree is on no execution *)
+let unsat_if_storage_reads_disagree astate =
+  if AbductiveDomain.storage_reads_disagree astate then
+    let reason () = "two reads of the same bytes cannot be equal" in
+    Some (SatUnsat.Unsat {reason; source= __POS__})
+  else None
+
+
 let summary_error_of_error proc_desc location (error : AccessResult.error) : _ SatUnsat.t =
   match error with
-  | WithSummary (error, summary) ->
-      Sat (error, summary)
+  | WithSummary (error, summary) -> (
+    match
+      unsat_if_storage_reads_disagree (summary : AbductiveDomain.Summary.t :> AbductiveDomain.t)
+    with
+    | Some unsat ->
+        unsat
+    | None ->
+        Sat (error, summary) )
   | PotentialInvalidAccess {astate}
   | PotentialInvalidSpecializedCall {astate}
-  | ReportableError {astate} ->
-      summary_of_error_post proc_desc location (fun summary -> (error, summary)) astate
+  | ReportableError {astate} -> (
+    match unsat_if_storage_reads_disagree astate with
+    | Some unsat ->
+        unsat
+    | None ->
+        summary_of_error_post proc_desc location (fun summary -> (error, summary)) astate )
 
 
 (* the access error and summary must come from [summary_error_of_error] *)

@@ -544,6 +544,139 @@ let eval_integral_cast typ value_origin astate =
           (astate, value_origin) )
 
 
+(* {2 Static pointer types, for the reads kept for later calls}
+
+   Pulse adds an offset to a pointer without its element size, so the size has to come from the
+   static type of the pointer, which SIL keeps on casts, on the instructions that bind identifiers
+   and on arrays, which decay to a pointer to their first element. *)
+
+(* the declared type of a local or of a field *)
+let lvalue_type (exp : Exp.t) : Typ.t option =
+  match exp with
+  | Lvar pvar ->
+      PulseContext.proc_desc ()
+      |> Option.bind ~f:(fun proc_desc ->
+          let name = Pvar.get_name pvar in
+          List.find_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name= local; typ} ->
+              Option.some_if (Mangled.equal local name) typ ) )
+  | Lfield (_, fieldname, struct_typ) ->
+      PulseContext.tenv ()
+      |> Option.bind ~f:(fun tenv ->
+          Struct.fld_typ_opt ~lookup:(Tenv.lookup tenv) fieldname struct_typ )
+  | _ ->
+      None
+
+
+let array_element (typ : Typ.t) = match typ.desc with Tarray {elt} -> Some elt | _ -> None
+
+(** the type that a pointer-valued expression points to, when SIL keeps it *)
+let rec static_pointee_type (exp : Exp.t) : Typ.t option =
+  match exp with
+  | Cast ({desc= Tptr (pointee, _)}, _) ->
+      Some pointee
+  | Var id -> (
+    match PulseContext.ident_type id with
+    | Some {desc= Tptr (pointee, _)} ->
+        Some pointee
+    | _ ->
+        None )
+  | BinOp ((PlusPI | MinusPI), exp, _) ->
+      static_pointee_type exp
+  | Lvar _ | Lfield _ ->
+      lvalue_type exp |> Option.bind ~f:array_element
+  | Lindex (array, _) ->
+      lvalue_type array |> Option.bind ~f:array_element
+  | _ ->
+      None
+
+
+(** the size in bytes of what the pointer [exp] points to, for integer types and [void] *)
+let pointer_stride (exp : Exp.t) =
+  match static_pointee_type exp with
+  | Some {desc= Tvoid} ->
+      Some 1
+  | Some pointee -> (
+      PulseContext.integer_widths ()
+      |> Option.bind ~f:(fun widths -> PulseStorageView.Width.of_integer_type widths pointee)
+      |> function
+      | Some (PulseStorageView.Width.Known z) when Z.fits_int z ->
+          Some (Z.to_int z)
+      | _ ->
+          None )
+  | None ->
+      None
+
+
+(** whether some pointer in the computation of the address [exp] points to volatile memory *)
+let rec points_to_volatile (exp : Exp.t) =
+  let volatile (typ : Typ.t) = Typ.is_volatile typ.quals in
+  match exp with
+  | Cast ({desc= Tptr (pointee, _)}, exp) ->
+      volatile pointee || points_to_volatile exp
+  | Cast (_, exp) ->
+      points_to_volatile exp
+  | Var id -> (
+    match PulseContext.ident_type id with
+    | Some {desc= Tptr (pointee, _)} ->
+        volatile pointee
+    | _ ->
+        false )
+  | BinOp ((PlusPI | MinusPI), exp, _) ->
+      points_to_volatile exp
+  | Lvar _ | Lfield _ ->
+      lvalue_type exp |> Option.bind ~f:array_element |> Option.exists ~f:volatile
+  | Lindex (array, _) ->
+      lvalue_type array |> Option.bind ~f:array_element |> Option.exists ~f:volatile
+  | _ ->
+      false
+
+
+(** the byte step of [lhs + rhs] (or [lhs - rhs] when [negate]) from [lhs], if the element size of
+    [lhs] is known *)
+let byte_step_of ~negate lhs_exp rhs astate : Attribute.byte_step option =
+  pointer_stride lhs_exp
+  |> Option.bind ~f:(fun stride ->
+      let stride = if negate then -stride else stride in
+      match PulseArithmetic.as_constant_q astate rhs with
+      | Some q when Z.equal (Q.den q) Z.one ->
+          let bytes = Z.(of_int stride * Q.num q) in
+          Option.some_if (Z.fits_int bytes) (Attribute.Bytes (Z.to_int bytes))
+      | Some _ ->
+          None
+      | None ->
+          Some (Attribute.Scaled {stride; index= rhs}) )
+
+
+(* an address that pointer arithmetic or a parameter's value can give, rather than a variable, a
+   field or an array element, which the heap keeps *)
+let rec is_pointer_value_exp (exp : Exp.t) =
+  match exp with
+  | Var _ | BinOp ((PlusPI | MinusPI), _, _) ->
+      true
+  | Cast (_, exp) ->
+      is_pointer_value_exp exp
+  | _ ->
+      false
+
+
+(** A load of [value] of type [typ] at [address], computed by the expression [exp]: remember it for
+    later calls when it has a view (see [AbductiveDomain.storage_read]); bytes read there before and
+    not written since hold the same value. Never for volatile memory, which may change between two
+    reads with no store. *)
+let remember_storage_read ~volatile_access ~typ ~exp ~address (value, hist) astate =
+  if
+    (not (Typ.is_int typ))
+    || (not (is_pointer_value_exp exp))
+    || volatile_access || points_to_volatile exp
+  then Sat (Ok astate)
+  else
+    match AbductiveDomain.storage_read astate ~typ address (value, hist) with
+    | `NoView ->
+        Sat (Ok astate)
+    | `Recorded astate | `Same astate ->
+        Sat (Ok astate)
+
+
 let rec eval (path : PathContext.t) ?volatile_access mode location exp astate :
     (t * (AbstractValue.t * ValueHistory.t)) PulseOperationResult.t =
   let++ astate, value_origin =
@@ -710,7 +843,19 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let astate =
         match (bop : Binop.t) with
         | PlusPI | MinusPI ->
-            AddressAttributes.add_one binop_addr (DerivedFrom addr_lhs) astate
+            let step = byte_step_of ~negate:(Binop.equal bop MinusPI) e_lhs addr_rhs astate in
+            (* two computations of one address that disagree on its distance prove neither *)
+            let step =
+              match AddressAttributes.get_derived_from_step binop_addr astate with
+              | Some (base, step') ->
+                  let repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+                  let same_base = AbstractValue.equal (repr base) (repr addr_lhs) in
+                  if same_base && Option.equal Attribute.equal_byte_step step step' then step
+                  else None
+              | None ->
+                  step
+            in
+            AddressAttributes.add_one binop_addr (DerivedFrom {base= addr_lhs; step}) astate
         | _ ->
             astate
       in

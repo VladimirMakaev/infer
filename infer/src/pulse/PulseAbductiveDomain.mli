@@ -352,6 +352,9 @@ module AddressAttributes : sig
 
   val is_std_vector_reserved : AbstractValue.t -> t -> bool
 
+  val get_derived_from_step :
+    AbstractValue.t -> t -> (AbstractValue.t * Attribute.byte_step option) option
+
   val get_last_lookup : AbstractValue.t -> t -> AbstractValue.t option
 
   val std_vector_reserve : AbstractValue.t -> t -> t
@@ -494,6 +497,44 @@ val set_storage_views : [`Pre | `Post] -> PulseStorageView.t -> t -> t
 val havoc_storage_views : AbstractValue.t -> t -> t
 (** Forget cached views whose storage may alias an untyped write or ended lifetime. *)
 
+val storage_views_settled : t -> bool
+(** No view to forget, and callers know already that bytes were written: a write changes nothing. *)
+
+val havoc_all_storage_views : t -> t
+(** Code the analysis cannot see may have written any byte: forget every view, and tell callers. *)
+
+val max_storage_reads : int
+
+val storage_location :
+     t
+  -> PulseStorageView.t
+  -> AbstractValue.t
+  -> offset:PulseStorageView.Offset.t
+  -> (AbstractValue.t * PulseStorageView.Offset.t) option
+(** Where a callee's view at the pointer plus [offset] goes, given the normalized views of the
+    state: at the storage root of the pointer and the distance from it in bytes, when every step of
+    pointer arithmetic from the root has a known size. Not at a value whose identity is only
+    assumed, and not at distance 0 from a plain value other than a parameter's, whose cell the heap
+    holds. *)
+
+val storage_read :
+     t
+  -> typ:Typ.t
+  -> AbstractValue.t
+  -> PulseStorageView.contents
+  -> [`NoView | `Same of t | `Recorded of t]
+(** A non-volatile load of the given value of type [typ] at the address: an integer load at an
+    address computed by pointer arithmetic with known steps, or at the value of a parameter, has a
+    view. [`Same] knows that the value is the one an earlier read of the view gave, which nothing
+    may have written since (see {!storage_reads_disagree}); [`Recorded] remembers this read, within
+    a budget of {!max_storage_reads} views per state. *)
+
+val storage_reads_disagree : t -> bool
+(** Two reads of the same bytes, with nothing written there in between, give equal values. The
+    analysis is not told, which would merge the arithmetic of the two and keep other paths, at a
+    cost; but a path where two such values cannot be equal is infeasible, and an issue found on it
+    is not reported. *)
+
 val is_storage_address_of_local : t -> AbstractValue.t -> bool
 (** Includes native field/array subobjects of a local slot, without following pointer loads. *)
 
@@ -531,8 +572,10 @@ val map_decompiler : t -> f:(Decompiler.t -> Decompiler.t) -> t
 
 val add_block_source : AbstractValue.t -> string -> t -> t
 
-val set_post_edges : AbstractValue.t -> PulseBaseMemory.Edges.t -> t -> t
-(** directly set the edges for the given address, bypassing abduction altogether *)
+val set_post_edges : ?fresh_address:bool -> AbstractValue.t -> PulseBaseMemory.Edges.t -> t -> t
+(** directly set the edges for the given address, bypassing abduction altogether; a [fresh_address]
+    was made for this write, e.g. for a cell of a callee that the caller had no value for, so the
+    write leaves the storage views alone *)
 
 val set_post_cell :
   PathContext.t -> AbstractValue.t * ValueHistory.t -> BaseDomain.cell -> Location.t -> t -> t

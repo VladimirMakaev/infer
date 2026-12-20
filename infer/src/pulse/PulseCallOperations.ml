@@ -380,6 +380,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   let ret_val = AbstractValue.mk_fresh () in
   (* record the [ReturnedFromUnknown] attribute from ret_v -> actuals for checking for modifications to copies *)
   let astate = add_returned_from_unknown callee_pname_opt ret_val actuals astate0 in
+  let astate = AbductiveDomain.havoc_all_storage_views astate in
   let astate = PulseOperations.write_id (fst ret) (ret_val, hist) astate in
   let astate = Decompiler.add_call_source ret_val reason actuals astate in
   let astate = AbductiveDomain.declare_unknown_values astate in

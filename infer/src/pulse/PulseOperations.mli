@@ -167,6 +167,18 @@ val eval_deref_to_value_origin :
   -> t
   -> (t * ValueOrigin.t) AccessResult.t SatUnsat.t
 
+val remember_storage_read :
+     volatile_access:bool
+  -> typ:Typ.t
+  -> exp:Exp.t
+  -> address:AbstractValue.t
+  -> AbstractValue.t * ValueHistory.t
+  -> t
+  -> t AccessResult.t SatUnsat.t
+(** A load of the value of type [typ] at [address], computed by [exp]: remember it for later calls
+    if it is a read through pointer arithmetic with known element sizes or through a parameter, and
+    not of volatile memory; bytes read there before and not written since hold the same value. *)
+
 val eval_access :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason

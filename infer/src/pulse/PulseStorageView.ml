@@ -187,21 +187,32 @@ type t =
   ; all_havocked: bool
   ; unrecorded_writes: bool
         (** a write happened while the relation was empty, so the relation holds no trace of it;
-            only the proof that bytes still hold their entry contents ({!untouched}) reads it *) }
+            only the proof that bytes still hold their entry contents ({!untouched}) reads it *)
+  ; unstable: AbstractValue.Set.t
+        (** values whose identity is an assumption about results, not about storage: no view is
+            rooted at them *)
+  ; aliases: AbstractValue.t AbstractValue.Map.t
+        (** [v -> w]: [v] was read from bytes that [w] had been read from, with nothing written
+            there in between, so the two are equal; the formula is not told, but views are keyed as
+            if it had been, and a path where the two cannot be equal reports nothing *) }
 
 let empty =
   { bindings= AbstractValue.Map.empty
   ; cells= Cells.empty
   ; havocked= AbstractValue.Set.empty
   ; all_havocked= false
-  ; unrecorded_writes= false }
+  ; unrecorded_writes= false
+  ; unstable= AbstractValue.Set.empty
+  ; aliases= AbstractValue.Map.empty }
 
 
-let is_empty {bindings; cells; havocked; all_havocked; unrecorded_writes= _} =
+let is_empty {bindings; cells; havocked; all_havocked; unrecorded_writes= _; unstable; aliases} =
   AbstractValue.Map.is_empty bindings
   && Cells.is_empty cells
   && AbstractValue.Set.is_empty havocked
-  && not all_havocked
+  && (not all_havocked)
+  && AbstractValue.Set.is_empty unstable
+  && AbstractValue.Map.is_empty aliases
 
 
 let is_all_havocked state = state.all_havocked
@@ -242,12 +253,21 @@ let compare x y =
       if not (Int.equal result 0) then result
       else
         let result = AbstractValue.Set.compare x.havocked y.havocked in
-        if Int.equal result 0 then Bool.compare x.all_havocked y.all_havocked else result
+        if not (Int.equal result 0) then result
+        else
+          let result = Bool.compare x.all_havocked y.all_havocked in
+          if not (Int.equal result 0) then result
+          else
+            let result = AbstractValue.Set.compare x.unstable y.unstable in
+            if Int.equal result 0 then
+              AbstractValue.Map.compare AbstractValue.compare x.aliases y.aliases
+            else result
 
 
 let equal x y = Int.equal (compare x y) 0
 
-let yojson_of_t {bindings; cells; havocked; all_havocked; unrecorded_writes= _} =
+let yojson_of_t
+    {bindings; cells; havocked; all_havocked; unrecorded_writes= _; unstable= _; aliases= _} =
   let contents =
     Option.map ~f:(fun (v, history) ->
         `List [AbstractValue.yojson_of_t v; ValueHistory.yojson_of_t history] )
@@ -268,12 +288,16 @@ let yojson_of_t {bindings; cells; havocked; all_havocked; unrecorded_writes= _} 
     ; `Bool all_havocked ]
 
 
-let pp fmt {bindings; cells; havocked; all_havocked; unrecorded_writes} =
+let pp fmt {bindings; cells; havocked; all_havocked; unrecorded_writes; unstable; aliases} =
   F.fprintf fmt "bindings=%d,cells=%d,havocked=%d,all_havocked=%b,unrecorded_writes=%b"
     (AbstractValue.Map.cardinal bindings)
     (Cells.cardinal cells)
     (AbstractValue.Set.cardinal havocked)
-    all_havocked unrecorded_writes
+    all_havocked unrecorded_writes ;
+  if not (AbstractValue.Set.is_empty unstable) then
+    F.fprintf fmt ",unstable=%a" AbstractValue.Set.pp unstable ;
+  if not (AbstractValue.Map.is_empty aliases) then
+    F.fprintf fmt ",aliases=%d" (AbstractValue.Map.cardinal aliases)
 
 
 let bind ~pointer location ({bindings} as state) =
@@ -391,15 +415,128 @@ let havoc_all state =
   ; all_havocked= true }
 
 
+let forget_views ~of_base ({cells} as state) =
+  let changed = ref false in
+  let cells =
+    Cells.mapi
+      (fun cell entry ->
+        if Option.is_some entry.value && of_base cell.location.base then (
+          changed := true ;
+          {entry with value= None} )
+        else entry )
+      cells
+  in
+  if !changed then {state with cells} else state
+
+
+let has_unrecorded_writes state = state.unrecorded_writes
+
+let mark_unstable v state =
+  if AbstractValue.Set.mem v state.unstable then state
+  else
+    let state = forget_views ~of_base:(AbstractValue.equal v) state in
+    {state with unstable= AbstractValue.Set.add v state.unstable}
+
+
+let is_unstable v {unstable} = AbstractValue.Set.mem v unstable
+
+let exists_unstable {unstable} ~f = AbstractValue.Set.exists f unstable
+
+let cardinal_cells {cells} = Cells.cardinal cells
+
+let add_alias ~later ~earlier state =
+  if AbstractValue.equal later earlier then state
+  else {state with aliases= AbstractValue.Map.add later earlier state.aliases}
+
+
+(* the representative of [v] for keys: through [get_repr], then through the aliases, which have
+   representatives on both sides when [state] is normalized *)
+let key_repr_of_aliases aliases ~get_repr =
+  if AbstractValue.Map.is_empty aliases then get_repr
+  else
+    let fuel = AbstractValue.Map.cardinal aliases in
+    fun v ->
+      let rec follow fuel v =
+        match AbstractValue.Map.find_opt v aliases with
+        | Some w when fuel > 0 ->
+            follow (fuel - 1) w
+        | _ ->
+            v
+      in
+      follow fuel (get_repr v)
+
+
+let key_repr {aliases} ~get_repr = key_repr_of_aliases aliases ~get_repr
+
+let fold_aliases {aliases} ~init ~f =
+  AbstractValue.Map.fold (fun later earlier acc -> f acc ~later ~earlier) aliases init
+
+
+let absorb_marks ~from state =
+  if AbstractValue.Set.is_empty from.unstable && AbstractValue.Map.is_empty from.aliases then state
+  else
+    let state =
+      AbstractValue.Set.fold
+        (fun v state ->
+          if AbstractValue.Set.mem v state.unstable then state
+          else
+            let state = forget_views ~of_base:(AbstractValue.equal v) state in
+            {state with unstable= AbstractValue.Set.add v state.unstable} )
+        from.unstable state
+    in
+    { state with
+      aliases= AbstractValue.Map.union (fun _ mine _ -> Some mine) state.aliases from.aliases }
+
+
 let absorb_unrecorded_writes ~from state =
   if not from.unrecorded_writes then state
   else if is_empty state then note_unrecorded_write state
   else note_unrecorded_write (havoc_all state)
 
 
+(* [normalize] would give [state] back unchanged: checking is cheaper than rebuilding, and most
+   states are normalized already *)
+let is_normal ~get_repr ~as_int {bindings; cells; havocked; unstable; aliases} =
+  let representative v = AbstractValue.equal (get_repr v) v in
+  let key_repr = key_repr_of_aliases aliases ~get_repr in
+  let same v = AbstractValue.equal (key_repr v) v in
+  let scalar v = same v && Option.is_none (as_int v) in
+  let normal_location {base; byte_offset} =
+    same base && AbstractValue.Map.for_all (fun v _ -> scalar v) byte_offset.Offset.terms
+  in
+  AbstractValue.Map.for_all
+    (fun v w -> representative v && representative w && not (AbstractValue.equal v w))
+    aliases
+  && AbstractValue.Map.for_all
+       (fun pointer locations -> same pointer && Locations.for_all normal_location locations)
+       bindings
+  && Cells.for_all
+       (fun cell entry ->
+         normal_location cell.location
+         && (match cell.width with Width.Known _ -> true | Width.Symbolic v -> scalar v)
+         &&
+         match entry.value with
+         | None ->
+             true
+         | Some (v, _) ->
+             same v && not (AbstractValue.Set.mem cell.location.base unstable) )
+       cells
+  && AbstractValue.Set.for_all same havocked
+  && AbstractValue.Set.for_all same unstable
+
+
 let normalize ~get_repr ~as_int ({bindings; cells; havocked} as state) =
-  if is_empty state then state
+  if is_empty state || is_normal ~get_repr ~as_int state then state
   else
+    let aliases =
+      AbstractValue.Map.fold
+        (fun v w aliases ->
+          let v = get_repr v in
+          let w = get_repr w in
+          if AbstractValue.equal v w then aliases else AbstractValue.Map.add v w aliases )
+        state.aliases AbstractValue.Map.empty
+    in
+    let get_repr = key_repr_of_aliases aliases ~get_repr in
     let location {base; byte_offset} =
       {base= get_repr base; byte_offset= Offset.normalize ~get_repr ~as_int byte_offset}
     in
@@ -447,16 +584,29 @@ let normalize ~get_repr ~as_int ({bindings; cells; havocked} as state) =
           Cells.add cell entry result )
         cells Cells.empty
     in
-    let havocked =
+    let repr_set set =
       AbstractValue.Set.fold
         (fun v set -> AbstractValue.Set.add (get_repr v) set)
-        havocked AbstractValue.Set.empty
+        set AbstractValue.Set.empty
+    in
+    let unstable = repr_set state.unstable in
+    (* a view whose root became an unstable value, e.g. when an equality merged the two *)
+    let cells =
+      if AbstractValue.Set.is_empty unstable then cells
+      else
+        Cells.mapi
+          (fun cell entry ->
+            if AbstractValue.Set.mem cell.location.base unstable then {entry with value= None}
+            else entry )
+          cells
     in
     { bindings
     ; cells
-    ; havocked
+    ; havocked= repr_set havocked
     ; all_havocked= state.all_havocked
-    ; unrecorded_writes= state.unrecorded_writes }
+    ; unrecorded_writes= state.unrecorded_writes
+    ; unstable
+    ; aliases }
 
 
 let map ?(f_history = Fn.id) ~f state =
@@ -505,7 +655,13 @@ let join x y =
   ; cells
   ; havocked= AbstractValue.Set.union x.havocked y.havocked
   ; all_havocked= x.all_havocked || y.all_havocked
-  ; unrecorded_writes= x.unrecorded_writes || y.unrecorded_writes }
+  ; unrecorded_writes= x.unrecorded_writes || y.unrecorded_writes
+  ; unstable= AbstractValue.Set.union x.unstable y.unstable
+  ; aliases=
+      AbstractValue.Map.merge
+        (fun _ x y ->
+          match (x, y) with Some x, Some y when AbstractValue.equal x y -> Some x | _ -> None )
+        x.aliases y.aliases }
 
 
 let fold_cells {cells} ~init ~f =
@@ -576,14 +732,22 @@ let filter ~is_live ({bindings; cells} as state) =
       AbstractValue.Set.cardinal havocked < AbstractValue.Set.cardinal state.havocked
       || Cells.exists (fun cell entry -> entry.written && not (Cells.mem cell cells)) state.cells
     in
+    (* a value that stays visible keeps its mark, so that a caller does not root views at it either,
+       and its aliases *)
+    let unstable = AbstractValue.Set.filter is_live state.unstable in
+    let aliases = AbstractValue.Map.filter (fun v w -> is_live v && is_live w) state.aliases in
     if
       phys_equal bindings state.bindings
       && phys_equal cells state.cells
       && phys_equal havocked state.havocked
+      && phys_equal unstable state.unstable
+      && phys_equal aliases state.aliases
     then state
     else
       { bindings
       ; cells
       ; havocked
       ; all_havocked= state.all_havocked
-      ; unrecorded_writes= state.unrecorded_writes || drops_a_write }
+      ; unrecorded_writes= state.unrecorded_writes || drops_a_write
+      ; unstable
+      ; aliases }

@@ -149,6 +149,37 @@ val havoc : ?may_alias:(AbstractValue.t -> AbstractValue.t -> bool) -> AbstractV
 
 val havoc_all : t -> t
 
+val forget_views : of_base:(AbstractValue.t -> bool) -> t -> t
+(** Forget the views whose base satisfies [of_base], and record no write: for a write to the stack
+    slot of a variable of the procedure, which callers never see. *)
+
+val has_unrecorded_writes : t -> bool
+
+val mark_unstable : AbstractValue.t -> t -> t
+(** The value's identity is an assumption about results rather than about storage, e.g. two results
+    of an unknown call that are only assumed equal: forget its views and root no view there again.
+    Marks of values that stay visible go into summaries, see {!absorb_marks}. *)
+
+val add_alias : later:AbstractValue.t -> earlier:AbstractValue.t -> t -> t
+(** [later] was read from bytes that [earlier] had been read from, with nothing written there in
+    between, so the two are equal: key views as if they were *)
+
+val fold_aliases :
+  t -> init:'a -> f:('a -> later:AbstractValue.t -> earlier:AbstractValue.t -> 'a) -> 'a
+
+val key_repr :
+  t -> get_repr:(AbstractValue.t -> AbstractValue.t) -> AbstractValue.t -> AbstractValue.t
+(** the representative for keys of a normalized relation: [get_repr], then its aliases *)
+
+val absorb_marks : from:t -> t -> t
+(** add the unstable values and the aliases of [from], translated to the same values *)
+
+val is_unstable : AbstractValue.t -> t -> bool
+
+val exists_unstable : t -> f:(AbstractValue.t -> bool) -> bool
+
+val cardinal_cells : t -> int
+
 val is_all_havocked : t -> bool
 
 val has_effects : t -> bool

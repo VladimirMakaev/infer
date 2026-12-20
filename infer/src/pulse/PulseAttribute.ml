@@ -265,6 +265,9 @@ module Attribute = struct
   type lookup_key = KnownInteger of IntLit.t | SymbolicInteger of AbstractValue.t
   [@@deriving compare, equal, yojson_of]
 
+  type byte_step = Bytes of int | Scaled of {stride: int; index: AbstractValue.t}
+  [@@deriving compare, equal, yojson_of]
+
   type t =
     | AddressOfCppTemporary of Var.t * ValueHistory.t
     | AddressOfStackVariable of Var.t * Location.t * ValueHistory.t
@@ -279,7 +282,7 @@ module Attribute = struct
         ; is_const_ref: bool
         ; from: CopyOrigin.t
         ; copied_location: Location.t }
-    | DerivedFrom of AbstractValue.t
+    | DerivedFrom of {base: AbstractValue.t; step: byte_step option}
     | DictContainConstKeys
     | DictReadConstKeys of (ConstKeys.t[@yojson.opaque])
     | EndOfCollection
@@ -489,8 +492,16 @@ module Attribute = struct
         F.fprintf f "CopiedReturn (%a%t by %a at %a)" AbstractValue.pp source
           (fun f -> if is_const_ref then F.pp_print_string f ":const&")
           CopyOrigin.pp from Location.pp copied_location
-    | DerivedFrom base ->
-        F.fprintf f "DerivedFrom(%a)" AbstractValue.pp base
+    | DerivedFrom {base; step} ->
+        let pp_step f = function
+          | None ->
+              ()
+          | Some (Bytes n) ->
+              F.fprintf f "%+dB" n
+          | Some (Scaled {stride; index}) ->
+              F.fprintf f "+%d*%a" stride AbstractValue.pp index
+        in
+        F.fprintf f "DerivedFrom(%a%a)" AbstractValue.pp base pp_step step
     | DictContainConstKeys ->
         F.pp_print_string f "DictContainConstKeys"
     | DictReadConstKeys keys ->
@@ -799,8 +810,15 @@ module Attribute = struct
         ContentsOverwritten (add_call_to_history hist)
     | CopiedReturn {source; is_const_ref; from; copied_location} ->
         CopiedReturn {source= subst source; is_const_ref; from; copied_location}
-    | DerivedFrom base ->
-        DerivedFrom (subst base)
+    | DerivedFrom {base; step} ->
+        let step =
+          match step with
+          | Some (Scaled {stride; index}) ->
+              Some (Scaled {stride; index= subst index})
+          | (None | Some (Bytes _)) as step ->
+              step
+        in
+        DerivedFrom {base= subst base; step}
     | DictReadConstKeys const_keys ->
         DictReadConstKeys
           (ConstKeys.map
@@ -976,8 +994,14 @@ module Attribute = struct
       else Some (Hashtbl.to_seq_keys to_keep |> Stdlib.List.of_seq)
     in
     match attr with
-    | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
+    | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} ->
         Option.some_if (f_keep source) attr
+    | DerivedFrom {base; step} ->
+        (* the step is lost with its index, the base is not *)
+        let step =
+          match step with Some (Scaled {index}) when not (f_keep index) -> None | step -> step
+        in
+        Option.some_if (f_keep base) (DerivedFrom {base; step})
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
         |> Option.map ~f:(fun taints_in -> PropagateTaintFrom (reason, taints_in))
@@ -1316,7 +1340,12 @@ module Attributes = struct
 
   let get_derived_from =
     get_by_rank Attribute.derived_from_rank ~dest:(function[@warning "-partial-match"]
-        | DerivedFrom base -> base )
+        | DerivedFrom {base} -> base )
+
+
+  let get_derived_from_step =
+    get_by_rank Attribute.derived_from_rank ~dest:(function[@warning "-partial-match"]
+        | DerivedFrom {base; step} -> (base, step) )
 
 
   let get_last_lookup =

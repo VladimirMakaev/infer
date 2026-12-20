@@ -1718,6 +1718,16 @@ module PulseTransferFunctions = struct
             in
             PulseOperations.conservatively_initialize_args arg_values astate
           in
+          let astate =
+            (* a model need not write the cells it writes, e.g. a string function given a buffer: it
+               may write any byte that an argument pointing to non-const memory reaches *)
+            List.fold func_args ~init:astate ~f:(fun astate {FuncArg.typ; arg_payload} ->
+                match typ.Typ.desc with
+                | Tptr (pointee, _) when not (Typ.is_const pointee.Typ.quals) ->
+                    AbductiveDomain.havoc_storage_views (ValueOrigin.value arg_payload) astate
+                | _ ->
+                    astate )
+          in
           let astates, non_disj =
             model
               { analysis_data
@@ -2417,14 +2427,14 @@ module PulseTransferFunctions = struct
           (* [lhs_id := *rhs_exp] *)
           let load_non_disj = ref astate_n in
           let model_opt = PulseLoadInstrModels.dispatch ~load:rhs_exp in
+          let volatile_access = accessed_lvalue_is_volatile tenv typ rhs_exp in
           let deref_rhs astate =
             (let** astate, rhs_vo =
                match model_opt with
                | None ->
                    (* no model found: evaluate the expression as normal *)
-                   PulseOperations.eval_deref_to_value_origin path
-                     ~volatile_access:(accessed_lvalue_is_volatile tenv typ rhs_exp)
-                     loc rhs_exp astate
+                   PulseOperations.eval_deref_to_value_origin path ~volatile_access loc rhs_exp
+                     astate
                | Some model ->
                    (* we are loading from something modelled; apply the model *)
                    let++ astate, addr_hist = model {path; location= loc} astate in
@@ -2437,6 +2447,13 @@ module PulseTransferFunctions = struct
              | _ ->
                  () ) ;
              and_type_info tenv path loc typ rhs_exp rhs_vo astate
+             >>== (fun astate ->
+             match rhs_vo with
+             | ValueOrigin.InMemory {src= address, _; dest} ->
+                 PulseOperations.remember_storage_read ~volatile_access ~typ ~exp:rhs_exp ~address
+                   dest astate
+             | _ ->
+                 Sat (Ok astate) )
              >>|| PulseOperations.write_load_id lhs_id rhs_vo )
             |> SatUnsat.to_list
             |> PulseReport.report_results analysis_data path loc

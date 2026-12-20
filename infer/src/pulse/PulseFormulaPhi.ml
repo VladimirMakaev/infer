@@ -1053,6 +1053,19 @@ let is_neq_zero phi t =
   || Atom.Set.mem (LessThan (Term.zero, t)) phi.atoms
 
 
+let is_function_application_result phi v =
+  Var.Map.find_opt v phi.term_eqs_occurrences
+  |> Option.exists ~f:(fun occurrences ->
+      TermDomainOrRange.Set.exists
+        (fun (term, domain_or_range) ->
+          match ((term : Term.t), (domain_or_range : TermDomainOrRange.domain_or_range)) with
+          | FunctionApplication _, (Range | DomainAndRange) ->
+              true
+          | _ ->
+              false )
+        occurrences )
+
+
 let is_non_pointer {var_eqs; linear_eqs; intervals; atoms} var =
   let repr = (VarUF.find var_eqs var :> Var.t) in
   Option.exists (Var.Map.find_opt repr linear_eqs) ~f:(fun v ->

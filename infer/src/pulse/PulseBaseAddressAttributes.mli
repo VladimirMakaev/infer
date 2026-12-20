@@ -123,6 +123,8 @@ module type S = sig
 
   val get_derived_from : key -> t -> AbstractValue.t option
 
+  val get_derived_from_step : key -> t -> (AbstractValue.t * Attribute.byte_step option) option
+
   val get_last_lookup : key -> t -> AbstractValue.t option
 
   val mark_as_end_of_collection : key -> t -> t

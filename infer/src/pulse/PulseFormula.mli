@@ -169,6 +169,10 @@ val occurs_in_linear_equation_rhs : t -> Var.t -> bool
 
 val as_constant_q : t -> Var.t -> Q.t option
 
+val is_function_application_result : t -> Var.t -> bool
+(** whether [v] is known equal to a function application, such as the result of an unknown call
+    assumed to return the same value for the same arguments *)
+
 val as_constant_string : t -> Var.t -> string option
 
 val is_known_non_pointer : t -> Var.t -> bool

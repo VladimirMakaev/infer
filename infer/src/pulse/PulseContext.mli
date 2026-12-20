@@ -16,3 +16,7 @@ val tenv_exn : unit -> Tenv.t
 val set_tenv_global_for_testing : Tenv.t -> unit [@@warning "-unused-value-declaration"]
 
 val integer_widths : unit -> IntegerWidths.t option
+
+val ident_type : Ident.t -> Typ.t option
+(** the static type of an identifier of the procedure being analyzed, from the [Load] or [Call] that
+    binds it *)

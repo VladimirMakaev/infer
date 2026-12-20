@@ -151,6 +151,11 @@ end
 type lookup_key = KnownInteger of IntLit.t | SymbolicInteger of AbstractValue.t
 [@@deriving compare, equal, yojson_of]
 
+(** how far, in bytes, an address computed by pointer arithmetic is past the one it was computed
+    from: a constant, or [stride] times the value of [index] *)
+type byte_step = Bytes of int | Scaled of {stride: int; index: AbstractValue.t}
+[@@deriving compare, equal, yojson_of]
+
 type t =
   | AddressOfCppTemporary of Var.t * ValueHistory.t
   | AddressOfStackVariable of Var.t * Location.t * ValueHistory.t
@@ -167,9 +172,10 @@ type t =
   | CopiedReturn of
       {source: AbstractValue.t; is_const_ref: bool; from: CopyOrigin.t; copied_location: Location.t}
       (** records the copied value for the return address *)
-  | DerivedFrom of AbstractValue.t
+  | DerivedFrom of {base: AbstractValue.t; step: byte_step option}
       (** the value is the result of pointer arithmetic on the given base address: it names a
-          location inside whatever object the base points into, rather than an object of its own *)
+          location inside whatever object the base points into, rather than an object of its own;
+          [step] is the distance from [base] in bytes, when the size of the elements is known *)
   | DictContainConstKeys
       (** the dictionary contains only constant keys (note: only string constant is supported for
           now) *)
@@ -379,6 +385,8 @@ module Attributes : sig
   val get_std_vector_erased : t -> Trace.t option
 
   val get_derived_from : t -> AbstractValue.t option
+
+  val get_derived_from_step : t -> (AbstractValue.t * byte_step option) option
 
   val get_last_lookup : t -> AbstractValue.t option
 

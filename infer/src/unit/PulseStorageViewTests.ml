@@ -412,7 +412,65 @@ let cache_tests =
          in
          expect_unknown (View.find (cell dead 4) written) ;
          assert_bool "a dropped written view let the bytes count as unwritten"
-           (not (View.untouched key written)) ) ]
+           (not (View.untouched key written)) )
+       ; ( "a value whose identity is only assumed roots no view, also for callers"
+         >:: fun _ ->
+         let stable, unstable = (Value.mk_fresh (), Value.mk_fresh ()) in
+         let in_stable = Value.mk_fresh () in
+         let state =
+           View.cache_read (cell stable 4) (contents in_stable) View.empty
+           |> View.cache_read (cell unstable 4) (contents (Value.mk_fresh ()))
+           |> View.mark_unstable unstable
+         in
+         expect_unknown (View.find (cell unstable 4) state) ;
+         expect_value in_stable (View.find (cell stable 4) state) ;
+         assert_bool "the mark was lost" (View.is_unstable unstable state) ;
+         assert_bool "the mark of a visible value left the summary"
+           (View.is_unstable unstable (View.filter ~is_live:(fun _ -> true) state)) ;
+         assert_bool "the mark of a dead value stayed in the summary"
+           (not
+              (View.is_unstable unstable
+                 (View.filter ~is_live:(fun v -> not (Value.equal v unstable)) state) ) ) ;
+         let caller = View.absorb_marks ~from:state View.empty in
+         assert_bool "a caller lost the mark" (View.is_unstable unstable caller) )
+       ; ( "a read of the same bytes keys later views like the earlier read"
+         >:: fun _ ->
+         let base, earlier, later = (Value.mk_fresh (), Value.mk_fresh (), Value.mk_fresh ()) in
+         let in_slot = Value.mk_fresh () in
+         let at_offset v = cell ~offset:(View.Offset.of_var v) base 2 in
+         let state =
+           View.cache_read (at_offset earlier) (contents in_slot) View.empty
+           |> View.add_alias ~later ~earlier
+           |> View.normalize ~get_repr:Fn.id ~as_int:(fun _ -> None)
+         in
+         let cell =
+           View.normalize_cell (at_offset later) ~get_repr:(View.key_repr state ~get_repr:Fn.id)
+             ~as_int:(fun _ -> None )
+         in
+         expect_value in_slot (View.find cell state) ;
+         let aliases state =
+           View.fold_aliases state ~init:[] ~f:(fun acc ~later ~earlier -> (later, earlier) :: acc)
+         in
+         assert_bool "a join kept an alias one side lacks"
+           (List.is_empty (aliases (View.join state View.empty))) ;
+         assert_bool "a summary kept an alias of a dead value"
+           (List.is_empty
+              (aliases (View.filter ~is_live:(fun v -> not (Value.equal v earlier)) state)) ) ;
+         assert_bool "a summary lost an alias of visible values"
+           (not (List.is_empty (aliases (View.filter ~is_live:(fun _ -> true) state)))) )
+       ; ( "a store to a variable's own slot forgets only the views of that slot"
+         >:: fun _ ->
+         let slot, heap = (Value.mk_fresh (), Value.mk_fresh ()) in
+         let in_slot, in_heap = (Value.mk_fresh (), Value.mk_fresh ()) in
+         let state =
+           View.cache_read (cell slot 4) (contents in_slot) View.empty
+           |> View.cache_read (cell heap 4) (contents in_heap)
+         in
+         let state = View.forget_views ~of_base:(Value.equal slot) state in
+         expect_unknown (View.find (cell slot 4) state) ;
+         expect_value in_heap (View.find (cell heap 4) state) ;
+         assert_bool "a store to a frame slot was recorded as a write callers can see"
+           ((not (View.has_unrecorded_writes state)) && not (View.has_effects state)) ) ]
 
 
 module Domain = Pulselib.PulseAbductiveDomain

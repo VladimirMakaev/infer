@@ -33,6 +33,40 @@ let () =
         Some integer_widths )
 
 
+(* the static type of each identifier of the procedure, from the instruction that binds it; one
+   bound twice with different types has none *)
+let ident_types_of proc_desc =
+  Procdesc.fold_instrs proc_desc ~init:Ident.Map.empty ~f:(fun types _node (instr : Sil.instr) ->
+      let add id typ =
+        Ident.Map.update id
+          (function
+            | None ->
+                Some (Some typ)
+            | Some (Some typ') when Typ.equal typ typ' ->
+                Some (Some typ')
+            | Some _ ->
+                Some None )
+          types
+      in
+      match instr with
+      | Load {id; typ} ->
+          add id typ
+      | Call ((id, typ), _, _, _, _) ->
+          add id typ
+      | _ ->
+          types )
+
+
+let ident_types_key = DLS.new_key (fun () -> lazy Ident.Map.empty)
+
+let () =
+  if Config.is_checker_enabled Pulse then
+    AnalysisGlobalState.register_dls_with_proc_desc_and_tenv ident_types_key
+      ~init:(fun proc_desc _tenv -> lazy (ident_types_of proc_desc) )
+
+
+let ident_type id = Ident.Map.find_opt id (Lazy.force (DLS.get ident_types_key)) |> Option.join
+
 let proc_desc () = DLS.get proc_desc_key
 
 let tenv () = DLS.get tenv_key

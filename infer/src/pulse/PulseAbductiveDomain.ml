@@ -188,6 +188,19 @@ let set_storage_views pre_or_post storage_views astate =
       if phys_equal post astate.post then astate else {astate with post}
 
 
+(* [v1] and [v2] are now one value: when either is the result of a function that the formula assumes
+   returns equal results for equal arguments, they can be two results identified only by that
+   assumption, so bytes read through the two need not agree *)
+let mark_if_assumed_identity v1 v2 astate =
+  if
+    Formula.is_function_application_result astate.path_condition v1
+    || Formula.is_function_application_result astate.path_condition v2
+  then
+    let views = (astate.post :> BaseDomain.t).storage_views in
+    set_storage_views `Post (PulseStorageView.mark_unstable v2 views) astate
+  else astate
+
+
 let forget_function_applications_equal_to v astate =
   set_path_condition (Formula.forget_function_applications_equal_to v astate.path_condition) astate
 
@@ -790,6 +803,10 @@ module Internal = struct
 
     let get_derived_from addr astate =
       BaseAddressAttributes.get_derived_from addr (astate.post :> base_domain).attrs
+
+
+    let get_derived_from_step addr astate =
+      BaseAddressAttributes.get_derived_from_step addr (astate.post :> base_domain).attrs
 
 
     let get_last_lookup addr astate =
@@ -1422,7 +1439,7 @@ module Internal = struct
           | Unsat _ as unsat ->
               Stop unsat
           | Sat astate' ->
-              Continue (astate', error) )
+              Continue (mark_if_assumed_identity v1 v2 astate', error) )
         | EqZero v when is_stack_allocated stack_allocations v ->
             let reason () =
               F.asprintf "CONTRADICTION: %a = 0 but is allocated" AbstractValue.pp v
@@ -2746,6 +2763,244 @@ let raise_depth_of_shared_constants astate0 pre path_condition =
       else Formula.raise_depth_of_conditions_on v ~depth:(depth_of_cells v) path_condition )
 
 
+(** the address [v] was computed from by pointer arithmetic, following [DerivedFrom] *)
+let storage_root astate v =
+  let rec aux visited v =
+    match SafeAttributes.get_derived_from v astate with
+    | Some base when not (CanonValue.Set.mem v visited) ->
+        aux (CanonValue.Set.add v visited) (CanonValue.canon' astate base)
+    | _ ->
+        v
+  in
+  aux CanonValue.Set.empty (CanonValue.canon' astate v)
+
+
+(* {2 Reads kept for later calls}
+
+   A read at an address computed from another, such as [*(p + 4)] or a callee's read at
+   [vt + field], is a cell that no edge reaches, so it leaves the summary and the next call reads the
+   same bytes as a fresh value. Such a read is recorded where it happens as a post-only view of its
+   storage, keyed by the root the address was computed from, the distance in bytes and the width and
+   integer kind of the load. Any write that may reach the storage forgets it, so a summary exports
+   only reads that nothing may have overwritten since. Nothing goes into the pre: the first read is
+   fresh for callers, so an issue that depends on it is exactly as manifest as before. *)
+
+let max_storage_reads = 16
+
+let offset_of_step (step : Attribute.byte_step) =
+  match step with
+  | Bytes n ->
+      PulseStorageView.Offset.of_int (Z.of_int n)
+  | Scaled {stride; index} ->
+      PulseStorageView.Offset.(scale (Z.of_int stride) (of_var index))
+
+
+(** the storage root of [v] and its distance from it in bytes, when every step of pointer arithmetic
+    from the root has a known size *)
+let byte_location astate v =
+  let rec aux visited offset v =
+    if CanonValue.Set.mem v visited then None
+    else
+      match SafeAttributes.get_derived_from_step v astate with
+      | None ->
+          Some (v, offset)
+      | Some (base, _) when CanonValue.equal (CanonValue.canon' astate base) v ->
+          (* [v + k] is [v] itself on a path where [k] is zero *)
+          Some (v, offset)
+      | Some (_, None) ->
+          None
+      | Some (base, Some step) ->
+          aux (CanonValue.Set.add v visited)
+            (PulseStorageView.Offset.add offset (offset_of_step step))
+            (CanonValue.canon' astate base)
+  in
+  aux CanonValue.Set.empty PulseStorageView.Offset.zero (CanonValue.canon' astate v)
+
+
+(* [root] lies in the storage of an unstable value (see {!PulseStorageView.mark_unstable}): going up
+   from it through what it was computed from by pointer arithmetic and through every cell that holds
+   it, or holds an object it is part of, reaches one. What the analysis reaches from a value whose
+   identity is only assumed, a pointer loaded from it included, has an identity that is assumed too. *)
+let is_unstable_root astate views root =
+  PulseStorageView.exists_unstable views ~f:(fun _ -> true)
+  &&
+  let parents =
+    lazy
+      (BaseMemory.fold
+         (fun addr edges parents ->
+           let addr = downcast addr in
+           RawMemory.Edges.fold edges ~init:parents ~f:(fun parents (_access, (dest, _)) ->
+               AbstractValue.Map.update
+                 (downcast (CanonValue.canon' astate dest))
+                 (fun others -> Some (addr :: Option.value others ~default:[]))
+                 parents ) )
+         (astate.post :> BaseDomain.t).heap AbstractValue.Map.empty )
+  in
+  let rec visit seen = function
+    | [] ->
+        false
+    | v :: rest when CanonValue.Set.mem v seen ->
+        visit seen rest
+    | v :: _ when PulseStorageView.is_unstable (downcast v) views ->
+        true
+    | v :: rest ->
+        let rest =
+          match SafeAttributes.get_derived_from v astate with
+          | Some base ->
+              CanonValue.canon' astate base :: rest
+          | None ->
+              rest
+        in
+        let rest =
+          AbstractValue.Map.find_opt (downcast v) (Lazy.force parents)
+          |> Option.value ~default:[]
+          |> List.fold ~init:rest ~f:(fun rest parent -> CanonValue.canon' astate parent :: rest)
+        in
+        visit (CanonValue.Set.add v seen) rest
+  in
+  visit CanonValue.Set.empty [root]
+
+
+(* the value of a parameter at entry *)
+let is_entry_pointer_value astate v =
+  PulseContext.proc_desc ()
+  |> Option.exists ~f:(fun proc_desc ->
+      List.exists (Procdesc.get_pvar_formals proc_desc) ~f:(fun (pvar, _) ->
+          SafeStack.find_opt `Pre (Var.of_pvar pvar) astate
+          |> Option.bind ~f:(fun vo ->
+              SafeMemory.find_edge_opt `Pre (ValueOrigin.value vo) Dereference astate )
+          |> Option.exists ~f:(fun (value, _) -> CanonValue.equal value v) ) )
+
+
+let as_int_in astate v =
+  Formula.as_constant_q astate.path_condition v
+  |> Option.bind ~f:(fun q ->
+      if QSafeCapped.is_rational q && Z.equal (Q.den q) Z.one then Some (Q.num q) else None )
+
+
+let normalized_post_views astate = get_storage_views astate `Post
+
+(** [cell] in the coordinates of [views], which are normalized *)
+let normalize_storage_cell astate views cell =
+  PulseStorageView.normalize_cell cell
+    ~get_repr:
+      (PulseStorageView.key_repr views ~get_repr:(Formula.get_var_repr astate.path_condition))
+    ~as_int:(as_int_in astate)
+
+
+(* [v] is computed from another value by pointer arithmetic, not only equal to it *)
+let is_derived_address astate v =
+  match SafeAttributes.get_derived_from v astate with
+  | Some base ->
+      not (CanonValue.equal (CanonValue.canon' astate base) v)
+  | None ->
+      false
+
+
+(* [v] is a pointer that a callee returned and placed in storage, see [bind_returned_pointer] *)
+let is_bound_pointer astate v =
+  let views = (astate.post :> BaseDomain.t).storage_views in
+  (not (PulseStorageView.is_empty views))
+  && Option.is_some (PulseStorageView.resolve ~pointer:(downcast v) views)
+
+
+(* [root] plus [offset] in the coordinates of [views], which are normalized: through the binding of
+   [root] if it is a pointer that a callee returned; [None] if its bindings are ambiguous *)
+let resolve_bound_root astate views root offset =
+  PulseStorageView.resolve_root ~pointer:(downcast root) views
+  |> Option.map ~f:(fun ({base; byte_offset} : PulseStorageView.location) ->
+      ( CanonValue.canon' astate base
+      , PulseStorageView.Offset.add byte_offset offset
+      , not (AbstractValue.equal base (downcast root)) ) )
+
+
+(** A load of [value], an integer of type [typ], from [address]. Only a load at an address computed
+    by pointer arithmetic whose steps all have known sizes has a view, or one at the value of a
+    parameter, so that a caller that computed it can place the read in its own storage; a volatile
+    load has none, see the callers. Returns the state that knows that this read and an earlier read
+    of the view, which nothing may have written since, give the same value, or else the state that
+    remembers this read, within the budget of views that a state keeps. *)
+let storage_read astate ~typ address (value, hist) =
+  let address = CanonValue.canon' astate address in
+  match (typ : Typ.t).desc with
+  | Tint ikind
+    when is_derived_address astate address
+         || is_entry_pointer_value astate address
+         || is_bound_pointer astate address -> (
+      let views = normalized_post_views astate in
+      let location =
+        let open IOption.Let_syntax in
+        let* widths = PulseContext.integer_widths () in
+        let* width = PulseStorageView.Width.of_integer_type widths typ in
+        let* root, byte_offset = byte_location astate (downcast address) in
+        let+ root, byte_offset, _ = resolve_bound_root astate views root byte_offset in
+        (width, root, byte_offset)
+      in
+      match location with
+      | None ->
+          `NoView
+      | Some (width, root, byte_offset) -> (
+          if is_unstable_root astate views root then `NoView
+          else
+            let cell =
+              normalize_storage_cell astate views
+                { PulseStorageView.location= {base= downcast root; byte_offset}
+                ; width
+                ; typ= Typ.mk (Tint ikind) }
+            in
+            match PulseStorageView.find cell views with
+            | Some (earlier, _) ->
+                let later = Formula.get_var_repr astate.path_condition value in
+                let views = PulseStorageView.add_alias ~later ~earlier views in
+                `Same (set_storage_views `Post views astate)
+            | None when PulseStorageView.cardinal_cells views >= max_storage_reads ->
+                `NoView
+            | None ->
+                `Recorded
+                  (set_storage_views `Post
+                     (PulseStorageView.cache_read cell (value, hist) views)
+                     astate ) ) )
+  | _ ->
+      `NoView
+
+
+(* A pointer that the procedure returns, computed by pointer arithmetic, keeps its place in the
+   storage it was computed from, which its own value does not show once the steps in between are
+   gone from the summary: callers place the views of what they read through it there. *)
+let bind_returned_pointer proc_name astate =
+  (let open IOption.Let_syntax in
+   let* return_address =
+     SafeStack.find_opt `Post (Var.of_pvar (Pvar.get_ret_pvar proc_name)) astate
+     |> Option.map ~f:ValueOrigin.value
+   in
+   let* pointer, _ = SafeMemory.find_edge_opt `Post return_address Dereference astate in
+   let* root, byte_offset = byte_location astate (downcast pointer) in
+   if CanonValue.equal root pointer then None
+   else
+     let views =
+       PulseStorageView.bind ~pointer:(downcast pointer)
+         {PulseStorageView.base= downcast root; byte_offset}
+         (get_storage_views astate `Post)
+     in
+     Some (set_storage_views `Post views astate) )
+  |> Option.value ~default:astate
+
+
+let storage_reads_disagree astate =
+  let views = (astate.post :> BaseDomain.t).storage_views in
+  match
+    PulseStorageView.fold_aliases views ~init:(Sat astate.path_condition)
+      ~f:(fun phi ~later ~earlier ->
+        let open SatUnsat.Import in
+        let* phi in
+        Formula.and_equal_vars later earlier phi >>| fst )
+  with
+  | Unsat _ ->
+      true
+  | Sat _ ->
+      false
+
+
 let filter_for_summary proc_name location astate0 =
   let open SatUnsat.Import in
   L.d_printfln "state *before* calling canonicalize:" ;
@@ -2759,6 +3014,7 @@ let filter_for_summary proc_name location astate0 =
      to restore their initial values at the end of the function. Removing them altogether achieves
      this. *)
   let astate = restore_formals_for_summary astate_before_filter in
+  let astate = bind_returned_pointer proc_name astate in
   (* NOTE: the [topl_view] needs to be on the state *before* discarding unreachable addresses *)
   let astate = {astate with topl= PulseTopl.simplify (topl_view astate) astate.topl} in
   let astate, pre_live_addresses, post_live_addresses, dead_addresses =
@@ -3447,6 +3703,91 @@ let havoc_storage_views address astate =
         set_storage_views `Post (PulseStorageView.havoc ~may_alias base views) astate
 
 
+(* The stack slot of a variable of this procedure (a local, a formal, or the return value), as
+   opposed to a global's or to memory reached through a pointer: callers never see a store to it. *)
+let is_frame_slot astate address =
+  let address = CanonValue.canon' astate address in
+  SafeStack.exists
+    (fun var origin ->
+      match (var : Var.t) with
+      | ProgramVar pvar when not (Pvar.is_global pvar) ->
+          CanonValue.equal (ValueOrigin.value origin) address
+      | _ ->
+          false )
+    astate
+
+
+(* A store [*address = v]. Into a variable's own slot, as in [x = v], it replaces that slot's
+   contents, as it does in the heap: only views computed from the slot itself are forgotten, and
+   nothing is recorded for callers, who cannot see the slot. Storing into a local this way is what
+   most code does between two calls, so this keeps the views of the other bytes alive. Every other
+   write, including an unknown call given the address of a local, is a write of any byte that the
+   address may reach. *)
+let storage_views_settled astate =
+  let views = (astate.post :> BaseDomain.t).storage_views in
+  PulseStorageView.is_empty views && PulseStorageView.has_unrecorded_writes views
+
+
+let havoc_storage_views_for_store address astate =
+  if storage_views_settled astate then
+    (* nothing to forget, and callers are told already *)
+    astate
+  else if not (is_frame_slot astate address) then havoc_storage_views address astate
+  else
+    let views = get_storage_views astate `Post in
+    if PulseStorageView.is_empty views then astate
+    else
+      (* the slot and the objects it holds, as in [local_storage_root] *)
+      let in_storage =
+        lazy
+          (let rec visit seen v =
+             if CanonValue.Set.mem v seen then seen
+             else
+               SafeMemory.fold_edges `Post v astate ~init:(CanonValue.Set.add v seen)
+                 ~f:(fun seen (access, (child, _)) ->
+                   match access with
+                   | FieldAccess field
+                     when Typ.Name.equal (Fieldname.get_class_name field) pulse_model_type ->
+                       seen
+                   | FieldAccess _ | ArrayAccess _ ->
+                       visit seen child
+                   | Dereference ->
+                       seen )
+           in
+           visit CanonValue.Set.empty (CanonValue.canon' astate address) )
+      in
+      let in_slot base = CanonValue.Set.mem (storage_root astate base) (Lazy.force in_storage) in
+      set_storage_views `Post (PulseStorageView.forget_views ~of_base:in_slot views) astate
+
+
+(* Code the analysis cannot see, such as an unknown call, may write any byte: through its arguments,
+   a pointer to const included, which it may cast, through a global, or through memory that escaped
+   earlier. None of that leaves a trace in the heap, so no view survives it, and callers are told. *)
+let havoc_all_storage_views astate =
+  let views = get_storage_views astate `Post in
+  let views =
+    if PulseStorageView.is_empty views then PulseStorageView.note_unrecorded_write views
+    else PulseStorageView.note_unrecorded_write (PulseStorageView.havoc_all views)
+  in
+  set_storage_views `Post views astate
+
+
+let storage_location astate views v ~offset:cell_offset =
+  let open IOption.Let_syntax in
+  let* root, offset = byte_location astate v in
+  let* root, offset, bound =
+    resolve_bound_root astate views root (PulseStorageView.Offset.add offset cell_offset)
+  in
+  let computed =
+    bound
+    || (not (PulseStorageView.Offset.equal offset PulseStorageView.Offset.zero))
+    || is_derived_address astate (CanonValue.canon' astate v)
+  in
+  if (computed || is_entry_pointer_value astate root) && not (is_unstable_root astate views root)
+  then Some (downcast root, offset)
+  else None
+
+
 (* Keep the ordinary heap transformations above independent of view metadata. These public
    entry points also invalidate the byte cache, without visiting offset/width scalars as heap. *)
 let apply_unknown_effect_to_heap = apply_unknown_effect
@@ -3459,9 +3800,11 @@ let overwrite_heap_contents = overwrite_contents
 
 let set_post_edges_of_heap = set_post_edges
 
-let set_post_edges addr edges astate =
+let set_post_edges ?(fresh_address = false) addr edges astate =
   if RawMemory.Edges.is_empty edges then astate
-  else set_post_edges_of_heap addr edges astate |> havoc_storage_views addr
+  else
+    let astate = set_post_edges_of_heap addr edges astate in
+    if fresh_address then astate else havoc_storage_views addr astate
 
 
 let set_post_cell_of_heap = set_post_cell
@@ -3573,7 +3916,12 @@ module Memory = struct
       (CanonValue.canon_fst' astate orig_addr_hist)
       (CanonValue.canon_access astate access)
       dest_addr_hist location astate
-    |> havoc_storage_views (fst orig_addr_hist)
+    |>
+    match (access : RawMemory.Access.t) with
+    | Dereference ->
+        havoc_storage_views_for_store (fst orig_addr_hist)
+    | FieldAccess _ | ArrayAccess _ ->
+        havoc_storage_views (fst orig_addr_hist)
 
 
   let eval_edge addr_hist access astate =
@@ -3698,8 +4046,32 @@ module AddressAttributes = struct
         astate
 
 
-  let invalidate addr_hist invalidation location astate =
-    let astate = havoc_storage_views (fst addr_hist) astate in
+  let invalidate addr_hist (invalidation : Invalidation.t) location astate =
+    (* only what can change the bytes at the address or end their lifetime forgets views, not a
+       fact about the value such as a comparison to null; a variable that goes out of scope only
+       takes its own slot with it *)
+    let astate =
+      match invalidation with
+      | ComparedToNullInThisProcedure _
+      | ConstantDereference _
+      | EndIterator
+      | FClose _
+      | HandedOverToStream _
+      | OptionalEmpty
+      | OutOfBounds _ ->
+          astate
+      | GoneOutOfScope _ ->
+          havoc_storage_views_for_store (fst addr_hist) astate
+      | CFree
+      | CppDelete
+      | CppDeleteArray
+      | StdVector _
+      | StdString _
+      | CppMap _
+      | StdContainer _
+      | CppDestructedInPlace ->
+          havoc_storage_views (fst addr_hist) astate
+    in
     let astate =
       if Invalidation.releases_resource invalidation then
         forget_function_applications_equal_to (fst addr_hist) astate
@@ -3893,6 +4265,10 @@ module AddressAttributes = struct
 
   let get_derived_from v astate =
     SafeAttributes.get_derived_from (CanonValue.canon' astate v) astate
+
+
+  let get_derived_from_step v astate =
+    SafeAttributes.get_derived_from_step (CanonValue.canon' astate v) astate
 
 
   let get_last_lookup v astate = SafeAttributes.get_last_lookup (CanonValue.canon' astate v) astate
