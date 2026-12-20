@@ -313,6 +313,64 @@ module PassedTo = struct
   let is_moved var x = find_opt var x |> Option.exists ~f:CalleesWithLoc.is_moved
 end
 
+module CopyOrder = struct
+  type t =
+    { nodes_at: Procdesc.Node.t list Location.Map.t Lazy.t
+          (** the nodes holding an instruction at each location *)
+    ; reachable: Procdesc.NodeSet.t Procdesc.NodeHash.t
+          (** memo: the nodes reachable from a node along one or more edges *) }
+
+  let make proc_desc =
+    let nodes_at =
+      lazy
+        (Procdesc.fold_nodes proc_desc ~init:Location.Map.empty ~f:(fun acc node ->
+             let add acc loc =
+               Location.Map.update loc
+                 (fun nodes -> Some (node :: Option.value nodes ~default:[]))
+                 acc
+             in
+             Instrs.fold (Procdesc.Node.get_instrs node)
+               ~init:(add acc (Procdesc.Node.get_loc node))
+               ~f:(fun acc instr -> add acc (Sil.location_of_instr instr)) ) )
+    in
+    {nodes_at; reachable= Procdesc.NodeHash.create 8}
+
+
+  let reachable_from {reachable} node =
+    match Procdesc.NodeHash.find_opt reachable node with
+    | Some nodes ->
+        nodes
+    | None ->
+        let succs n = Procdesc.Node.get_succs n @ Procdesc.Node.get_exn n in
+        let rec walk to_visit visited =
+          match to_visit with
+          | [] ->
+              visited
+          | n :: rest ->
+              if Procdesc.NodeSet.mem n visited then walk rest visited
+              else walk (succs n @ rest) (Procdesc.NodeSet.add n visited)
+        in
+        let nodes = walk (succs node) Procdesc.NodeSet.empty in
+        Procdesc.NodeHash.add reachable node nodes ;
+        nodes
+
+
+  (** Whether a use recorded at [location] can run after [copy_node] in the same call: some node
+      holding an instruction there is [copy_node] itself or reachable from it, over normal and
+      exceptional edges. A location no node holds may still run after it. *)
+  let may_run_after ({nodes_at} as order) ~copy_node location =
+    match Location.Map.find_opt location (Lazy.force nodes_at) with
+    | None ->
+        true
+    | Some nodes ->
+        List.exists nodes ~f:(fun node ->
+            Procdesc.Node.equal node copy_node
+            || Procdesc.NodeSet.mem node (reachable_from order copy_node) )
+
+
+  let is_on_cycle order node = Procdesc.NodeSet.mem node (reachable_from order node)
+end
+
 module IntraDomElt = struct
   type t =
     { copy_map: CopyMap.t
@@ -502,15 +560,20 @@ module IntraDomElt = struct
     {astate_n with destructor_checked= DestructorChecked.add var astate_n.destructor_checked}
 
 
-  let is_never_used_after_copy_into_intermediate_or_field copy_var pvar
-      (copied_location : Location.t) (copied_timestamp : Timestamp.t)
+  (* A copy-map entry keeps the node, location and timestamp of one path (see [CopySpec.join]),
+     while the uses of the source are collected from all of them, each with its own path-local
+     timestamp. So a use is only compared with the copy if it can follow it in the control flow,
+     and the copy's own call, which every path that makes the copy records too, is not a use. *)
+  let is_never_used_after_copy_into_intermediate_or_field ~copy_order copy_var pvar
+      (copy_node : Procdesc.Node.t) (copied_location : Location.t) (copied_timestamp : Timestamp.t)
       {passed_to; loads; stores; escaped_copies} =
     let is_after_copy ?(ignore_copy_site = false) =
       TrackedLoc.exists (fun location timestamp ->
           SourceFile.equal copied_location.file location.file
           && copied_location.line <= location.line
           && (not (ignore_copy_site && Location.equal copied_location location))
-          && (copied_timestamp :> int) < (timestamp :> int) )
+          && (copied_timestamp :> int) < (timestamp :> int)
+          && CopyOrder.may_run_after copy_order ~copy_node location )
     in
     let source_var = Var.of_pvar pvar in
     let is_passed_to_non_destructor_after_copy =
@@ -524,6 +587,15 @@ module IntraDomElt = struct
                     Var.equal copied_var (Var.of_pvar pvar)
                     && Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
                         attrs.ProcAttributes.is_cpp_copy_ctor )
+                | IntoField {field}, Some (Exp.Lfield (_, target_field, _)) ->
+                    (* the call that made this copy: a copy into the same field at the same
+                       location, which can run again after the copy only around a cycle *)
+                    Fieldname.equal field target_field
+                    && TrackedLoc.mem copied_location tracked_loc
+                    && (not (CopyOrder.is_on_cycle copy_order copy_node))
+                    && Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+                        attrs.ProcAttributes.is_cpp_copy_assignment
+                        || attrs.ProcAttributes.is_cpp_copy_ctor )
                 | _ ->
                     false
               in
@@ -554,7 +626,7 @@ module IntraDomElt = struct
      still uses it, nor how many times it is itself called, so moving out of it is not safe. *)
   let is_captured_by_ref_var ~ref_captures pvar = List.mem ref_captures pvar ~equal:Pvar.equal
 
-  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts
+  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~copy_order ~has_dropped_disjuncts
       ( { copy_map
         ; captured
         ; reached_end
@@ -646,8 +718,8 @@ module IntraDomElt = struct
               (* Note: We should NOT use [copied_location] here, because which is highly liked a
                     location of another procedure, so is unhelpful to reason about intra-procedrual
                     order. *)
-              is_never_used_after_copy_into_intermediate_or_field copy_var pvar location
-                copied_timestamp astate_n
+              is_never_used_after_copy_into_intermediate_or_field ~copy_order copy_var pvar node
+                location copied_timestamp astate_n
             then
               (* if source var is never used later on, we can still suggest removing the copy even though the copy is modified *)
               (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
@@ -1051,9 +1123,10 @@ module IntraDom = struct
 
   let checked_via_destructor var = map (IntraDomElt.checked_via_destructor var)
 
-  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts =
+  let get_copied ~ref_formals ~ptr_formals ~ref_captures ~copy_order ~has_dropped_disjuncts =
     get ~default:[]
-      (IntraDomElt.get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts)
+      (IntraDomElt.get_copied ~ref_formals ~ptr_formals ~ref_captures ~copy_order
+         ~has_dropped_disjuncts )
 
 
   let get_const_refable_parameters = get ~default:[] IntraDomElt.get_const_refable_parameters
@@ -1291,8 +1364,9 @@ let checked_via_destructor var = map_intra (IntraDom.checked_via_destructor var)
 
 let has_dropped_disjuncts {has_dropped_disjuncts} = has_dropped_disjuncts
 
-let get_copied ~ref_formals ~ptr_formals ~ref_captures {intra; has_dropped_disjuncts} =
-  IntraDom.get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts intra
+let get_copied ~ref_formals ~ptr_formals ~ref_captures ~copy_order {intra; has_dropped_disjuncts} =
+  IntraDom.get_copied ~ref_formals ~ptr_formals ~ref_captures ~copy_order ~has_dropped_disjuncts
+    intra
 
 
 let get_const_refable_parameters {intra} = IntraDom.get_const_refable_parameters intra
