@@ -27,6 +27,9 @@ val c_strlen : unit -> Fieldname.t
 val cpp_vector_elem : vec_typ:Typ.t -> Fieldname.t
 (** Field for C++ vector's elements *)
 
+val cpp_vector_size_stale : Fieldname.t
+(** Virtual field of the storage of a C++ vector's elements: zero while their size is current *)
+
 val java_collection_internal_array : Fieldname.t
 (** Field for Java collection's elements *)
 

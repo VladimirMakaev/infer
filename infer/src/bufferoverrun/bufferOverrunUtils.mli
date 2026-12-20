@@ -79,6 +79,65 @@ module Exec : sig
   (** Forget the length of the C strings at the given locations, e.g. after a write of raw bytes *)
 end
 
+(** A std::vector points to the storage of its elements, where a model called on the name of the
+    vector, a local or a field, finds them; a model called through a pointer or a reference finds
+    them on the vector itself. When a summary is imported, a size that the callee wrote through a
+    parameter is also set in the storage that the name of the caller's vector reads, if the size is
+    proven ([BufferOverrunAnalysis]). The size in a storage that the vector constructor allocated in
+    a procedure is current from a construction with a literal size, or none, until anything that the
+    models do not follow may have changed it; then it stays stale. The pseudo-field
+    [BufferOverrunField.cpp_vector_size_stale] of the storage is zero while it is current. A global
+    pseudo-variable is bound in the memory, and so in the summary, of a procedure that may change
+    what its parameters reach in such a way: the procedure is unproven. *)
+module VectorNames : sig
+  val is_std_vector_elem : Fieldname.t -> bool
+
+  val is_literal : Exp.t -> bool
+  (** An integer constant, possibly cast *)
+
+  val one_location : PowLoc.t -> Loc.t option
+  (** The location, when the set is one known location that can be updated strongly *)
+
+  val is_constructed_storage : pname:Procname.t -> Loc.t -> bool
+  (** A storage that the vector constructor allocated in procedure [pname] *)
+
+  val find : pname:Procname.t -> Dom.Mem.t -> Loc.t -> Loc.t option
+  (** The storage of a vector, when it is one storage allocated in procedure [pname] *)
+
+  val is_current : Dom.Mem.t -> Loc.t -> bool
+
+  val set_current : pname:Procname.t -> Loc.t -> Dom.Mem.t -> Dom.Mem.t
+  (** The storage, allocated in [pname], was just constructed with a literal size *)
+
+  val set_stale : Loc.t -> Dom.Mem.t -> Dom.Mem.t
+
+  val is_unproven : _ Dom.Mem.t0 -> bool
+
+  val set_unproven : Dom.Mem.t -> Dom.Mem.t
+
+  val forget_unknown_changes :
+    pname:Procname.t -> is_formal:(Pvar.t -> bool) -> LocSet.t -> Dom.Mem.t -> Dom.Mem.t
+  (** After an unknown callee whose arguments reach these locations: the storages allocated in
+      [pname] that they reach are stale, and [pname] is unproven if they reach a formal or a
+      captured variable, or what one points to. *)
+
+  val forget_unproven_call : pname:Procname.t -> writable:bool -> Dom.Mem.t -> Dom.Mem.t
+  (** After a call whose effects are not proven, e.g. a virtual call, the call of an unproven
+      callee, or a call that may run a closure: every storage allocated in [pname] is stale, and
+      [pname] is unproven if [writable], the call receiving what the callee may change through. *)
+
+  val forget_escaped :
+       pname:Procname.t
+    -> is_formal:(Pvar.t -> bool)
+    -> PowLoc.t
+    -> Dom.Val.t
+    -> Dom.Mem.t
+    -> Dom.Mem.t
+  (** After storing the value in these locations: if one is a global, the storages allocated in
+      [pname] of the vectors the value points to are stale, and [pname] is unproven if the value
+      points to a formal or to what a formal points to. *)
+end
+
 module Check : sig
   val array_access :
        ?report_symbolic:bool

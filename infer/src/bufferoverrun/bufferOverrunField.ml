@@ -49,6 +49,8 @@ let cpp_collection_internal_array = mk "cpp.container.elements" Typ.(mk_array St
 
 let cpp_vector_elem_str = "cpp.vector_elem"
 
+let cpp_vector_size_stale = mk "cpp.vector_size_stale" StdTyp.int
+
 let unknown_cpp_vector_elem_field = mk "unknown.cpp.vector" StdTyp.uint
 
 let cpp_vector_elem ~vec_typ =

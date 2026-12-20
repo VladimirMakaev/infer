@@ -69,15 +69,23 @@ module TransferFunctions = struct
         mem
 
 
-  let instantiate_mem_reachable ret_id callee_formals callee_pname ~callee_exit_mem
-      ({Dom.eval_locpath} as eval_sym_trace) mem location =
+  (** Also returns the std::vector element fields copied, with their destinations, if
+      [collect_vector_copies] *)
+  let instantiate_mem_reachable ~collect_vector_copies ret_id callee_formals callee_pname
+      ~callee_exit_mem ({Dom.eval_locpath} as eval_sym_trace) mem location =
     let formal_locs =
       List.fold callee_formals ~init:LocSet.empty ~f:(fun acc (formal, _) ->
           LocSet.add (Loc.of_pvar formal) acc )
     in
+    let is_vector_copy = function
+      | BufferOverrunField.Field {fn} ->
+          collect_vector_copies && BoUtils.VectorNames.is_std_vector_elem fn
+      | _ ->
+          false
+    in
     let copy_reachable_locs_from locs mem =
-      let copy loc acc =
-        Option.value_map (Dom.Mem.find_opt loc callee_exit_mem) ~default:acc ~f:(fun v ->
+      let copy loc ((acc, copied) as acc_copied) =
+        Option.value_map (Dom.Mem.find_opt loc callee_exit_mem) ~default:acc_copied ~f:(fun v ->
             let locs = PowLoc.subst_loc loc eval_locpath in
             let locs =
               (* the string length of the unknown location is that location, whose value must stay
@@ -111,16 +119,17 @@ module TransferFunctions = struct
                  values they represent were updated or the location has unknown value. This holds
                  when default value for a location is unknown and such location is always weekly
                  updated. *)
-            Dom.Mem.update_mem
-              ~force_strong_update:
-                ( if Config.bo_context_sensitive_allocsites then
-                    if not Config.bo_bottom_as_default then PowLoc.is_single_known_loc locs
-                    else can_strong_update locs
-                  else false )
-              locs v acc )
+            ( Dom.Mem.update_mem
+                ~force_strong_update:
+                  ( if Config.bo_context_sensitive_allocsites then
+                      if not Config.bo_bottom_as_default then PowLoc.is_single_known_loc locs
+                      else can_strong_update locs
+                    else false )
+                locs v acc
+            , if is_vector_copy loc then (loc, locs) :: copied else copied ) )
       in
       let reachable_locs = Dom.Mem.get_reachable_locs_from callee_formals locs callee_exit_mem in
-      LocSet.fold copy (LocSet.diff reachable_locs formal_locs) mem
+      LocSet.fold copy (LocSet.diff reachable_locs formal_locs) (mem, [])
     in
     let instantiate_ret_alias mem =
       let subst_loc l =
@@ -157,15 +166,126 @@ module TransferFunctions = struct
       | _ ->
           Dom.Mem.find (Loc.of_pvar (Pvar.get_ret_pvar callee_pname)) callee_exit_mem
     in
-    Dom.Mem.add_stack ret_var (Dom.Val.subst ret_val eval_sym_trace location) mem
-    |> instantiate_ret_alias
-    |> copy_reachable_locs_from
-         (LocSet.union formal_locs (Dom.Val.get_all_locs ret_val |> PowLoc.to_set))
-    |> instantiate_latest_prune ~ret_id ~callee_exit_mem eval_sym_trace location
+    let mem, copied =
+      Dom.Mem.add_stack ret_var (Dom.Val.subst ret_val eval_sym_trace location) mem
+      |> instantiate_ret_alias
+      |> copy_reachable_locs_from
+           (LocSet.union formal_locs (Dom.Val.get_all_locs ret_val |> PowLoc.to_set))
+    in
+    (instantiate_latest_prune ~ret_id ~callee_exit_mem eval_sym_trace location mem, copied)
+
+
+  (* a callee may change what an argument that is not a number reaches, even through a pointer to
+     const, e.g. through a pointer that the pointee holds *)
+  let passes_reference args =
+    List.exists args ~f:(fun (_, typ) ->
+        match typ.Typ.desc with Tint _ | Tfloat _ -> false | _ -> true )
+
+
+  (** A callee writes the elements of the vector a parameter [q] points to on [*q], as a model
+      called through a pointer does, while the name of the caller's vector reads them in the storage
+      it points to ([BufferOverrunModels.StdVector.write_elements]). The size the callee wrote is
+      also set in that storage when it is proven: the call is not virtual and the callee is not
+      unproven; the callee reaches one vector through [q], no other parameter reaches it, and the
+      vector constructor allocated its storage in the caller, where its size is current; no other
+      location the callee wrote lands on the elements of the vector or of the storage; and the
+      callee's value of the elements of [*q], substituted again with the size in the storage as the
+      size at the call, has a constant size, the same on every path through the callee. Otherwise
+      the sizes that the callee may have changed in storages allocated in the caller are stale. *)
+  let instantiate_vector_names ~caller_pname ~callee_formals ~callee_exit_mem ~mk_eval_sym_trace
+      ~caller_mem ~virtual_call ~args ~captured_vars location vector_copies mem =
+    let module VN = BoUtils.VectorNames in
+    if virtual_call || VN.is_unproven callee_exit_mem then
+      let writable = (not (List.is_empty captured_vars)) || passes_reference args in
+      VN.forget_unproven_call ~pname:caller_pname ~writable mem
+    else if List.is_empty vector_copies then mem
+    else
+      let is_formal_vector vec =
+        match Loc.get_path vec with
+        | Some
+            (BufferOverrunField.Prim
+               (Symb.SymbolPath.Deref
+                  (Symb.SymbolPath.Deref_CPointer, BufferOverrunField.Prim (Symb.SymbolPath.Pvar q))
+                 ) ) ->
+            List.exists callee_formals ~f:(fun (formal, _) -> Pvar.equal formal q)
+        | _ ->
+            false
+      in
+      let vector_writes =
+        List.map vector_copies ~f:(fun (loc, dests) ->
+            let vec =
+              match loc with
+              | BufferOverrunField.Field {prefix} when is_formal_vector prefix ->
+                  VN.one_location (PowLoc.get_parent_field dests)
+              | _ ->
+                  None
+            in
+            (loc, dests, vec) )
+      in
+      let lands_on target ~except =
+        List.exists vector_copies ~f:(fun (loc, dests) ->
+            (not (Loc.equal loc except)) && PowLoc.mem target dests )
+      in
+      let shared vec ~except =
+        List.exists vector_writes ~f:(fun (loc, _, vec') ->
+            (not (Loc.equal loc except)) && Option.exists vec' ~f:(Loc.equal vec) )
+      in
+      let set_stale_dests dests mem =
+        PowLoc.fold
+          (fun dest mem ->
+            match dest with
+            | BufferOverrunField.Field {prefix}
+              when VN.is_constructed_storage ~pname:caller_pname prefix ->
+                VN.set_stale prefix mem
+            | BufferOverrunField.Field {prefix= vec} ->
+                Option.value_map (VN.find ~pname:caller_pname caller_mem vec) ~default:mem
+                  ~f:(fun s -> VN.set_stale s mem )
+            | _ ->
+                mem )
+          dests mem
+      in
+      let set_size loc fn vec s mem =
+        let elements = Loc.append_field s fn in
+        let size_at_call = Dom.Mem.find elements caller_mem in
+        let eval_sym_trace =
+          mk_eval_sym_trace
+            (Dom.Mem.strong_update
+               (PowLoc.singleton (Loc.append_field vec fn))
+               size_at_call caller_mem )
+        in
+        let v = Dom.Val.subst (Dom.Mem.find loc callee_exit_mem) eval_sym_trace location in
+        let size = ArrayBlk.get_size (Dom.Val.get_array_blk v) in
+        if Option.is_none (Itv.get_const size) then VN.set_stale s mem
+        else
+          let length = Dom.Val.of_itv ~traces:(Dom.Val.get_traces v) size in
+          Dom.Mem.transform_mem (PowLoc.singleton elements) mem
+            ~f:(Dom.Val.set_array_length location ~length)
+      in
+      let instantiate mem (loc, dests, vec) =
+        match (loc, vec) with
+        | BufferOverrunField.Field {fn}, Some vec when not (shared vec ~except:loc) -> (
+          match VN.find ~pname:caller_pname caller_mem vec with
+          | None ->
+              mem
+          | Some s ->
+              let proven =
+                Option.exists (VN.find ~pname:caller_pname mem vec) ~f:(Loc.equal s)
+                && VN.is_current caller_mem s
+                && not
+                     (List.exists ~f:(lands_on ~except:loc)
+                        [Loc.append_field vec fn; Loc.append_field s fn] )
+              in
+              if proven then set_size loc fn vec s mem else VN.set_stale s mem )
+        | _ ->
+            set_stale_dests dests mem
+      in
+      List.fold vector_writes ~init:mem ~f:instantiate
 
 
   let instantiate_mem :
          is_args_ref:bool
+      -> caller_pname:Procname.t
+      -> virtual_call:bool
       -> IntegerWidths.t
       -> Ident.t
       -> (Pvar.t * Typ.t) list
@@ -176,15 +296,23 @@ module TransferFunctions = struct
       -> BufferOverrunAnalysisSummary.t
       -> Location.t
       -> Dom.Mem.t =
-   fun ~is_args_ref integer_type_widths ret_id callee_formals callee_pname args captured_vars
-       caller_mem callee_exit_mem location ->
-    let eval_sym_trace =
-      Sem.mk_eval_sym_trace ~is_args_ref integer_type_widths callee_formals args captured_vars
-        caller_mem ~mode:Sem.EvalNormal
+   fun ~is_args_ref ~caller_pname ~virtual_call integer_type_widths ret_id callee_formals
+       callee_pname args captured_vars caller_mem callee_exit_mem location ->
+    let mk_eval_sym_trace mem =
+      Sem.mk_eval_sym_trace ~is_args_ref integer_type_widths callee_formals args captured_vars mem
+        ~mode:Sem.EvalNormal
+    in
+    let eval_sym_trace = mk_eval_sym_trace caller_mem in
+    let collect_vector_copies = Language.curr_language_is Clang in
+    let mem, vector_copies =
+      instantiate_mem_reachable ~collect_vector_copies ret_id callee_formals callee_pname
+        ~callee_exit_mem eval_sym_trace caller_mem location
     in
     let mem =
-      instantiate_mem_reachable ret_id callee_formals callee_pname ~callee_exit_mem eval_sym_trace
-        caller_mem location
+      if collect_vector_copies then
+        instantiate_vector_names ~caller_pname ~callee_formals ~callee_exit_mem ~mk_eval_sym_trace
+          ~caller_mem ~virtual_call ~args ~captured_vars location vector_copies mem
+      else mem
     in
     if Language.curr_language_is Java then
       Dom.Mem.incr_iterator_simple_alias_on_call eval_sym_trace ~callee_exit_mem mem
@@ -357,11 +485,43 @@ module TransferFunctions = struct
         Dom.Mem.add_unknown ret ~location mem
 
 
+  (* the formals and the captured variables of a procedure *)
+  let is_formal_of pdesc =
+    let formals = lazy (Procdesc.get_pvar_formals pdesc) in
+    fun pvar ->
+      List.exists (Lazy.force formals) ~f:(fun (formal, _) -> Pvar.equal formal pvar)
+      || List.exists (Procdesc.get_captured pdesc) ~f:(fun {CapturedVar.pvar= captured} ->
+          Pvar.equal captured pvar )
+
+
+  (** A closure may run where its effects are not followed, e.g. after it is stored in a
+      [std::function], and the value of a closure does not keep what it captured: what the
+      [closures] capture is changed as by an unknown callee when they are made. *)
+  let forget_captured ~caller closures mem =
+    if Language.curr_language_is Clang then
+      let roots =
+        List.fold closures ~init:LocSet.empty ~f:(fun acc {Exp.captured_vars} ->
+            List.fold captured_vars ~init:acc ~f:(fun acc (exp, _) ->
+                LocSet.union acc (Sem.eval_locs exp mem |> PowLoc.to_set) ) )
+      in
+      if LocSet.is_empty roots then mem
+      else
+        BoUtils.VectorNames.forget_unknown_changes ~pname:(Procdesc.get_proc_name caller)
+          ~is_formal:(is_formal_of caller)
+          (Dom.Mem.get_reachable_locs_from [] roots mem)
+          mem
+    else mem
+
+
+  let closures_of_args args =
+    List.filter_map args ~f:(function Exp.Closure closure, _ -> Some closure | _ -> None)
+
+
   (* An unknown callee may write any bytes, with or without a null, through its pointer arguments
      and the pointers reachable from them (e.g. an iovec or a [char**] out-parameter), but not
      directly through a const pointee. Objective-C objects are skipped: the cost models use the C
      string length of an [NSAttributedString] as its length. *)
-  let forget_c_strlen_of_args ?(formals = []) ~location args mem =
+  let forget_c_strlen_of_args ?(formals = []) ~caller ~location args mem =
     let is_objc_object typ =
       match typ.Typ.desc with Tptr (elt, _) -> Typ.is_objc_class elt | _ -> false
     in
@@ -412,26 +572,30 @@ module TransferFunctions = struct
         in
         let reachable = Dom.Mem.get_reachable_locs_from [] roots mem in
         let locs = LocSet.fold add_allocsite reachable PowLoc.bot in
+        let reachable_from_writable =
+          if LocSet.is_empty writable then LocSet.empty
+          else Dom.Mem.get_reachable_locs_from [] writable mem
+        in
         let container_locs =
           (* reached from the writable arguments only: a container passed through a pointer to
              const keeps its size, as it does for the string lengths above. Taking the difference
              with [not_written] instead would not do, since it holds the arguments themselves and
              not the element fields reached from them. *)
-          if LocSet.is_empty writable then PowLoc.bot
-          else
-            LocSet.fold add_container_elem
-              (Dom.Mem.get_reachable_locs_from [] writable mem)
-              PowLoc.bot
+          LocSet.fold add_container_elem reachable_from_writable PowLoc.bot
         in
         BoUtils.Exec.forget_c_strlen locs mem
         |> BoUtils.Exec.forget_container_emptiness ~location container_locs
+        (* also through the arguments that point to const, which may hold pointers *)
+        |> BoUtils.VectorNames.forget_unknown_changes ~pname:(Procdesc.get_proc_name caller)
+             ~is_formal:(is_formal_of caller) reachable
     else mem
 
 
-  let call
+  let call ?(virtual_call = false)
       {interproc= {proc_desc= pdesc; tenv}; get_summary; get_formals; oenv= {integer_type_widths}}
       node location ((id, _) as ret) callee_pname args captured_vars mem =
     let mem = Dom.Mem.add_stack_loc (Loc.of_id id) mem in
+    let mem = forget_captured ~caller:pdesc (closures_of_args args) mem in
     let fun_arg_list = List.map args ~f:(fun (exp, typ) -> {FuncArg.exp; typ; arg_payload= ()}) in
     match Models.Call.dispatch tenv callee_pname fun_arg_list with
     | Some {Models.exec} ->
@@ -447,8 +611,9 @@ module TransferFunctions = struct
         in
         match (get_summary callee_pname, get_formals callee_pname) with
         | Some callee_exit_mem, Some callee_formals ->
-            instantiate_mem ~is_args_ref integer_type_widths id callee_formals callee_pname args
-              captured_vars mem callee_exit_mem location
+            instantiate_mem ~is_args_ref ~caller_pname:(Procdesc.get_proc_name pdesc) ~virtual_call
+              integer_type_widths id callee_formals callee_pname args captured_vars mem
+              callee_exit_mem location
         | _, callee_formals ->
             L.d_printfln_escaped "/!\\ Unknown call to %a" Procname.pp_without_templates
               callee_pname ;
@@ -459,12 +624,21 @@ module TransferFunctions = struct
                      callee_pname ) ;
             let formals = Option.value_map callee_formals ~default:[] ~f:(List.map ~f:snd) in
             Dom.Mem.add_unknown_from ret ~callee_pname ~location mem
-            |> forget_c_strlen_of_args ~formals ~location args )
+            |> forget_c_strlen_of_args ~formals ~caller:pdesc ~location args )
 
 
-  let unknown_call location ((id, _) as ret) args mem =
+  (* a call through a function pointer that is not resolved, e.g. a closure parameter, may do
+     anything that the closure it calls does *)
+  let unknown_call ~caller location ((id, _) as ret) args mem =
     let mem = Dom.Mem.add_stack_loc (Loc.of_id id) mem in
-    Dom.Mem.add_unknown ret ~location mem |> forget_c_strlen_of_args ~location args
+    let mem = forget_captured ~caller (closures_of_args args) mem in
+    Dom.Mem.add_unknown ret ~location mem
+    |> forget_c_strlen_of_args ~caller ~location args
+    |> fun mem ->
+    if Language.curr_language_is Clang then
+      BoUtils.VectorNames.forget_unproven_call ~pname:(Procdesc.get_proc_name caller) ~writable:true
+        mem
+    else mem
 
 
   let exec_instr :
@@ -557,6 +731,17 @@ module TransferFunctions = struct
               |> Dom.Val.add_assign_trace_elem location locs
             in
             let mem = Dom.Mem.update_mem locs v mem in
+            let mem =
+              match exp2 with
+              | Exp.Closure closure ->
+                  forget_captured ~caller:proc_desc [closure] mem
+              | _ when Language.curr_language_is Clang ->
+                  BoUtils.VectorNames.forget_escaped
+                    ~pname:(Procdesc.get_proc_name proc_desc)
+                    ~is_formal:(is_formal_of proc_desc) locs v mem
+              | _ ->
+                  mem
+            in
             let mem = java_store_linked_list_next locs v mem in
             let mem =
               if Language.curr_language_is Clang && Typ.is_char typ then
@@ -580,8 +765,11 @@ module TransferFunctions = struct
           assign_java_enum_values get_summary id
             ~caller_pname:(Procdesc.get_proc_name proc_desc)
             ~callee_pname mem
-      | Call (ret, Const (Cfun callee_pname), args, location, _) ->
-          call analysis_data node location ret callee_pname args [] mem
+      | Call (ret, Const (Cfun callee_pname), args, location, {CallFlags.cf_virtual}) ->
+          (* the summary imported for a virtual call is that of the method named, which may not be
+             the one called *)
+          let virtual_call = cf_virtual && Procname.is_cpp_method callee_pname in
+          call ~virtual_call analysis_data node location ret callee_pname args [] mem
       | Call (ret, Closure {name= callee_pname; captured_vars}, args, location, _) ->
           call analysis_data node location ret callee_pname args captured_vars mem
       | Call (ret, fun_exp, args, location, _) -> (
@@ -591,10 +779,10 @@ module TransferFunctions = struct
               call analysis_data node location ret callee_pname args captured_vars mem
           | More ->
               L.d_printfln_escaped "/!\\ Call to multiple functions %a" Exp.pp fun_exp ;
-              unknown_call location ret args mem
+              unknown_call ~caller:proc_desc location ret args mem
           | Empty | Singleton (Path _) ->
               L.d_printfln_escaped "/!\\ Call to non-const function %a" Exp.pp fun_exp ;
-              unknown_call location ret args mem )
+              unknown_call ~caller:proc_desc location ret args mem )
       | Metadata (VariableLifetimeBegins {pvar; typ; loc}) when Pvar.is_global pvar ->
           let model_env =
             let pname = Procdesc.get_proc_name proc_desc in

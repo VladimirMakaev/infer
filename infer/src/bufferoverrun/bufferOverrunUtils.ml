@@ -349,6 +349,112 @@ module Exec = struct
         locs mem
 end
 
+module VectorNames = struct
+  let is_std_vector_elem fn =
+    BufferOverrunField.is_cpp_vector_elem fn
+    && String.is_prefix ~prefix:"std::vector" (Typ.Name.name (Fieldname.get_class_name fn))
+
+
+  let one_location locs =
+    match PowLoc.is_singleton_or_more locs with
+    | IContainer.Singleton loc when PowLoc.is_single_known_loc locs && can_strong_update locs ->
+        Some loc
+    | _ ->
+        None
+
+
+  let rec is_literal = function
+    | Exp.Const (Const.Cint _) ->
+        true
+    | Exp.Cast (_, exp) ->
+        is_literal exp
+    | _ ->
+        false
+
+
+  let is_constructed_storage ~pname = function
+    | BufferOverrunField.Prim
+        (Loc.Allocsite (Allocsite.Known {caller_pname= Some caller; inst_num= 1; path= None})) ->
+        Procname.equal pname caller
+    | _ ->
+        false
+
+
+  let find ~pname mem vec =
+    Option.bind (Dom.Mem.find_opt vec mem) ~f:(fun v ->
+        Option.filter
+          (one_location (Dom.Val.get_all_locs v))
+          ~f:(fun s -> (not (Loc.equal s vec)) && is_constructed_storage ~pname s) )
+
+
+  let marker_loc s = Loc.append_field s BufferOverrunField.cpp_vector_size_stale
+
+  let is_current mem s =
+    Option.exists (Dom.Mem.find_opt (marker_loc s) mem) ~f:(fun v -> Itv.is_zero (Dom.Val.get_itv v))
+
+
+  let set_stale s mem = Dom.Mem.strong_update (PowLoc.singleton (marker_loc s)) Dom.Val.Itv.one mem
+
+  (* the storages allocated in [pname] whose size may be current, to make them stale at once *)
+  let current_storages pname =
+    Loc.of_pvar (Pvar.mk (Mangled.from_string "__infer_bo_current_vectors") pname)
+
+
+  let set_current ~pname s mem =
+    let loc = current_storages pname in
+    let storages =
+      Option.value_map (Dom.Mem.find_opt loc mem) ~default:PowLoc.bot ~f:Dom.Val.get_all_locs
+    in
+    mem
+    |> Dom.Mem.strong_update (PowLoc.singleton (marker_loc s)) Dom.Val.Itv.zero
+    |> Dom.Mem.strong_update (PowLoc.singleton loc)
+         (Dom.Val.of_pow_loc ~traces:TraceSet.bottom (PowLoc.add s storages))
+
+
+  let forget_current ~pname ~f mem =
+    Option.value_map
+      (Dom.Mem.find_opt (current_storages pname) mem)
+      ~default:mem
+      ~f:(fun v ->
+        PowLoc.fold
+          (fun s mem -> if is_constructed_storage ~pname s && f s then set_stale s mem else mem)
+          (Dom.Val.get_all_locs v) mem )
+
+
+  (* a global pseudo-variable: kept in the summary like any global, it is not copied into callers *)
+  let unproven_loc =
+    PowLoc.singleton (Loc.of_pvar (Pvar.mk_global (Mangled.from_string "__infer_bo_unproven")))
+
+
+  let is_unproven mem =
+    PowLoc.exists (fun loc -> Option.is_some (Dom.Mem.find_opt loc mem)) unproven_loc
+
+
+  let set_unproven mem = Dom.Mem.strong_update unproven_loc Dom.Val.Itv.one mem
+
+  let forget_unknown_changes ~pname ~is_formal reachable mem =
+    let mem = forget_current ~pname ~f:(fun s -> LocSet.mem s reachable) mem in
+    if LocSet.exists (Loc.exists_pvar ~f:is_formal) reachable then set_unproven mem else mem
+
+
+  let forget_unproven_call ~pname ~writable mem =
+    let mem = forget_current ~pname ~f:(fun _ -> true) mem in
+    if writable then set_unproven mem else mem
+
+
+  let forget_escaped ~pname ~is_formal locs v mem =
+    if PowLoc.exists (Loc.exists_pvar ~f:Pvar.is_global) locs then
+      let stored = Dom.Val.get_all_locs v in
+      let mem =
+        PowLoc.fold
+          (fun loc mem ->
+            Option.value_map (find ~pname mem loc) ~default:mem ~f:(fun s -> set_stale s mem) )
+          stored mem
+      in
+      if PowLoc.exists (Loc.exists_pvar ~f:is_formal) stored then set_unproven mem else mem
+    else mem
+end
+
 module Check = struct
   let check_access ?(report_symbolic = false) ~size ~idx ~offset ~arr_traces ~idx_traces
       ~last_included ~latest_prune location cond_set =

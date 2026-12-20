@@ -933,6 +933,54 @@ module StdVector = struct
         Dom.Val.set_array_length location ~length:new_size v )
 
 
+  (** A member writing the elements [write]s those that it finds. A constructor stores in the vector
+      a pointer to the storage of its elements, where a member called on the name of the vector, a
+      local or a field, finds them, but a member called through a pointer or a reference finds them
+      on the vector itself; the size the name reads is then stale ([BoUtils.VectorNames]). For a
+      write through a parameter, the callers set that size when they import the summary, if its size
+      operands are [proven], that is, literals. A write with other operands makes the size in a
+      storage allocated in this procedure stale, and the procedure unproven for other vectors, e.g.
+      the one a parameter points to. *)
+  let write_elements ({caller_pname} as model_env) elt_typ ({exp= vec_exp} as vec_arg) ~proven
+      ~write mem =
+    let arr_locs = deref_of model_env elt_typ vec_arg mem in
+    let mem' = write arr_locs mem in
+    match caller_pname with
+    | None ->
+        mem'
+    | Some pname ->
+        let vecs = PowLoc.get_parent_field arr_locs in
+        if Int.equal 0 (PowLoc.compare vecs (Sem.eval_locs vec_exp mem)) then
+          (* through a pointer or a reference: [vecs] are the vectors *)
+          PowLoc.fold
+            (fun vec mem' ->
+              match BoUtils.VectorNames.find ~pname mem vec with
+              | Some s ->
+                  BoUtils.VectorNames.set_stale s mem'
+              | None ->
+                  if proven then mem' else BoUtils.VectorNames.set_unproven mem' )
+            vecs mem'
+        else if proven then mem'
+        else
+          (* the name of the vector: [vecs] are the storages *)
+          PowLoc.fold
+            (fun s mem' ->
+              if BoUtils.VectorNames.is_constructed_storage ~pname s then
+                BoUtils.VectorNames.set_stale s mem'
+              else BoUtils.VectorNames.set_unproven mem' )
+            vecs mem'
+
+
+  let constructed ~caller_pname ~literal s mem =
+    match caller_pname with
+    | Some pname when literal ->
+        BoUtils.VectorNames.set_current ~pname s mem
+    | Some _ ->
+        BoUtils.VectorNames.set_stale s mem
+    | None ->
+        mem
+
+
   (* The (3) constructor in https://en.cppreference.com/w/cpp/container/vector/vector *)
   let constructor_size elt_typ {exp= vec_exp; typ= vec_typ} size_exp =
     let {exec= malloc_exec; check} = malloc ~can_be_zero:true size_exp in
@@ -952,6 +1000,7 @@ module StdVector = struct
       mem
       |> Dom.Mem.update_mem vec_locs (Dom.Val.of_loc deref_of_vec)
       |> Dom.Mem.add_heap (append_field deref_of_vec ~vec_typ ~elt_typ) array_v
+      |> constructed ~caller_pname ~literal:(BoUtils.VectorNames.is_literal size_exp) deref_of_vec
     in
     {exec; check}
 
@@ -1006,7 +1055,10 @@ module StdVector = struct
       in
       let vec_elt_locs = arr_as |> Loc.of_allocsite |> PowLoc.singleton in
       let lst_elem_v = Dom.Mem.find_set (ArrayBlk.get_pow_loc arr_blk) mem in
-      mem |> Dom.Mem.strong_update vec_arr_ploc v |> Dom.Mem.update_mem vec_elt_locs lst_elem_v
+      mem
+      |> Dom.Mem.strong_update vec_arr_ploc v
+      |> Dom.Mem.update_mem vec_elt_locs lst_elem_v
+      |> constructed ~caller_pname ~literal:true deref_of_vec
     in
     {exec; check= no_check}
 
@@ -1044,17 +1096,19 @@ module StdVector = struct
 
   let add_n_element ~n elt_typ vec_arg elt_exp =
     let exec ({integer_type_widths} as model_env) ~ret:_ mem =
-      let arr_locs = deref_of model_env elt_typ vec_arg mem in
-      let mem =
-        let new_size =
-          Sem.eval integer_type_widths n mem
-          |> Dom.Val.plus_a (Sem.eval_array_locs_length arr_locs mem)
+      let write arr_locs mem =
+        let mem =
+          let new_size =
+            Sem.eval integer_type_widths n mem
+            |> Dom.Val.plus_a (Sem.eval_array_locs_length arr_locs mem)
+          in
+          set_size model_env arr_locs new_size mem
         in
-        set_size model_env arr_locs new_size mem
+        let elt_locs = Dom.Val.get_all_locs (Dom.Mem.find_set arr_locs mem) in
+        let elt_v = Dom.Mem.find_set (Sem.eval_locs elt_exp mem) mem in
+        Dom.Mem.update_mem elt_locs elt_v mem
       in
-      let elt_locs = Dom.Val.get_all_locs (Dom.Mem.find_set arr_locs mem) in
-      let elt_v = Dom.Mem.find_set (Sem.eval_locs elt_exp mem) mem in
-      Dom.Mem.update_mem elt_locs elt_v mem
+      write_elements model_env elt_typ vec_arg ~proven:(BoUtils.VectorNames.is_literal n) ~write mem
     in
     {exec; check= no_check}
 
@@ -1065,19 +1119,23 @@ module StdVector = struct
 
   let insert_initializer_list elt_typ vec_arg lst_exp =
     let exec model_env ~ret:_ mem =
-      let arr_locs = deref_of model_env elt_typ vec_arg mem in
-      let elt_locs = Dom.Val.get_all_locs (Dom.Mem.find_set arr_locs mem) in
-      let internal_arr =
-        let internal_array_locs =
-          Sem.eval_locs lst_exp mem |> PowLoc.append_field ~fn:BoField.cpp_collection_internal_array
+      let write arr_locs mem =
+        let elt_locs = Dom.Val.get_all_locs (Dom.Mem.find_set arr_locs mem) in
+        let internal_arr =
+          let internal_array_locs =
+            Sem.eval_locs lst_exp mem
+            |> PowLoc.append_field ~fn:BoField.cpp_collection_internal_array
+          in
+          Dom.Mem.find_set internal_array_locs mem
         in
-        Dom.Mem.find_set internal_array_locs mem
+        let arr_blk = Dom.Val.get_array_blk internal_arr in
+        let lst_elet = Dom.Mem.find_set (ArrayBlk.get_pow_loc arr_blk) mem in
+        let add_cnt = arr_blk |> ArrayBlk.get_size |> Dom.Val.of_itv in
+        let new_size = add_cnt |> Dom.Val.plus_a (Sem.eval_array_locs_length arr_locs mem) in
+        mem |> set_size model_env arr_locs new_size |> Dom.Mem.update_mem elt_locs lst_elet
       in
-      let arr_blk = Dom.Val.get_array_blk internal_arr in
-      let lst_elet = Dom.Mem.find_set (ArrayBlk.get_pow_loc arr_blk) mem in
-      let add_cnt = arr_blk |> ArrayBlk.get_size |> Dom.Val.of_itv in
-      let new_size = add_cnt |> Dom.Val.plus_a (Sem.eval_array_locs_length arr_locs mem) in
-      mem |> set_size model_env arr_locs new_size |> Dom.Mem.update_mem elt_locs lst_elet
+      (* the length of an initializer list is a constant of the program *)
+      write_elements model_env elt_typ vec_arg ~proven:true ~write mem
     in
     {exec; check= no_check}
 
@@ -1093,9 +1151,11 @@ module StdVector = struct
 
   let resize elt_typ vec_arg size_exp =
     let exec ({integer_type_widths} as model_env) ~ret:_ mem =
-      let arr_locs = deref_of model_env elt_typ vec_arg mem in
       let new_size = Sem.eval integer_type_widths size_exp mem in
-      set_size model_env arr_locs new_size mem
+      write_elements model_env elt_typ vec_arg
+        ~proven:(BoUtils.VectorNames.is_literal size_exp)
+        ~write:(fun arr_locs -> set_size model_env arr_locs new_size)
+        mem
     in
     {exec; check= no_check}
 
@@ -1113,9 +1173,10 @@ module Split = struct
             Tptr
               ( {desc= Tstruct (CppClass {template_spec_info= Template {args= TType elt_typ :: _}})}
               , _ ) } ->
-        let arr_locs = StdVector.deref_of model_env elt_typ vec_arg mem in
         let size = if adds_at_least_one then Dom.Val.Itv.pos else Dom.Val.Itv.nat in
-        StdVector.set_size model_env arr_locs size mem
+        StdVector.write_elements model_env elt_typ vec_arg ~proven:false
+          ~write:(fun arr_locs -> StdVector.set_size model_env arr_locs size)
+          mem
     | _ ->
         Logging.d_printfln_escaped "Could not find element type of vector" ;
         mem
