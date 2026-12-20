@@ -43,6 +43,109 @@ let rec is_literal_init_element (stmt : Clang_ast_t.stmt) =
       false
 
 
+(** Whether a class declares or inherits a virtual function; a virtual base alone does not make it
+    polymorphic. Each class is visited once per translation unit, since a shared base is reachable
+    along many paths and from many typeid expressions. [None] when a definition is missing from the
+    AST. *)
+let rec is_polymorphic_record decl =
+  let decl = CType_decl.get_record_definition decl in
+  let key = (Clang_ast_proj.get_decl_tuple decl).Clang_ast_t.di_pointer in
+  let remember is_polymorphic =
+    CFrontend_config.polymorphic_records :=
+      ClangPointers.Map.add key is_polymorphic !CFrontend_config.polymorphic_records
+  in
+  match ClangPointers.Map.find_opt key !CFrontend_config.polymorphic_records with
+  | Some is_polymorphic ->
+      is_polymorphic
+  | None ->
+      (* a class is never its own base; this only guards against a malformed AST *)
+      remember (Some false) ;
+      let is_polymorphic =
+        match decl with
+        | Clang_ast_t.CXXRecordDecl (_, _, _, decls, _, _, record_info, class_info)
+        | ClassTemplateSpecializationDecl (_, _, _, decls, _, _, record_info, class_info, _, _, _)
+          ->
+            if not record_info.rdi_is_complete_definition then None
+            else if List.exists decls ~f:CMethodProperties.is_cpp_virtual then Some true
+            else
+              List.fold (class_info.xrdi_bases @ class_info.xrdi_vbases) ~init:(Some false)
+                ~f:(fun acc base ->
+                  match acc with
+                  | Some true ->
+                      acc
+                  | _ -> (
+                    match
+                      ( acc
+                      , Option.bind (CAst_utils.get_decl_from_typ_ptr base) ~f:is_polymorphic_record
+                      )
+                    with
+                    | _, Some true ->
+                        Some true
+                    | Some false, Some false ->
+                        Some false
+                    | _ ->
+                        None ) )
+        | _ ->
+            None
+      in
+      remember is_polymorphic ;
+      is_polymorphic
+
+
+(** Whether typeid evaluates this operand: a glvalue of polymorphic class type. *)
+let is_evaluated_typeid_operand (stmt : Clang_ast_t.stmt) =
+  match Clang_ast_proj.get_expr_tuple stmt with
+  | Some (_, _, {Clang_ast_t.ei_value_kind= `LValue | `XValue; ei_qual_type}) ->
+      Option.bind
+        (CAst_utils.get_decl_from_typ_ptr ei_qual_type.qt_type_ptr)
+        ~f:is_polymorphic_record
+      |> Option.value ~default:false
+  | _ ->
+      false
+
+
+(** Whether typeid tests the address of an evaluated operand for null, throwing std::bad_typeid when
+    it is: as Clang decides, when the glvalue is obtained by applying unary [*] or a subscript to a
+    pointer, looking through parentheses, [__extension__], [_Generic], glvalue casts, the right
+    operand of a comma and both arms of a conditional. When the selected expression is not in the
+    AST, the operand is assumed to be tested. *)
+let rec typeid_tests_operand_for_null (stmt : Clang_ast_t.stmt) =
+  match stmt with
+  | `ParenExpr (_, [inner], _) | `UnaryOperator (_, [inner], _, {Clang_ast_t.uoi_kind= `Extension})
+    ->
+      typeid_tests_operand_for_null inner
+  | `GenericSelectionExpr (_, _, _, {Clang_ast_t.gse_value= Some selected}) ->
+      typeid_tests_operand_for_null selected
+  | `OpaqueValueExpr (_, _, _, {Clang_ast_t.ovei_source_expr= Some source}) ->
+      typeid_tests_operand_for_null source
+  | `BinaryOperator (_, [_; right], _, {Clang_ast_t.boi_kind= `Comma}) ->
+      typeid_tests_operand_for_null right
+  | `ConditionalOperator (_, [_; if_true; if_false], _)
+  | `BinaryConditionalOperator (_, [if_true; _; _; if_false], _) ->
+      typeid_tests_operand_for_null if_true || typeid_tests_operand_for_null if_false
+  | `ArraySubscriptExpr _ | `UnaryOperator (_, _, _, {Clang_ast_t.uoi_kind= `Deref}) ->
+      true
+  | `GenericSelectionExpr _
+  | `ChooseExpr _
+  | `OpaqueValueExpr _
+  | `ParenExpr _
+  | `ConditionalOperator _
+  | `BinaryConditionalOperator _ ->
+      true
+  | _ when Option.is_some (Clang_ast_proj.get_cast_kind stmt) -> (
+    match snd (Clang_ast_proj.get_stmt_tuple stmt) with
+    | [sub] -> (
+      match Clang_ast_proj.get_expr_tuple sub with
+      | Some (_, _, {Clang_ast_t.ei_value_kind= `LValue | `XValue}) ->
+          typeid_tests_operand_for_null sub
+      | _ ->
+          false )
+    | _ ->
+        true )
+  | _ ->
+      false
+
+
 module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = struct
   (** Returns the procname and whether is instance, according to the selector information and
       according to the method signature with the following priority: 1. method is a predefined model
@@ -5825,10 +5928,20 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       , void_typ )
     in
     let ret_exp = Exp.Var ret_id in
+    (* When typeid evaluates its operand, a third argument says whether it tests the address of the
+       glvalue for null first (1) or not (2). Not 0: the analyses treat a constant 0 as null. *)
+    let evaluation_arg =
+      match stmts with
+      | [stmt] when is_evaluated_typeid_operand stmt ->
+          let tests_null = if typeid_tests_operand_for_null stmt then IntLit.one else IntLit.two in
+          [(Exp.Const (Const.Cint tests_null), StdTyp.int)]
+      | _ ->
+          []
+    in
     let args =
       type_info_objc
       :: Option.value_map ~default:[] res_trans_subexpr ~f:(fun trans_result ->
-          [trans_result.return] )
+          trans_result.return :: evaluation_arg )
     in
     (* a typeid expression is an lvalue: the builtin returns the address of the [std::type_info]
        object, which the result designates as other lvalues do *)

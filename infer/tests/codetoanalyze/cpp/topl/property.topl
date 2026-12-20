@@ -1,0 +1,5 @@
+property OneTypeidThenForbidden
+  message "Found a call to forbidden after exactly one typeid expression."
+  start -> once: "__cxx_typeid"
+  once -> more: "__cxx_typeid"
+  once -> error: "forbidden"

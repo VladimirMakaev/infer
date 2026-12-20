@@ -149,6 +149,99 @@ let infer_structured_binding var {FuncArg.exp= arg; arg_payload} _ astate =
   Basic.ok_continue astate
 
 
+module TypeInfo = struct
+  let evaluated_operand callee_pname (args : ValueOrigin.t FuncArg.t list) =
+    match (callee_pname, args) with
+    | Some callee_pname, [type_info; operand; {FuncArg.exp= marker}]
+      when Procname.equal callee_pname BuiltinDecl.__cxx_typeid ->
+        (* the frontend passes 1 when typeid tests the address for null and 2 when it does not *)
+        let tests_null =
+          match (marker : Exp.t) with Const (Cint i) -> not (IntLit.eq i IntLit.two) | _ -> true
+        in
+        Some ([type_info; operand], operand, tests_null)
+    | _ ->
+        None
+
+
+  let has_null_constant history =
+    Container.exists ~iter:ValueHistory.rev_iter history ~f:(function
+      | ValueHistory.Event (Invalidated (ConstantDereference i, _, _)) ->
+          IntLit.iszero i
+      | _ ->
+          false )
+
+
+  (* Whether reading an object whose address has this [Invalid] attribute is reported, given the
+     history of the value read: the object is gone for good, or the value is a null constant. All
+     the null values of a path share one address, whose attribute may come from another value, and
+     a null access is only shown when the access trace holds the null constant (see
+     [is_constant_deref_without_invalidation] in PulseReport): the read must not stop a path with a
+     report that is not shown. Not reported: an element that a container operation may have moved,
+     a path that only assumed a comparison to null, and, for now, an explicit destructor call. *)
+  let is_reported_end_of_lifetime history (invalidation : Invalidation.t) =
+    match invalidation with
+    | CFree | CppDelete | CppDeleteArray | GoneOutOfScope _ ->
+        true
+    | ConstantDereference i when not (IntLit.iszero i) ->
+        false
+    | ConstantDereference _ | ComparedToNullInThisProcedure _ ->
+        has_null_constant history
+    | CppDestructedInPlace
+    | EndIterator
+    | FClose _
+    | HandedOverToStream _
+    | OptionalEmpty
+    | OutOfBounds _
+    | StdVector _
+    | StdString _
+    | CppMap _
+    | StdContainer _ ->
+        false
+
+
+  let typeid path location (ret_id, _) operand ~tests_null ~call astate non_disj =
+    let address = ValueOrigin.addr_hist operand.FuncArg.arg_payload in
+    let may_throw =
+      tests_null
+      &&
+      match PulseArithmetic.prune_eq_zero (fst address) astate with
+      | Unsat _ ->
+          false
+      | Sat _ ->
+          true
+    in
+    if may_throw then call astate non_disj
+    else
+      let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+      let<*> astate =
+        match
+          AddressAttributes.find_opt `Post (fst address) astate
+          |> Option.bind ~f:Attributes.get_invalid
+        with
+        | Some (invalidation, _) when is_reported_end_of_lifetime (snd address) invalidation ->
+            PulseOperations.check_addr_access path ~origin:operand.FuncArg.arg_payload Read location
+              address astate
+        | _ ->
+            Ok astate
+      in
+      let results, non_disj = call astate non_disj in
+      let non_null_descriptor (exec_state : ExecutionDomain.t) =
+        match exec_state with
+        | ContinueProgram astate -> (
+          match PulseOperations.read_id ret_id astate with
+          | Some (descriptor, _) ->
+              PulseArithmetic.and_positive descriptor astate
+              |> SatUnsat.map
+                   (PulseResult.map ~f:(fun astate -> ExecutionDomain.ContinueProgram astate))
+          | None ->
+              Sat (Ok exec_state) )
+        | ExceptionRaised _ | Stopped _ ->
+            Sat (Ok exec_state)
+      in
+      ( List.filter_map results ~f:(fun result -> SatUnsat.sat (result >>>= non_null_descriptor))
+      , non_disj )
+end
+
 module AtomicInteger = struct
   let internal_int =
     Fieldname.make

@@ -1571,7 +1571,24 @@ module PulseTransferFunctions = struct
         astate
 
 
-  let rec dispatch_call_eval_args disjunct_limit
+  (* A typeid that evaluates its operand has one more argument than the call it makes: that call is
+     dispatched as for the other typeid expressions, once, and the evaluation is modelled around
+     it. *)
+  let rec dispatch_call_eval_args disjunct_limit analysis_data path ret call_exp func_args call_loc
+      call_flags astate non_disj callee_pname =
+    let dispatch func_args astate non_disj =
+      dispatch_call_with_args disjunct_limit analysis_data path ret call_exp func_args call_loc
+        call_flags astate non_disj callee_pname
+    in
+    match PulseModelsCpp.TypeInfo.evaluated_operand callee_pname func_args with
+    | Some (func_args, operand, tests_null) ->
+        PulseModelsCpp.TypeInfo.typeid path call_loc ret operand ~tests_null
+          ~call:(dispatch func_args) astate non_disj
+    | None ->
+        dispatch func_args astate non_disj
+
+
+  and dispatch_call_with_args disjunct_limit
       ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path ret call_exp func_args
       call_loc call_flags astate non_disj callee_pname =
     let actuals = List.map func_args ~f:(fun {FuncArg.exp; typ} -> (exp, typ)) in

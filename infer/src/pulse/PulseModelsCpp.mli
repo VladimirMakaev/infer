@@ -20,6 +20,40 @@ val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 
 val preserves_string_proofs : Tenv.t -> Procname.t -> bool
 
+(** [__cxx_typeid(sizeof(std::type_info), operand, tests_null)] is a typeid that evaluates its
+    operand, a glvalue of polymorphic class type; other typeid expressions have no third argument.
+    The call of the first two arguments stays the unknown call it is for the others, and the
+    evaluation is modelled around it. *)
+module TypeInfo : sig
+  val evaluated_operand :
+       Procname.t option
+    -> ValueOrigin.t FuncArg.t list
+    -> (ValueOrigin.t FuncArg.t list * ValueOrigin.t FuncArg.t * bool) option
+  (** for a typeid that evaluates its operand, the arguments of the call without the third one, the
+      operand, and whether typeid tests the address of the operand for null *)
+
+  val typeid :
+       PathContext.t
+    -> Location.t
+    -> Ident.t * Typ.t
+    -> ValueOrigin.t FuncArg.t
+    -> tests_null:bool
+    -> call:
+         (   AbductiveDomain.t
+          -> NonDisjDomain.t
+          -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t )
+    -> AbductiveDomain.t
+    -> NonDisjDomain.t
+    -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+  (** [typeid path location ret operand ~tests_null ~call] runs [call] and models what typeid does
+      around it. When [tests_null], typeid throws std::bad_typeid instead if the address is null:
+      that exception is not modelled, so nothing is added unless the address is known not to be
+      null. Otherwise typeid reads the dynamic type of the object, reported only when the object is
+      known to be gone (deleted, freed, out of scope, or null from a null constant that the history
+      of the operand records), and returns a descriptor, which is not null. Descriptors of the same
+      type or object may still be the same object. *)
+end
+
 module InitializerList : sig
   val is_type : Typ.t -> bool
 

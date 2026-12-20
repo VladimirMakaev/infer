@@ -18,8 +18,13 @@ struct NonPolymorphic {
   int f;
 };
 
-// evaluated at run time: the operand is an argument of the builtin
+// evaluated at run time: the operand is an argument of the builtin, followed by 0 as typeid does
+// not test its address for null
 const char* typeid_polymorphic_operand(Polymorphic& p) { return typeid(p).name(); }
+
+// reached through a pointer with unary *: the third argument 1 says that typeid tests the pointer
+// for null first
+const char* typeid_polymorphic_deref_operand(Polymorphic* p) { return typeid(*p).name(); }
 
 // a non-polymorphic operand is not evaluated, clang still gives it
 const char* typeid_non_polymorphic_operand(NonPolymorphic& p) {
