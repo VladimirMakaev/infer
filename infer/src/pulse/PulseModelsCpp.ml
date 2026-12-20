@@ -5502,18 +5502,70 @@ let condition_variable_matchers =
   @ stop_token_matchers
 
 
+(* [FATAL] is the last [android::base::LogSeverity] enumerator (6); [FATAL_WITHOUT_ABORT] (5)
+   must not match. *)
+let android_log_severity_fatal = 6
+
 (* A FATAL [android::base::LogMessage]'s destructor aborts via a function-pointer
    aborter Pulse can't follow, so model the FATAL construction as non-returning to
-   prune the failing branch of [CHECK(x)]. [FATAL] is the last [LogSeverity]
-   enumerator (6); [FATAL_WITHOUT_ABORT] (5) must not match. *)
+   prune the failing branch of [CHECK(x)]. *)
 let log_message_fatal severity : model =
   let open PulseModelsDSL.Syntax in
-  let fatal = IntLit.of_int 6 in
+  let fatal = IntLit.of_int android_log_severity_fatal in
   start_model
   @@ fun () ->
   disj
     [ prune_eq_int severity fatal @@> lift_to_monad (Basic.early_exit ~kind:Fatal)
     ; prune_ne_int severity fatal ]
+
+
+(* The clang plugin records the Itanium-mangled name of a C++ function as the decimal string of its
+   64-bit FNV-1a hash (fnv64Hash in facebook-clang-plugins/libtooling/NamePrinter.h), so two
+   overloads differ there even when their parameter types translate alike, e.g. an enum and an
+   int. ASCII names only. *)
+let clang_mangled_name_of_itanium_name itanium_name =
+  String.fold itanium_name ~init:0xcbf29ce484222325L ~f:(fun hash c ->
+      Int64.( * ) (Int64.bit_xor hash (Int64.of_int (Char.to_int c))) 0x100000001b3L )
+  |> Printf.sprintf "%Lu"
+
+
+let canonical_should_log_mangled_name =
+  clang_mangled_name_of_itanium_name "_ZN7android4base9ShouldLogENS0_11LogSeverityEPKc"
+
+
+(* The canonical [bool android::base::ShouldLog(LogSeverity, const char* tag)], when the analysis
+   sees no body for it. Other overloads, and a body the analysis can see, are analysed as usual. *)
+let is_undefined_canonical_should_log (_tenv, procname) first_name =
+  String.equal first_name "android"
+  &&
+  match procname with
+  | Procname.C {c_mangled= Some mangled} ->
+      String.equal mangled canonical_should_log_mangled_name
+      && not
+           (Option.exists (IRAttributes.load procname) ~f:(fun attrs ->
+                attrs.ProcAttributes.is_defined ) )
+  | _ ->
+      false
+
+
+(* [LOG(severity)], [PLOG(severity)] and [LOG_IF(severity, c)] construct their [LogMessage] only
+   when [ShouldLog(severity, tag)] agrees. At run time a minimum priority above FATAL makes it
+   refuse even FATAL, and the code after a [LOG(FATAL)] guard then runs. The library's header
+   rules that case out for static analyzers ([MUST_LOG_MESSAGE] under [__clang_analyzer__], which
+   the capture does not define), and this model adopts that contract for a severity already known
+   to be FATAL: the call returns true, so the aborting construction above is reached. Any other
+   severity, or one not known yet, is an ordinary call to a function without a body, so the model
+   adds no case split. *)
+let should_log severity tag : model =
+  let open PulseModelsDSL.Syntax in
+  start_model
+  @@ fun () ->
+  let* known_severity = as_constant_int severity.FuncArg.arg_payload in
+  match known_severity with
+  | Some value when Int.equal value android_log_severity_fatal ->
+      int 1 >>= assign_ret
+  | _ ->
+      lift_to_monad (lift_model (PulseModelsImport.Basic.skipped_known_call [severity; tag]))
 
 
 let simple_matchers =
@@ -5567,6 +5619,8 @@ let simple_matchers =
       $--> string_equal
     ; -"android" &:: "base" &:: "LogMessage" &:: "LogMessage" $ any_arg $+ any_arg $+ any_arg
       $+ capt_arg_payload $+...$--> log_message_fatal
+    ; +is_undefined_canonical_should_log
+      &:: "base" &:: "ShouldLog" $ capt_arg $+ capt_arg $--> should_log
     ; +BuiltinDecl.(match_builtin __builtin_add_overflow)
       <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload $--> add_overflow
       |> with_non_disj
