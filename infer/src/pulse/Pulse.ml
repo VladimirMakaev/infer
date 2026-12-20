@@ -1042,7 +1042,7 @@ module PulseTransferFunctions = struct
   type overrides =
     { overridden_methods: unit Procname.Hash.t  (** the C++ methods that some subclass overrides *)
     ; classes_with_overridden_methods: unit Typ.Name.Hash.t
-          (** the classes that have or inherit such a method with a body *) }
+          (** the classes that have or inherit such a method, pure virtual or not *) }
 
   (** the overrides of C++ methods in [tenv], the type environment of a file *)
   let cpp_overrides =
@@ -1076,11 +1076,8 @@ module PulseTransferFunctions = struct
           add_to_supers (Typ.Name.Set.singleton class_name) proc_name class_name |> ignore ) ;
       let has_overridden_method = Typ.Name.Hash.create 64 in
       List.iter cpp_methods ~f:(fun (class_name, proc_name) ->
-          if
-            Procname.Hash.mem overridden_methods proc_name
-            && IRAttributes.load proc_name
-               |> Option.exists ~f:(fun {ProcAttributes.is_defined} -> is_defined)
-          then Typ.Name.Hash.replace has_overridden_method class_name true ) ;
+          if Procname.Hash.mem overridden_methods proc_name then
+            Typ.Name.Hash.replace has_overridden_method class_name true ) ;
       let rec inherits_overridden_method visited class_name =
         match Typ.Name.Hash.find_opt has_overridden_method class_name with
         | Some result ->
@@ -1547,7 +1544,7 @@ module PulseTransferFunctions = struct
 
 
   (** like [new], record the dynamic type of a local object when its constructor runs, if its class
-      has a method with a body that a subclass overrides *)
+      has or inherits a method that a subclass overrides, even a pure virtual one *)
   let record_dynamic_type_of_constructed_local tenv proc_desc callee_pname func_args call_loc astate
       =
     match (callee_pname, func_args) with

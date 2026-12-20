@@ -205,10 +205,24 @@ struct NullVisitor : Visitor {
 
 bool visits_shape(Visitor* visitor) { return visitor->visit() != nullptr; }
 
-// the type of a local object is only recorded when a method with a body is overridden, so the call
-// to the pure virtual [visit()] in [visits_shape] is unknown
-int FP_visits_shape_stack_object_ok() {
+// the type of a local object is recorded even when the only method its class
+// overrides is pure virtual, so [visits_shape] is specialized for it
+int visits_shape_stack_object_ok() {
   NullVisitor visitor;
+  if (visits_shape(&visitor)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+struct ShapeVisitor : Visitor {
+  Shape shape;
+  Shape* visit() override { return &shape; }
+};
+
+int visits_shape_stack_object_bad() {
+  ShapeVisitor visitor;
   if (visits_shape(&visitor)) {
     int* p = nullptr;
     return *p;
@@ -238,6 +252,280 @@ int FN_downcast_override_in_other_file_bad(Component* component) {
   }
   int* p = nullptr;
   return *p;
+}
+
+// in each pair below, the [_bad] test checks the value the override returns
+// and the [_ok] test checks the opposite, so that both a missing and a wrong
+// resolution show
+
+struct Meter {
+  virtual int read() { return 1; }
+};
+
+struct SevenMeter : Meter {
+  int read() override { return 7; }
+};
+
+int stack_object_through_base_with_body_bad() {
+  SevenMeter meter;
+  Meter* pointer = &meter;
+  Meter& reference = meter;
+  if (pointer->read() == 7 && reference.read() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int stack_object_through_base_with_body_ok() {
+  SevenMeter meter;
+  Meter* pointer = &meter;
+  Meter& reference = meter;
+  if (pointer->read() != 7 || reference.read() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+struct Counter {
+  virtual ~Counter() {}
+  virtual int count() = 0;
+};
+
+struct SevenCounter : Counter {
+  int count() override { return 7; }
+};
+
+int direct_call_on_pure_override_bad() {
+  SevenCounter counter;
+  if (counter.count() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int direct_call_on_pure_override_ok() {
+  SevenCounter counter;
+  if (counter.count() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int heap_object_through_pure_base_bad() {
+  Counter* counter = new SevenCounter();
+  int n = counter->count();
+  delete counter;
+  if (n == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int heap_object_through_pure_base_ok() {
+  Counter* counter = new SevenCounter();
+  int n = counter->count();
+  delete counter;
+  if (n != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int stack_object_through_pure_base_bad() {
+  SevenCounter counter;
+  Counter* pointer = &counter;
+  Counter& reference = counter;
+  if (pointer->count() == 7 && reference.count() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int stack_object_through_pure_base_ok() {
+  SevenCounter counter;
+  Counter* pointer = &counter;
+  Counter& reference = counter;
+  if (pointer->count() != 7 || reference.count() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+bool counts_seven(Counter* counter) { return counter->count() == 7; }
+
+bool counts_seven_by_reference(Counter& counter) {
+  return counter.count() == 7;
+}
+
+int stack_object_passed_as_pure_base_bad() {
+  SevenCounter counter;
+  if (counts_seven(&counter) && counts_seven_by_reference(counter)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int stack_object_passed_as_pure_base_ok() {
+  SevenCounter counter;
+  if (!counts_seven(&counter) || !counts_seven_by_reference(counter)) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// the dynamic type of the receiver is unknown, so both results are possible
+int unknown_pure_receiver_equal_bad(Counter* counter) {
+  if (counter->count() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int unknown_pure_receiver_not_equal_bad(Counter* counter) {
+  if (counter->count() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+Counter& unknown_counter();
+
+int unknown_result_reference_equal_bad() {
+  Counter& counter = unknown_counter();
+  if (counter.count() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int unknown_result_reference_not_equal_bad() {
+  Counter& counter = unknown_counter();
+  if (counter.count() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+void unknown_counter_out(Counter** counter);
+
+int unknown_out_param_equal_bad() {
+  Counter* counter = nullptr;
+  unknown_counter_out(&counter);
+  if (counter->count() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int unknown_out_param_not_equal_bad() {
+  Counter* counter = nullptr;
+  unknown_counter_out(&counter);
+  if (counter->count() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+SevenCounter make_seven_counter() { return SevenCounter(); }
+
+int by_value_factory_equal_bad() {
+  SevenCounter counter = make_seven_counter();
+  Counter* pointer = &counter;
+  if (pointer->count() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// since C++17 no constructor of [counter] runs here, the factory builds it in
+// place, so its type is not recorded and the call through [pointer] is unknown
+// (with C++11 the frontend keeps the elidable call to the move constructor, so
+// the test is silent)
+int FP_by_value_factory_not_equal_ok() {
+  SevenCounter counter = make_seven_counter();
+  Counter* pointer = &counter;
+  if (pointer->count() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// the type is recorded at the call to the constructor, even one without a body
+struct DeclaredCounter : Counter {
+  DeclaredCounter();
+  int count() override { return 7; }
+};
+
+int declared_constructor_equal_bad() {
+  DeclaredCounter counter;
+  Counter* pointer = &counter;
+  if (pointer->count() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int declared_constructor_not_equal_ok() {
+  DeclaredCounter counter;
+  Counter* pointer = &counter;
+  if (pointer->count() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// an object built by a constructor inherited from its base has the type of the
+// derived class
+struct ValueCounter {
+  explicit ValueCounter(int value) : value(value) {}
+  virtual ~ValueCounter() {}
+  virtual int count() = 0;
+  int value;
+};
+
+struct InheritingCounter : ValueCounter {
+  using ValueCounter::ValueCounter;
+  int count() override { return 7; }
+};
+
+int inheriting_constructor_equal_bad() {
+  InheritingCounter counter(3);
+  ValueCounter* pointer = &counter;
+  if (pointer->count() == 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int inheriting_constructor_not_equal_ok() {
+  InheritingCounter counter(3);
+  ValueCounter* pointer = &counter;
+  if (pointer->count() != 7) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
 }
 
 } // namespace dynamic_dispatch
