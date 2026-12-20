@@ -379,12 +379,16 @@ module AccessSnapshot = struct
       { access: Access.t
       ; thread: ThreadsDomain.t
       ; lock: LockDomain.t
-      ; ownership_precondition: OwnershipAbstractValue.t }
+      ; ownership_precondition: OwnershipAbstractValue.t
+      ; is_atomic: bool
+            (** a whole global loaded or stored by an atomic builtin: a fact about this access that
+                keeps it apart from a plain access to the same global *) }
     [@@deriving compare]
 
-    let pp fmt {access; thread; lock; ownership_precondition} =
-      F.fprintf fmt "Access: %a Thread: %a Lock: %a Pre: %a" Access.pp access ThreadsDomain.pp
+    let pp fmt {access; thread; lock; ownership_precondition; is_atomic} =
+      F.fprintf fmt "Access: %a Thread: %a Lock: %a Pre: %a%s" Access.pp access ThreadsDomain.pp
         thread LockDomain.pp lock OwnershipAbstractValue.pp ownership_precondition
+        (if is_atomic then " Atomic" else "")
 
 
     let describe fmt {access} = Access.describe fmt access
@@ -395,6 +399,8 @@ module AccessSnapshot = struct
   let is_write {elem= {access}} = Access.is_write access
 
   let is_container_write {elem= {access}} = Access.is_container_write access
+
+  let is_atomic {elem= {is_atomic}} = is_atomic
 
   let filter formals t =
     if
@@ -418,9 +424,9 @@ module AccessSnapshot = struct
         false
 
 
-  let make_if_not_owned formals access lock thread ownership_precondition loc =
+  let make_if_not_owned ?(is_atomic = false) formals access lock thread ownership_precondition loc =
     let lock = LockDomain.for_access lock in
-    make {access; lock; thread; ownership_precondition} loc |> filter formals
+    make {access; lock; thread; ownership_precondition; is_atomic} loc |> filter formals
 
 
   let make_unannotated_call_access formals exp pname lock ownership loc =
@@ -430,7 +436,16 @@ module AccessSnapshot = struct
 
   let make_access formals acc_exp ~is_write loc lock thread ownership_precondition =
     let access = Access.make_field_access acc_exp ~is_write in
-    make_if_not_owned formals access lock thread ownership_precondition loc
+    (* the frontend marks the type of a load or store an atomic builtin makes through the address of
+       a global, which HIL keeps as the type of the global's base *)
+    let is_atomic =
+      match (acc_exp : AccessExpression.t) with
+      | Base (_, typ) ->
+          Typ.is_atomic typ.Typ.quals
+      | _ ->
+          false
+    in
+    make_if_not_owned ~is_atomic formals access lock thread ownership_precondition loc
 
 
   let make_container_access formals acc_exp ~is_write callee loc lock thread ownership_precondition
@@ -686,6 +701,7 @@ type t =
   ; locks: LockDomain.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
+  ; global_accesses: AccessDomain.t
   ; ownership: OwnershipDomain.t
   ; attribute_map: AttributeMapDomain.t
   ; return_alias: ReturnAliasDomain.t
@@ -698,6 +714,7 @@ let initial =
   let locks = LockDomain.initial in
   let never_returns = false in
   let accesses = AccessDomain.empty in
+  let global_accesses = AccessDomain.empty in
   let ownership = OwnershipDomain.empty in
   let attribute_map = AttributeMapDomain.empty in
   let return_alias = ReturnAliasDomain.bottom in
@@ -707,6 +724,7 @@ let initial =
   ; locks
   ; never_returns
   ; accesses
+  ; global_accesses
   ; ownership
   ; attribute_map
   ; return_alias
@@ -719,6 +737,7 @@ type summary =
   ; locks: LockDomain.t
   ; never_returns: NeverReturns.t
   ; accesses: AccessDomain.t
+  ; global_accesses: AccessDomain.t
   ; return_ownership: OwnershipAbstractValue.t
   ; return_attribute: Attribute.t
   ; return_alias: AccessExpression.t option
@@ -731,6 +750,7 @@ let empty_summary =
   ; locks= LockDomain.initial
   ; never_returns= false
   ; accesses= AccessDomain.bottom
+  ; global_accesses= AccessDomain.bottom
   ; return_ownership= OwnershipAbstractValue.unowned
   ; return_attribute= Attribute.top
   ; return_alias= None
@@ -744,6 +764,7 @@ let pp_summary fmt
     ; locks
     ; never_returns
     ; accesses
+    ; global_accesses
     ; return_ownership
     ; return_attribute
     ; return_alias
@@ -754,15 +775,16 @@ let pp_summary fmt
     "@\n\
      Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
+     Global Accesses %a @\n\
      Ownership: %a @\n\
      Return Attribute: %a @\n\
      Return Alias: %a @\n\
      Attributes: %a @\n\
      TouchesLocks: %a, UsesLocks: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
-    accesses OwnershipAbstractValue.pp return_ownership Attribute.pp return_attribute
-    (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes TouchesLocks.pp
-    touches_locks UsesLocks.pp uses_locks
+    accesses AccessDomain.pp global_accesses OwnershipAbstractValue.pp return_ownership Attribute.pp
+    return_attribute (Pp.option AccessExpression.pp) return_alias AttributeMapDomain.pp attributes
+    TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
 
 
 let pp fmt
@@ -770,6 +792,7 @@ let pp fmt
     ; locks
     ; never_returns
     ; accesses
+    ; global_accesses
     ; ownership
     ; attribute_map
     ; return_alias
@@ -778,13 +801,15 @@ let pp fmt
   F.fprintf fmt
     "Threads: %a, Locks: %a, NeverReturns: %a @\n\
      Accesses %a @\n\
+     Global Accesses %a @\n\
      Ownership: %a @\n\
      Attributes: %a @\n\
      Return Alias: %a @\n\
      TouchesLocks: %a, UsesLocks: %a @\n"
     ThreadsDomain.pp threads LockDomain.pp locks NeverReturns.pp never_returns AccessDomain.pp
-    accesses OwnershipDomain.pp ownership AttributeMapDomain.pp attribute_map ReturnAliasDomain.pp
-    return_alias TouchesLocks.pp touches_locks UsesLocks.pp uses_locks
+    accesses AccessDomain.pp global_accesses OwnershipDomain.pp ownership AttributeMapDomain.pp
+    attribute_map ReturnAliasDomain.pp return_alias TouchesLocks.pp touches_locks UsesLocks.pp
+    uses_locks
 
 
 let add_unannotated_call_access formals pname actuals loc (astate : t) =
@@ -802,6 +827,7 @@ let astate_to_summary proc_desc formals
     ; locks
     ; never_returns
     ; accesses
+    ; global_accesses
     ; ownership
     ; attribute_map
     ; return_alias
@@ -868,6 +894,7 @@ let astate_to_summary proc_desc formals
     ; locks
     ; never_returns
     ; accesses
+    ; global_accesses
     ; return_ownership
     ; return_attribute
     ; return_alias
@@ -876,7 +903,8 @@ let astate_to_summary proc_desc formals
     ; uses_locks }
 
 
-let add_access tenv formals loc ~is_write (astate : t) exp =
+let add_access ?(record_whole_global = fun ~is_write:_ _ -> true) tenv formals loc ~is_write
+    (astate : t) exp =
   let rec add_field_accesses prefix_path acc = function
     | [] ->
         acc
@@ -898,12 +926,30 @@ let add_access tenv formals loc ~is_write (astate : t) exp =
           let access_acc' = AccessDomain.add_opt snapshot_opt acc in
           add_field_accesses prefix_path' access_acc' access_list
   in
-  let accesses =
-    List.fold (HilExp.get_access_exprs exp) ~init:astate.accesses ~f:(fun acc access_expr ->
-        let base, accesses = AccessExpression.to_accesses access_expr in
-        add_field_accesses base acc accesses )
+  (* a global read or written as a whole, without a field or array step; loads and stores of an
+     [_Atomic] global are atomic *)
+  let add_whole_global_access ((var, _) as base) global_accesses =
+    match (var : Var.t) with
+    | ProgramVar pvar
+      when Pvar.is_global pvar && (not (Pvar.is_atomic pvar)) && record_whole_global ~is_write pvar
+      ->
+        let global = AccessExpression.base base in
+        let pre = OwnershipDomain.get_owned global astate.ownership in
+        AccessSnapshot.make_access formals global ~is_write loc astate.locks astate.threads pre
+        |> fun snapshot_opt -> AccessDomain.add_opt snapshot_opt global_accesses
+    | _ ->
+        global_accesses
   in
-  {astate with accesses}
+  let accesses, global_accesses =
+    List.fold (HilExp.get_access_exprs exp) ~init:(astate.accesses, astate.global_accesses)
+      ~f:(fun (accesses, global_accesses) access_expr ->
+        match AccessExpression.to_accesses access_expr with
+        | AccessExpression.Base base, [] ->
+            (accesses, add_whole_global_access base global_accesses)
+        | base, access_list ->
+            (add_field_accesses base accesses access_list, global_accesses) )
+  in
+  {astate with accesses; global_accesses}
 
 
 let add_container_access tenv formals ~is_write ret_base callee_pname actuals loc (astate : t) =
@@ -929,12 +975,12 @@ let add_container_access tenv formals ~is_write ret_base callee_pname actuals lo
       {astate with accesses; ownership}
 
 
-let add_reads_of_hilexps tenv formals exps loc astate =
-  List.fold exps ~init:astate ~f:(add_access tenv formals loc ~is_write:false)
+let add_reads_of_hilexps ?record_whole_global tenv formals exps loc astate =
+  List.fold exps ~init:astate ~f:(add_access ?record_whole_global tenv formals loc ~is_write:false)
 
 
-let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee_guard_evidence
-    ~callee_critical_helper callee_pname actuals loc (caller_astate : t) =
+let add_callee_accesses ~caller_formals ~callee_formals ~(callee_summary : summary)
+    ~callee_guard_evidence ~callee_critical_helper callee_pname actuals loc (caller_astate : t) =
   let callsite = CallSite.make callee_pname loc in
   (* precompute arrays for actuals and ownership for fast random access *)
   let actuals_array = Array.of_list_map actuals ~f:accexp_of_hilexp in
@@ -952,8 +998,11 @@ let add_callee_accesses ~caller_formals ~callee_formals ~callee_accesses ~callee
       caller_astate.threads caller_astate.locks actuals_array actuals_ownership snapshot
     |> fun snapshot_opt -> AccessDomain.add_opt snapshot_opt acc
   in
-  let accesses = AccessDomain.fold process callee_accesses caller_astate.accesses in
-  {caller_astate with accesses}
+  let accesses = AccessDomain.fold process callee_summary.accesses caller_astate.accesses in
+  let global_accesses =
+    AccessDomain.fold process callee_summary.global_accesses caller_astate.global_accesses
+  in
+  {caller_astate with accesses; global_accesses}
 
 
 let branch_never_returns () =
@@ -964,6 +1013,7 @@ let branch_never_returns () =
   ; locks= LockDomain.bottom
   ; never_returns= true
   ; accesses= AccessDomain.bottom
+  ; global_accesses= AccessDomain.bottom
   ; ownership= OwnershipDomain.empty
   ; attribute_map=
       (* this is incorrect, as there is no identity element for an inverted set *)
@@ -980,7 +1030,7 @@ let integrate_summary formals ~callee_proc_attrs ~callee_guard_evidence ~callee_
   else
     let callee_formals = FormalMap.make callee_proc_attrs in
     let astate =
-      add_callee_accesses ~caller_formals:formals ~callee_formals ~callee_accesses:summary.accesses
+      add_callee_accesses ~caller_formals:formals ~callee_formals ~callee_summary:summary
         ~callee_guard_evidence ~callee_critical_helper callee_pname actuals loc astate
     in
     let locks = LockDomain.integrate_summary ~caller_astate:astate.locks ~callee_astate:locks in

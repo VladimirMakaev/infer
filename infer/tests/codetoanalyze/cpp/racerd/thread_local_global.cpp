@@ -84,9 +84,9 @@ class MemberHolder {
 };
 thread_local Message MemberHolder::member_;
 
-// A thread-local scalar is already silent, but not because it is thread-local:
-// a global scalar reached without a field access is not reported either way.
-// shared_scalar_ok below is the control for that.
+// A thread-local scalar, read whole without any field access, is silent
+// because it is thread-local: shared_scalar_bad below is the control, the same
+// shape on a shared global, which is reported.
 class ScalarHolder {
  public:
   void write() {
@@ -107,7 +107,7 @@ class SharedScalarHolder {
     std::lock_guard<std::mutex> guard(mutex_);
     gSharedCount = 1;
   }
-  int shared_scalar_ok() { return gSharedCount; }
+  int shared_scalar_bad() { return gSharedCount; }
 
  private:
   std::mutex mutex_;

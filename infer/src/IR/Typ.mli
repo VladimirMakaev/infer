@@ -72,6 +72,10 @@ val is_restrict : type_quals -> bool
 
 val is_volatile : type_quals -> bool
 
+val is_atomic : type_quals -> bool
+(** whether the load or store with this type is done by an atomic builtin through its target
+    operand, when that is the address of a global or a pointer value; not printed *)
+
 (** types for sil (structured) expressions *)
 type t = {desc: desc; quals: type_quals}
 
@@ -163,6 +167,8 @@ val mk_ptr : ?ptr_kind:ptr_kind -> t -> t
 val set_ptr_to_const : t -> t
 
 val set_to_const : t -> t
+
+val set_to_atomic : t -> t
 
 val get_ikind_opt : t -> ikind option
 (** Get ikind if the type is integer. *)

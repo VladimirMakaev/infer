@@ -79,8 +79,10 @@ let issues_schema prefix =
 (** The procedures table holds procedure descriptions written with [Marshal], which cannot tell that
     a value was written with another layout: reading one is undefined behaviour. Change this when
     the layout of a stored procedure description changes, so that a results directory captured
-    before is rejected by the run-state check instead of being misread. *)
-let cfg_format_version = 1
+    before is rejected by the run-state check instead of being misread. Every capture database also
+    stores it as its [user_version], so that merging a capture made with another layout is refused:
+    a cached capture keeps no run state. *)
+let cfg_format_version = 2
 
 let schema_hum =
   String.concat ~sep:";\n"
@@ -149,6 +151,12 @@ let create_db location id =
   SqliteUtils.exec db ~log:"sqlite page size"
     ~stmt:(Printf.sprintf "PRAGMA page_size=%d" Config.sqlite_page_size) ;
   create_tables db id ;
+  ( match id with
+  | CaptureDatabase ->
+      SqliteUtils.exec db ~log:"capture format"
+        ~stmt:(Printf.sprintf "PRAGMA user_version=%d" cfg_format_version)
+  | AnalysisDatabase ->
+      () ) ;
   (* This should be the default but better be sure, otherwise we cannot access the database concurrently. This has to happen before setting WAL mode. *)
   SqliteUtils.exec db ~log:"locking mode=NORMAL" ~stmt:"PRAGMA locking_mode=NORMAL" ;
   ( match Config.sqlite_vfs with

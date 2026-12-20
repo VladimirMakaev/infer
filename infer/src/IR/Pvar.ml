@@ -32,7 +32,10 @@ type pvar_kind =
       ; is_const: bool
       ; is_volatile: bool
       ; is_weak: bool
-      ; is_thread_local: bool  (** private to its thread, so it cannot be shared *) }
+      ; is_thread_local: bool  (** private to its thread, so it cannot be shared *)
+      ; is_atomic: bool [@ignore]
+            (** of a C [_Atomic] type, so its loads and stores are atomic; it follows from the
+                declaration, so it is left out of comparisons and hashes *) }
       (** global variable *)
   | Seed_var  (** variable used to store the initial value of formal parameters *)
 [@@deriving compare, equal, sexp, hash, normalize]
@@ -141,6 +144,8 @@ let is_weak pv = match pv.pv_kind with Global_var {is_weak} -> is_weak | _ -> fa
 let is_thread_local pv =
   match pv.pv_kind with Global_var {is_thread_local} -> is_thread_local | _ -> false
 
+
+let is_atomic pv = match pv.pv_kind with Global_var {is_atomic} -> is_atomic | _ -> false
 
 (** Check if a pvar is the special "this" var *)
 let is_this pvar = Mangled.is_this (get_name pvar)
@@ -286,8 +291,8 @@ let mk_callee (name : Mangled.t) (proc_name : Procname.t) : t =
 (** create a global variable with the given name *)
 let mk_global ?(is_constexpr = false) ?(is_ice = false) ?(is_pod = true) ?(is_static_local = false)
     ?(is_static_global = false) ?(is_constant_array = false) ?(is_const = false)
-    ?(is_volatile = false) ?(is_weak = false) ?(is_thread_local = false) ?translation_unit
-    ?(template_args = Typ.NoTemplate) (name : Mangled.t) : t =
+    ?(is_volatile = false) ?(is_weak = false) ?(is_thread_local = false) ?(is_atomic = false)
+    ?translation_unit ?(template_args = Typ.NoTemplate) (name : Mangled.t) : t =
   { pv_hash= name_hash name
   ; pv_name= name
   ; pv_tmp_id= None
@@ -305,7 +310,8 @@ let mk_global ?(is_constexpr = false) ?(is_ice = false) ?(is_pod = true) ?(is_st
         ; is_const
         ; is_volatile
         ; is_weak
-        ; is_thread_local } }
+        ; is_thread_local
+        ; is_atomic } }
 
 
 (** create a fresh temporary variable local to procedure [pname]. for use in the frontends only! *)

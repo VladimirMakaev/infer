@@ -147,7 +147,11 @@ type type_quals =
   ; is_reference: bool
         (** on the source level - ignoring the additional references Infer's frontend adds *)
   ; is_restrict: bool
-  ; is_volatile: bool }
+  ; is_volatile: bool
+  ; is_atomic: bool [@hash.ignore]
+        (** set only on the load or store an atomic builtin makes through its target operand when
+            that is the address of a global or a pointer value; not printed, like [is_reference],
+            and left out of the hash so that the hashes of all other types stay as they were *) }
 [@@deriving compare, equal, yojson_of, sexp, hash, normalize]
 
 (** types for sil (structured) expressions *)
@@ -257,6 +261,8 @@ let is_const {is_const} = is_const
 let is_restrict {is_restrict} = is_restrict
 
 let is_volatile {is_volatile} = is_volatile
+
+let is_atomic {is_atomic} = is_atomic
 
 let escape pe = if Pp.equal_print_kind pe.Pp.kind Pp.HTML then Escape.escape_xml else Fn.id
 
@@ -445,11 +451,13 @@ let overloading_resolution = [strict_compatible_match; compatible_match]
     const T&& / T&& in binding a type const T&&/T&&, as done in the standard (13.3.3.2.3) *)
 
 let mk_type_quals ?default ?is_const ?is_reference ?is_restrict ?is_volatile () =
-  let default_ = {is_const= false; is_reference= false; is_restrict= false; is_volatile= false} in
+  let default_ =
+    {is_const= false; is_reference= false; is_restrict= false; is_volatile= false; is_atomic= false}
+  in
   let mk_aux ?(default = default_) ?(is_const = default.is_const)
       ?(is_reference = default.is_reference) ?(is_restrict = default.is_restrict)
       ?(is_volatile = default.is_volatile) () =
-    {is_const; is_reference; is_restrict; is_volatile}
+    {is_const; is_reference; is_restrict; is_volatile; is_atomic= default.is_atomic}
   in
   mk_aux ?default ?is_const ?is_reference ?is_restrict ?is_volatile ()
 
@@ -481,6 +489,8 @@ let set_ptr_to_const ({desc} as typ) =
 
 
 let set_to_const ({quals} as typ) = {typ with quals= {quals with is_const= true}}
+
+let set_to_atomic ({quals} as typ) = {typ with quals= {quals with is_atomic= true}}
 
 let mk_array ?default ?quals ?length ?stride elt : t =
   mk ?default ?quals (Tarray {elt; length; stride})

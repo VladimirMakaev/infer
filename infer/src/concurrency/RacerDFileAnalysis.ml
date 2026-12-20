@@ -653,9 +653,12 @@ let report_unsafe_access_objc_cpp accesses acc ({snapshot; procname} as reported
         (* Do not report unprotected writes for ObjC_Cpp *)
         acc
     | (Read _ | ContainerRead _) when AccessSnapshot.is_unprotected snapshot ->
-        (* unprotected read. for c++ filter out unprotected writes *)
-        let is_conflict {snapshot} =
-          AccessSnapshot.is_write snapshot && not (AccessSnapshot.is_unprotected snapshot)
+        (* unprotected read. for c++ filter out unprotected writes, and atomic writes when the read
+           is atomic too *)
+        let is_conflict {snapshot= other} =
+          AccessSnapshot.is_write other
+          && (not (AccessSnapshot.is_unprotected other))
+          && not (AccessSnapshot.is_atomic snapshot && AccessSnapshot.is_atomic other)
         in
         List.find ~f:is_conflict accesses
         |> Option.value_map ~default:acc ~f:(fun conflict ->
@@ -996,11 +999,12 @@ let protected_methods_with_locked_callers ~analyze summaries =
 (* create a map from [abstraction of a memory loc] -> accesses that
    may touch that memory loc. the abstraction of a location is an access
    path like x.f.g whose concretization is the set of memory cells
-   that x.f.g may point to during execution *)
+   that x.f.g may point to during execution; the accesses to whole globals go in a second map *)
 let make_results_table ~analyze summaries =
   let open RacerDDomain in
   let locked_protected_methods = protected_methods_with_locked_callers ~analyze summaries in
-  let aggregate_post tenv procname acc {threads; accesses; touches_locks} =
+  let aggregate_post tenv procname (acc, global_acc)
+      {threads; accesses; global_accesses; touches_locks} =
     (* report on the procedure as if its callers held the locks it requires, but leave its summary
        alone so that callers that do not hold them are reported *)
     let locks_held_on_entry = RacerDModels.num_required_capabilities ~touches_locks procname in
@@ -1011,14 +1015,14 @@ let make_results_table ~analyze summaries =
     in
     (* like a private method, since its callers carry its accesses with their lock held *)
     let drop_unprotected = Procname.Set.mem procname locked_protected_methods in
-    AccessDomain.fold
-      (fun snapshot acc ->
-        let snapshot = AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot in
-        if drop_unprotected && AccessSnapshot.is_unprotected snapshot then acc
-        else ReportMap.add {threads; snapshot; tenv; procname} acc )
-      accesses acc
+    let add snapshot acc =
+      let snapshot = AccessSnapshot.with_locks_held_on_entry locks_held_on_entry snapshot in
+      if drop_unprotected && AccessSnapshot.is_unprotected snapshot then acc
+      else ReportMap.add {threads; snapshot; tenv; procname} acc
+    in
+    (AccessDomain.fold add accesses acc, AccessDomain.fold add global_accesses global_acc)
   in
-  List.fold summaries ~init:ReportMap.empty ~f:(fun acc (procname, summary) ->
+  List.fold summaries ~init:(ReportMap.empty, ReportMap.empty) ~f:(fun acc (procname, summary) ->
       if should_report_on_proc procname then
         let tenv = Exe_env.get_proc_tenv procname in
         aggregate_post tenv procname acc summary
@@ -1201,8 +1205,14 @@ let field_access_of_report {data} =
 (* Keep the field-level reporting decisions, including issue-type and suppression filters. Only
    reports that made it into the issue log are combined, so a protected or suppressed field cannot
    acquire a warning just because another field is reported at the same call site. *)
-let combine_call_site_reports issue_log =
-  if not Config.deduplicate then issue_log
+let combine_call_site_reports ~init issue_log =
+  if not Config.deduplicate then (
+    let init = ref init in
+    IssueLog.iter issue_log ~f:(fun proc errlog ->
+        let issue_log, into = IssueLog.get_or_add ~proc !init in
+        Errlog.update into errlog ;
+        init := issue_log ) ;
+    !init )
   else
     let groups = ref CallSiteMap.empty in
     IssueLog.iter issue_log ~f:(fun procname errlog ->
@@ -1310,7 +1320,7 @@ let combine_call_site_reports issue_log =
           |> ignore ;
           issue_log
     in
-    CallSiteMap.fold emit !groups IssueLog.empty
+    CallSiteMap.fold emit !groups init
 
 
 (** Gathers results by analyzing all the methods in a file, then post-processes the results to check
@@ -1325,10 +1335,16 @@ let analyze ({InterproceduralAnalysis.analyze_file_dependency} as file_t) =
         Fn.id
   in
   let class_map = aggregate_by_class file_t in
-  Typ.Name.Map.fold
-    (fun classname methods issue_log ->
-      make_results_table ~analyze:analyze_file_dependency methods
-      |> synchronized_container_filter classname
-      |> report_unsafe_accesses ~issue_log classname )
-    class_map IssueLog.empty
-  |> combine_call_site_reports
+  let issue_log, global_issue_log =
+    Typ.Name.Map.fold
+      (fun classname methods (issue_log, global_issue_log) ->
+        let results, global_results = make_results_table ~analyze:analyze_file_dependency methods in
+        ( synchronized_container_filter classname results
+          |> report_unsafe_accesses ~issue_log classname
+        , report_unsafe_accesses ~issue_log:global_issue_log classname global_results ) )
+      class_map (IssueLog.empty, IssueLog.empty)
+  in
+  (* a whole global is not one of the fields involved at a call site: its reports are combined
+     apart, so that they neither absorb nor rename the field reports at the same call site *)
+  combine_call_site_reports ~init:IssueLog.empty issue_log
+  |> fun init -> combine_call_site_reports ~init global_issue_log
