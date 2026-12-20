@@ -91,6 +91,7 @@ DIRECT_TESTS += \
   c_topl \
   cpp_annotreach \
   cpp_bufferoverrun \
+  cpp_capture-merge-inline-function \
   cpp_frontend \
   cpp_frontend-17 \
   cpp_frontend-20 \
