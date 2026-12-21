@@ -460,11 +460,78 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
       false
 
 
+(* The declared type of the local variable [pvar] when no other variable of the procedure has its
+   name. *)
+let find_local_typ proc_desc pvar =
+  let name = Pvar.get_name pvar in
+  let has_name var_name = Mangled.equal name var_name in
+  if
+    (not (Pvar.is_local pvar))
+    || List.exists (Procdesc.get_formals proc_desc) ~f:(fun (formal, _, _) -> has_name formal)
+    || List.exists (Procdesc.get_captured proc_desc) ~f:(fun {CapturedVar.pvar= captured} ->
+        has_name (Pvar.get_name captured) )
+  then None
+  else
+    match
+      List.filter (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name= local} ->
+          has_name local )
+    with
+    | [{typ}] ->
+        Some typ
+    | _ ->
+        None
+
+
+(* The declared type of the object that [exp] names: a local variable, followed by members
+   declared in the class of the enclosing object. The frontend drops derived-to-base conversions,
+   so distinct base subobjects of an object, and their members, can have the same expression,
+   which these declarations reject. *)
+let rec find_named_object_typ tenv proc_desc (exp : Exp.t) : Typ.t option =
+  let open IOption.Let_syntax in
+  match exp with
+  | Lvar pvar ->
+      find_local_typ proc_desc pvar
+  | Lfield ({exp= obj}, field, _) -> (
+      let* (obj_typ : Typ.t) = find_named_object_typ tenv proc_desc obj in
+      match obj_typ.desc with
+      | Tstruct class_name when Typ.Name.equal class_name (Fieldname.get_class_name field) ->
+          let* ({fields} : Struct.t) = Tenv.lookup tenv class_name in
+          List.find_map fields ~f:(fun {Struct.name; typ} ->
+              Option.some_if (Fieldname.equal name field) typ )
+      | _ ->
+          None )
+  | _ ->
+      None
+
+
+let is_object_of_class class_name (typ : Typ.t) =
+  match typ.desc with Tstruct name -> Typ.Name.equal name class_name | _ -> false
+
+
+(* In a self-assignment, e.g. [x = x], there is no other object to move from: the advice to move
+   instead would be a self-move. The operands are one object when they are the same expression and
+   it names an object of the operator's class. Addresses are not compared: lowering can give
+   distinct objects one address, e.g. array elements whose indices differ by an erased
+   conversion. *)
+let is_self_assignment tenv proc_desc pname (from : Attribute.CopyOrigin.t) ~dest ~source =
+  match from with
+  | CopyAssignment Normal ->
+      Exp.equal dest source
+      && Option.exists (Procname.get_class_type_name pname) ~f:(fun class_name ->
+          Option.exists
+            (find_named_object_typ tenv proc_desc dest)
+            ~f:(is_object_of_class class_name) )
+  | CopyAssignment Thrift | CopyCtor | CopyInGetDefault | CopyToOptional ->
+      false
+
+
 let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
+    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location pname from args
     ~astates_before (astate_n, astate) =
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
+  | (dest, _) :: (source, _) :: _ when is_self_assignment tenv proc_desc pname from ~dest ~source ->
+      None
   | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
     when (not (is_cheap_to_copy integer_type_widths tenv ~source:source_typ ~target:copy_type))
          && not (NonDisjDomain.is_locked astate_n) ->
@@ -726,8 +793,8 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
           |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
         in
         add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-          ~astates_before default
+          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location pname
+          from args ~astates_before default
         |-> add_copies_to_return integer_type_widths tenv proc_desc path location from args
         (* Ignore optional copies to return value to avoid false positives w.r.t. RVO/NRVO *)
         |-> remove_optional_copies_to_return proc_desc path location pname args )
