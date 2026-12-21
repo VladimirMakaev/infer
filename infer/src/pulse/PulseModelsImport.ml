@@ -327,6 +327,14 @@ module Basic = struct
            their leaks *)
         Logging.d_printfln "Trivial destructor for class %a, not called@\n" Typ.Name.pp class_name ;
         (ok_continue astate, non_disj)
+    | Typ.Tptr ({desc= Tstruct class_name}, _)
+      when PulseOperations.std_pair_holds_descriptor class_name
+             (ValueOrigin.value deleted_arg.FuncArg.arg_payload)
+             astate ->
+        (* so is that of a [std::pair] of integers, which its assignment operators keep from being
+           trivially copyable: the descriptor such a pair holds must stay tracked *)
+        Logging.d_printfln "Trivial destructor for class %a, not called@\n" Typ.Name.pp class_name ;
+        (ok_continue astate, non_disj)
     | Typ.Tptr ({desc= Tstruct class_name}, _) -> (
       match Tenv.find_cpp_destructor analysis_data.tenv class_name with
       | None ->

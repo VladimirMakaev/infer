@@ -2232,6 +2232,39 @@ module Vector = struct
       lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
 
 
+  (* [v.swap(other)]: the vectors exchange their storage -- the internal array, the size and what is
+     known of the capacity -- so the elements, and what they own, go with it *)
+  let swap vector other ~desc : model_no_non_disj =
+   fun {path; location} astate ->
+    let<*> astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
+    let<*> astate, other_array =
+      GenericArrayBackedCollection.eval path Read location other astate
+    in
+    let<*> astate, size =
+      GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
+    in
+    let<*> astate, other_size =
+      GenericArrayBackedCollection.to_internal_size_deref path Read location other astate
+    in
+    let capacity = capacity_lower_bound vector astate in
+    let other_capacity = capacity_lower_bound other astate in
+    let<*> astate =
+      PulseOperations.write_deref_field path location ~ref:vector GenericArrayBackedCollection.field
+        ~obj:other_array astate
+    in
+    let<*> astate =
+      PulseOperations.write_deref_field path location ~ref:other GenericArrayBackedCollection.field
+        ~obj:array astate
+    in
+    let<*> astate =
+      GenericArrayBackedCollection.assign_size path location vector other_size ~desc astate
+    in
+    let<+> astate =
+      GenericArrayBackedCollection.assign_size path location other size ~desc astate
+    in
+    record_capacity vector other_capacity astate |> record_capacity other capacity
+
+
   let at ~desc vector index : model_no_non_disj =
    fun {path; location; ret} astate ->
     let event = Hist.call_event path location desc in
@@ -2885,25 +2918,82 @@ module Vector = struct
                 Ok exec )
 
 
+  (* A [std::pair] element built from a file descriptor, by [emplace_back(fd, x)] or by pushing a
+     pair: store the elements in the new last element, as the pair's constructor does, so that the
+     vector owns the descriptor until that element is removed. [None] when that does not apply (see
+     [PulseOperations.std_pair_elements_holding_descriptor]). *)
+  let construct_pair_element path location callee_procname vector (args : _ FuncArg.t list) astate =
+    let pair_elements =
+      match element_type callee_procname with
+      | Some {Typ.desc= Tstruct pair_name} ->
+          List.map args ~f:(fun {FuncArg.arg_payload; typ} -> (arg_payload, typ))
+          |> fun args ->
+          PulseOperations.std_pair_elements_holding_descriptor pair_name args astate
+          |> Option.map ~f:(fun elements -> (pair_name, elements))
+      | _ ->
+          None
+    in
+    match pair_elements with
+    | Some (pair_name, elements) ->
+        let** astate, last = last_index path location vector astate in
+        let=* astate, element =
+          GenericArrayBackedCollection.element path location vector last astate
+        in
+        Sat
+          (Ok
+             (Some
+                (PulseOperations.store_std_pair_elements path location pair_name element elements
+                   astate ) ) )
+    | None ->
+        Sat (Ok None)
+
+
+  (* the class element [pushed] is [None] for was not constructed: build it as a pair, or else keep
+     the arguments reachable from the vector so that what they own is not left without an owner *)
+  let construct_or_tie path location callee_procname vector args astate =
+    let** constructed = construct_pair_element path location callee_procname vector args astate in
+    match constructed with
+    | Some astate ->
+        Sat (Ok astate)
+    | None ->
+        tie_unconstructed_args path location vector args astate
+
+
   let push_back_common ?value vector ~vector_f ~desc : model_no_non_disj =
    fun {path; location; callee_procname; ret= ret_id, _} astate ->
     let<*> astate, pushed = read_pushed_value path location callee_procname value astate in
     let<**> astate = GenericArrayBackedCollection.increase_size path location vector ~desc astate in
     let<*> astate = reallocate_unless_reserved path location vector vector_f ~desc astate in
     let<**> astate = write_last_element path location vector pushed astate in
-    (* [pushed] is [None] for a class element whose constructor was not run: keep the argument
-       reachable from the vector, as [emplace_back] does, so that what it owns is not left
-       without an owner *)
+    (* [pushed] is [None] for a class element whose constructor was not run, as [emplace_back]
+       handles it *)
     let<++> astate =
       match (pushed, value) with
       | None, Some value ->
-          tie_unconstructed_args path location vector [value] astate
+          construct_or_tie path location callee_procname vector [value] astate
       | _ ->
           Sat (Ok astate)
     in
     PulseOperations.write_id ret_id
       (fst vector, Hist.add_call path location desc (snd vector))
       astate
+
+
+  (* whether the argument is a file descriptor or a reference to one *)
+  let passes_descriptor (arg : _ FuncArg.t) astate =
+    let value =
+      match arg.typ.Typ.desc with
+      | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+          Memory.find_edge_opt (fst arg.arg_payload) Dereference astate |> Option.map ~f:fst
+      | _ ->
+          Some (fst arg.arg_payload)
+    in
+    Option.exists value ~f:(fun value ->
+        match AddressAttributes.get_allocation_attr value astate with
+        | Some (Attribute.FileDescriptor _, _) ->
+            true
+        | _ ->
+            false )
 
 
   (* Build the new element by running its real C++ constructor on a fresh cell and hanging that
@@ -2979,8 +3069,15 @@ module Vector = struct
         let legacy =
           has_destructor_effects tenv class_name && has_pointer_members tenv class_name
         in
+        let descriptor_wrapper =
+          (* built from a file descriptor, by a class whose destruction does something, as with a
+             wrapper that closes it: whether the element keeps the descriptor is up to the
+             constructor *)
+          List.exists args ~f:(fun (arg : _ FuncArg.t) -> passes_descriptor arg astate)
+          && has_destructor_effects tenv class_name
+        in
         let supported =
-          legacy
+          legacy || descriptor_wrapper
           ||
           (* Extend construction only to implicit copies/moves of string records. Arbitrary
              user constructors, bases or members may run exception-handling code that the
@@ -3149,7 +3246,8 @@ module Vector = struct
     (* [pushed] is [None] exactly when nothing above tied anything, which for a class element is
        always *)
     let<**> astate =
-      if Option.is_none pushed then tie_unconstructed_args path location vector args astate
+      if Option.is_none pushed then
+        construct_or_tie path location callee_procname vector args astate
       else Sat (Ok astate)
     in
     (* since C++17 the new element is returned by reference *)
@@ -5793,6 +5891,10 @@ let simple_matchers =
       |> with_non_disj
     ; -"std" &:: "vector" &:: "operator=" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.assign
       |> observe_matcher ~rule:"std.vector.assign.1"
+    ; -"std" &:: "vector" &:: "swap" <>$ capt_arg_payload $+ capt_arg_payload
+      $--> Vector.swap ~desc:"std::vector::swap()"
+      |> with_non_disj
+      |> observe_matcher ~rule:"std.vector.swap.1"
     ; -"std" &:: "vector" &:: "operator[]" <>$ capt_arg_payload $+ capt_arg_payload
       $--> Vector.at ~desc:"std::vector::at()"
       |> with_non_disj

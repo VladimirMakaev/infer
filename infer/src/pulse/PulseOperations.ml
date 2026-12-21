@@ -333,6 +333,89 @@ let forget_file_descriptors_passed_by_value args astate =
           astate )
 
 
+let is_std_pair_of_integers (pair_name : Typ.Name.t) =
+  (* each element keeps an [int] value: no [bool], nor a type narrower than [int], which would
+     convert a descriptor to something else *)
+  let keeps_int (typ : Typ.t) =
+    match typ.desc with
+    | Tint (IInt | IUInt | ILong | IULong | ILongLong | IULongLong | I128 | IU128) ->
+        true
+    | _ ->
+        false
+  in
+  match pair_name with
+  | CppClass {name; template_spec_info= Template {args= [TType first_typ; TType second_typ]}} -> (
+      keeps_int first_typ && keeps_int second_typ
+      &&
+      let no_template qual = String.lsplit2 qual ~on:'<' |> Option.value_map ~default:qual ~f:fst in
+      match List.map (QualifiedCppName.to_list name) ~f:no_template with
+      | ["std"; "pair"] ->
+          true
+      | ["std"; inline_namespace; "pair"] ->
+          String.is_prefix inline_namespace ~prefix:"__"
+      | _ ->
+          false )
+  | _ ->
+      false
+
+
+let std_pair_field pair_name name = Access.FieldAccess (Fieldname.make pair_name name)
+
+let std_pair_fields pair_name pair astate =
+  let field_of name =
+    Memory.find_edge_opt pair (std_pair_field pair_name name) astate
+    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+  in
+  (field_of "first", field_of "second")
+
+
+let holding_descriptor astate = function
+  | Some ((first, _) as first_elt), Some ((second, _) as second_elt)
+    when List.exists [first; second] ~f:(fun value ->
+             match AddressAttributes.get_allocation_attr value astate with
+             | Some (FileDescriptor _, _) ->
+                 true
+             | _ ->
+                 false ) ->
+      Some (first_elt, second_elt)
+  | _ ->
+      None
+
+
+let std_pair_holds_descriptor pair_name pair astate =
+  is_std_pair_of_integers pair_name
+  && Option.is_some (holding_descriptor astate (std_pair_fields pair_name pair astate))
+
+
+let std_pair_elements_holding_descriptor pair_name args astate =
+  if not (is_std_pair_of_integers pair_name) then None
+  else
+    let value_of ((value, hist), (typ : Typ.t)) =
+      match typ.desc with
+      | Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+          Memory.find_edge_opt value Dereference astate
+      | _ ->
+          Some (value, hist)
+    in
+    match args with
+    | [first; second] ->
+        holding_descriptor astate (value_of first, value_of second)
+    | [((source, _), {Typ.desc= Tptr ({desc= Tstruct source_name}, _)})]
+      when Typ.Name.equal source_name pair_name ->
+        (* a copy or a move *)
+        holding_descriptor astate (std_pair_fields pair_name source astate)
+    | _ ->
+        None
+
+
+let store_std_pair_elements path location pair_name pair (first, second) astate =
+  let store name value astate =
+    let astate, cell = Memory.eval_edge pair (std_pair_field pair_name name) astate in
+    Memory.add_edge path cell Dereference value location astate
+  in
+  store "first" first astate |> store "second" second
+
+
 let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access mode location addr_hist
     access astate =
   let+ astate =
