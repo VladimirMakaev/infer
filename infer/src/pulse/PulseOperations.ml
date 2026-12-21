@@ -825,6 +825,35 @@ let unsigned_comparison_cases condition : Exp.t list list =
       [[condition]]
 
 
+(* A pointer this procedure obtained (a call result, a local) and found equal to a known null whose
+   history has a null constant (a null sentinel, a field set to null, a callee returning null) gets
+   that history too: on this branch the pointer is that null, and the history is what tells a null
+   dereference worth reporting from a value merely equal to zero, see [null_invalidation_of_history]
+   and [PulseReport]. A zero without such a history, eg one only compared to null, transfers
+   nothing. Neither does a pointer read from the pre-condition: that it is null is an assumption on
+   the caller's value, which is reported in callers that pass null (see [check_addr_access]). *)
+let transfer_null_provenance path location ~null ~to_ astate =
+  let null_hist = ValueOrigin.hist null in
+  let has_null_constant =
+    ValueHistory.exists null_hist ~f:(function
+      | Invalidated (ConstantDereference i, _, _) ->
+          IntLit.iszero i
+      | _ ->
+          false )
+  in
+  if
+    has_null_constant
+    && PulseArithmetic.is_known_zero astate (ValueOrigin.value null)
+    && (not (PulseArithmetic.is_known_zero astate (ValueOrigin.value to_)))
+    && not (AbductiveDomain.is_read_from_pre_cell astate (ValueOrigin.addr_hist to_))
+  then (
+    L.d_printfln "equal to a null with a null constant in its history: %a gets its history"
+      AbstractValue.pp (ValueOrigin.value to_) ;
+    AbductiveDomain.map_value_origin_history path location to_ astate ~f:(fun hist ->
+        ValueHistory.binary_op Binop.Eq hist null_hist ) )
+  else astate
+
+
 let prune pdesc path location ~condition astate =
   let rec prune_aux ~negated exp astate =
     match (exp : Exp.t) with
@@ -859,6 +888,9 @@ let prune pdesc path location ~condition astate =
                   p astate
                 |> AbductiveDomain.AddressAttributes.invalidate (ValueOrigin.addr_hist p)
                      compared_to_null location
+            | `ValueOrigin lhs, `ValueOrigin rhs when is_bop_equal ->
+                transfer_null_provenance path location ~null:rhs ~to_:lhs astate
+                |> transfer_null_provenance path location ~null:lhs ~to_:rhs
             | _ ->
                 L.d_printfln "not a comparison to null: %a %a %a (negated: %b, is_bop_equal: %b)"
                   Exp.pp exp_lhs Binop.pp bop Exp.pp exp_rhs negated is_bop_equal ;

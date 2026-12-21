@@ -461,6 +461,11 @@ val reachable_addresses_from :
   -> AbstractValue.Set.t
 (** Compute the set of abstract addresses that are reachable from given abstract addresses. *)
 
+val storage_addresses_from : AbstractValue.t Seq.t -> t -> AbstractValue.Set.t
+(** The storage of the objects at the given addresses in the post: the addresses and what they reach
+    through field and array accesses. Not through a dereference, since what an object points to is
+    not its storage, and not the indices of the array accesses, since an index is not storage. *)
+
 val get_unreachable_attributes : t -> AbstractValue.t list
 (** collect the addresses that have attributes but are unreachable in the current post-condition *)
 
@@ -656,6 +661,16 @@ end
 val add_event_to_value_origin :
   ?written:bool -> PathContext.t -> Location.t -> ValueHistory.event -> ValueOrigin.t -> t -> t
 (** [written] (default [true]) records a write to the memory cell holding the value, if any *)
+
+val map_value_origin_history :
+     ?written:bool
+  -> PathContext.t
+  -> Location.t
+  -> f:(ValueHistory.t -> ValueHistory.t)
+  -> ValueOrigin.t
+  -> t
+  -> t
+(** like [add_event_to_value_origin] for any change of the history *)
 
 val transfer_transitive_info_to_caller : Procname.t -> Location.t -> Summary.t -> t -> t
 

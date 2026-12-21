@@ -2500,6 +2500,26 @@ module PulseTransferFunctions = struct
             |> Sequence.fold ~init:astate_n ~f:(fun astate_n pvar ->
                 NonDisjDomain.set_store loc timestamp pvar astate_n )
           in
+          let astate_n =
+            (* Storing the address of a variable, as a range-based for loop does with
+               [__range = &v], lets later code read the variable through that reference, where the
+               copy checks cannot see it. Count it as a use of the variable, so that a copy of it
+               made before is not called unnecessary while the original is still read. *)
+            let rec address_of_pvar (exp : Exp.t) =
+              match exp with
+              | Lvar pvar ->
+                  Some pvar
+              | Lfield ({exp}, _, _) | Lindex (exp, _) ->
+                  address_of_pvar exp
+              | _ ->
+                  None
+            in
+            match address_of_pvar rhs_exp with
+            | Some pvar ->
+                NonDisjDomain.set_store loc timestamp pvar astate_n
+            | None ->
+                astate_n
+          in
           let astates, astate_n =
             (* globals written to are initialized first too, otherwise a later access would undo the
                write by running the initializer *)
@@ -2545,10 +2565,7 @@ module PulseTransferFunctions = struct
                             [] )
                   in
                   let owned =
-                    AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq local_roots)
-                      ~edge_filter:(function
-                        | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
-                      astate `Post
+                    AbductiveDomain.storage_addresses_from (Stdlib.List.to_seq local_roots) astate
                   in
                   not (AbstractValue.Set.mem lhs_addr owned)
             in

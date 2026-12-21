@@ -768,12 +768,7 @@ let destructor this container ~desc : model_no_non_disj =
  fun {path; location; callee_procname; analysis_data= {tenv}} astate ->
   let cause = Invalidation.StdContainer (container, Destructor) in
   let<+> astate, array = Collection.eval path NoAccess location this astate in
-  let addresses =
-    AbductiveDomain.reachable_addresses_from
-      ~edge_filter:(function Access.FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-      (Seq.return (fst array))
-      astate `Post
-  in
+  let addresses = AbductiveDomain.storage_addresses_from (Seq.return (fst array)) astate in
   (* invalidate first: the unknown effect havocs the edges to the elements, but a use-after-death
      is reported against the element address an iterator already holds, which keeps its
      invalidation *)
