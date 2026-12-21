@@ -2958,23 +2958,34 @@ module Vector = struct
           , non_disj )
         in
         let constructor =
-          let exact_reference formal actual =
-            Typ.equal_ignore_quals formal actual
-            && List.exists Typ.overloading_resolution ~f:(fun matches -> matches formal actual)
-          in
-          (* A compatible const reference can bind an rvalue, but an exact rvalue-reference
-             overload wins. Do not let method order select an undeclared copy constructor. *)
-          let comparisons =
+          let candidates = Tenv.find_cpp_constructor tenv class_name in
+          (* another allocator constructs the element with its own [construct], which may run
+             another constructor than the one C++ overload resolution selects for the arguments *)
+          match
             if has_standard_allocator callee_procname then
-              exact_reference :: Typ.overloading_resolution
-            else Typ.overloading_resolution
-          in
-          List.find_map comparisons ~f:(fun compare ->
-              List.find (Tenv.find_cpp_constructor tenv class_name) ~f:(fun proc ->
-                  (not
-                     (Option.exists (IRAttributes.load proc) ~f:(fun (attrs : ProcAttributes.t) ->
-                          attrs.is_cpp_deleted ) ) )
-                  && List.equal compare (IRAttributes.load_formal_types proc) actuals ) )
+              Basic.select_constructor class_name candidates actuals
+            else None
+          with
+          | Some _ as constructor ->
+              constructor
+          | None ->
+              let exact_reference formal actual =
+                Typ.equal_ignore_quals formal actual
+                && List.exists Typ.overloading_resolution ~f:(fun matches -> matches formal actual)
+              in
+              (* A compatible const reference can bind an rvalue, but an exact rvalue-reference
+                 overload wins. Do not let method order select an undeclared copy constructor. *)
+              let comparisons =
+                if has_standard_allocator callee_procname then
+                  exact_reference :: Typ.overloading_resolution
+                else Typ.overloading_resolution
+              in
+              List.find_map comparisons ~f:(fun compare ->
+                  List.find candidates ~f:(fun proc ->
+                      (not
+                         (Option.exists (IRAttributes.load proc)
+                            ~f:(fun (attrs : ProcAttributes.t) -> attrs.is_cpp_deleted ) ) )
+                      && List.equal compare (IRAttributes.load_formal_types proc) actuals ) )
         in
         let legacy =
           has_destructor_effects tenv class_name && has_pointer_members tenv class_name

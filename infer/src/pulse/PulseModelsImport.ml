@@ -438,12 +438,66 @@ module Basic = struct
         None
 
 
-  let call_constructor ?(model_fallback = true) class_name actuals args exp
-      ({analysis_data; dispatch_call_eval_args; path; location; ret} as model_data) astate non_disj
-      =
-    let candidates = Tenv.find_cpp_constructor analysis_data.tenv class_name in
+  (** Whether the constructors of the class may have associated constraints, which the IR does not
+      record. Only a templated entity may: a member of a class template specialization, of a class
+      nested in one, or of a local class of a function template specialization, all of whose names
+      show template arguments. *)
+  let may_be_constrained (class_name : Typ.name) =
+    match class_name with
+    | CppClass {name; template_spec_info= NoTemplate} ->
+        String.mem (QualifiedCppName.to_qual_string name) '<'
+    | _ ->
+        true
+
+
+  let select_constructor class_name constructors actuals =
+    let candidate constructor =
+      lazy
+        ( match (constructor, IRAttributes.load constructor) with
+        | _, Some {ProcAttributes.is_cpp_deleted= true} ->
+            CppOverload.Deleted
+        | ( Procname.ObjC_Cpp {template_args= NoTemplate}
+          , Some {formals= _this :: formals; reference_formals; is_clang_variadic} ) ->
+            let formal index (_, typ, _) =
+              (* [reference_formals] counts [this] *)
+              { CppOverload.typ
+              ; by_reference= List.mem reference_formals (index + 1) ~equal:Int.equal }
+            in
+            CppOverload.Signature
+              { candidate= constructor
+              ; formals= List.mapi formals ~f:formal
+              ; variadic= is_clang_variadic }
+        | _ ->
+            CppOverload.Undecided constructor )
+    in
+    match actuals with
+    | _this :: actuals when not (may_be_constrained class_name) ->
+        CppOverload.select (List.map constructors ~f:candidate) actuals
+    | _ ->
+        None
+
+
+  let resolve_constructor ?(select = true) tenv class_name actuals =
+    let candidates = Tenv.find_cpp_constructor tenv class_name in
+    match if select then select_constructor class_name candidates actuals else None with
+    | Some _ as constructor ->
+        constructor
+    | None ->
+        match_args_of_procedures Typ.overloading_resolution actuals candidates
+
+
+  let call_constructor ?(model_fallback = true) ?(select = true) ?resolved class_name actuals args
+      exp ({analysis_data; dispatch_call_eval_args; path; location; ret} as model_data) astate
+      non_disj =
+    let resolved =
+      match resolved with
+      | Some resolved ->
+          resolved
+      | None ->
+          resolve_constructor ~select analysis_data.tenv class_name actuals
+    in
     let constructor =
-      match match_args_of_procedures Typ.overloading_resolution actuals candidates with
+      match resolved with
       | None when model_fallback ->
           modelled_constructor model_data class_name actuals args
       | constructor ->

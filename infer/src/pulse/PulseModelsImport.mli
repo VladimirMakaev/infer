@@ -176,6 +176,18 @@ module Basic : sig
     -> AbductiveDomain.t
     -> AbductiveDomain.t PulseOperationResult.t
 
+  val select_constructor : Typ.name -> Procname.t list -> Typ.t list -> Procname.t option
+  (** [select_constructor class_name constructors actuals] is the constructor among the
+      [constructors] of [class_name] that C++ overload resolution selects for arguments of types
+      [actuals] (the object under construction first), when the captured signatures decide it (see
+      [CppOverload.select]); [None] otherwise, and always for a class whose constructors may have
+      constraints, which the IR does not record: one whose name shows template arguments *)
+
+  val resolve_constructor : ?select:bool -> Tenv.t -> Typ.name -> Typ.t list -> Procname.t option
+  (** [resolve_constructor tenv class_name actuals] is the constructor of [class_name] that
+      [select_constructor] selects, unless [select] is false, else the first one whose captured
+      signature binds [actuals] with [Typ.overloading_resolution] *)
+
   val modelled_constructor :
        model_data
     -> Typ.name
@@ -194,6 +206,8 @@ module Basic : sig
 
   val call_constructor :
        ?model_fallback:bool
+    -> ?select:bool
+    -> ?resolved:Procname.t option
     -> Typ.name
     -> Typ.t list
     -> ValueOrigin.t FuncArg.t list
@@ -202,9 +216,10 @@ module Basic : sig
     -> AbductiveDomain.t
     -> NonDisjDomain.t
     -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
-  (** [call_constructor class_name actuals args exp] runs the constructor of [class_name] whose
-      captured signature binds [actuals], else its model (see [modelled_constructor]) unless
-      [model_fallback] is false; it does nothing when there is neither *)
+  (** [call_constructor class_name actuals args exp] runs the constructor of [class_name] that
+      [resolve_constructor ~select] finds, or [resolved] when the caller has already resolved it,
+      else its model (see [modelled_constructor]) unless [model_fallback] is false; it does nothing
+      when there is neither *)
 
   val assert_ : (AbstractValue.t * ValueHistory.t) FuncArg.t -> model_no_non_disj
 

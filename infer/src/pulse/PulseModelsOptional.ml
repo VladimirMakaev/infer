@@ -291,8 +291,11 @@ let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
       in
       (* create the list of types of the actual arguments of the constructor *)
       let actuals = [typ; actual] in
-      Basic.call_constructor ~model_fallback class_name actuals args fake_exp model_data astate
-        non_disj
+      (* the constructor that C++ overload resolution selects is what runs only when C++ constructs
+         the payload; over an engaged optional, or one that may be, it assigns it instead, which the
+         previous selection stands for until assignment is modelled *)
+      Basic.call_constructor ~model_fallback ~select:model_fallback class_name actuals args fake_exp
+        model_data astate non_disj
   | Some _, Some _ ->
       L.d_printfln "Class not found" ;
       let<**> astate, address =
