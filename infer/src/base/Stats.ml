@@ -149,6 +149,14 @@ let jfl_name = function
       "live_lost"
   | 11 ->
       "live_skipped_fatal_applied_call"
+  | 12 ->
+      "fatal_repeat_at_apply"
+  | 13 ->
+      "fatal_repeat_at_create"
+  | 14 ->
+      "calls_with_fatal_repeat"
+  | 15 ->
+      "calls_with_two_fatal_keys"
   | 20 ->
       "procs_cap_hit"
   | 21 ->
@@ -171,6 +179,8 @@ let jfl_name = function
       "procs_summary_at_cap"
   | 30 ->
       "procs_live_skipped_fatal_applied_call"
+  | 31 ->
+      "procs_with_fatal_repeat"
   | n ->
       F.sprintf "unnamed_%d" n
 

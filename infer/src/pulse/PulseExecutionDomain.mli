@@ -76,3 +76,9 @@ type summary = AbductiveDomain.Summary.t base_t [@@deriving compare, equal, yojs
 val pp_summary : Pp.print_kind -> F.formatter -> summary -> unit
 
 val to_name : 'a base_t -> string
+
+val jfl_fatal_key : 'a base_t -> (Location.t * Procname.t option) option
+(** JFL measurement (local, uncommitted): location and callee of a Fatal exit *)
+
+val jfl_equal_fatal_key : Location.t * Procname.t option -> Location.t * Procname.t option -> bool
+(** JFL measurement (local, uncommitted) *)

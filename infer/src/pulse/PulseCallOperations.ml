@@ -1109,6 +1109,48 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
+(* JFL measurement (local, uncommitted), options C/D: keep the first Fatal exit of each key
+   (location, fatal callee) among the results of ONE call from ONE pre disjunct. Only a plain [Ok]
+   repeat is dropped (a [Recoverable] one carries errors to report). Returns the kept results, the
+   number dropped and the number of distinct keys. *)
+let jfl_dedup_fatal_exits (results : (ExecutionDomain.t, _) PulseResult.t list) =
+  let keys = ref [] in
+  let dropped = ref 0 in
+  let kept =
+    List.filter results ~f:(fun (result : _ PulseResult.t) ->
+        let key_opt, droppable =
+          match result with
+          | Ok exec ->
+              (ExecutionDomain.jfl_fatal_key exec, true)
+          | Recoverable (exec, _) ->
+              (ExecutionDomain.jfl_fatal_key exec, false)
+          | FatalError _ ->
+              (None, false)
+        in
+        match key_opt with
+        | None ->
+            true
+        | Some key ->
+            if List.exists !keys ~f:(ExecutionDomain.jfl_equal_fatal_key key) then
+              if droppable then (
+                incr dropped ;
+                false )
+              else true
+            else (
+              keys := key :: !keys ;
+              true ) )
+  in
+  (kept, !dropped, List.length !keys)
+
+
+let jfl_record_repeats ~counter n_repeats n_keys =
+  let bump = AbstractInterpreter.DisjunctiveMetadata.bump_cap in
+  if n_repeats > 0 then (
+    bump counter n_repeats ;
+    bump 14 1 ) ;
+  if n_keys >= 2 then bump 15 1
+
+
 let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
     callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
@@ -1161,10 +1203,30 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
         false
   in
   let jfl_count posts =
-    if Int.equal (Lazy.force AbstractInterpreter.jfl_mode) 0 then List.length posts
+    if not (AbstractInterpreter.jfl_live_first ()) then List.length posts
     else List.count posts ~f:(fun p -> not (jfl_post_is_fatal p))
   in
   let jfl_skipped_live = ref 0 in
+  (* JFL C/D: a callee Fatal exit whose key an applied post already has is not applied: it would
+     only add a second exit for the same call *)
+  let jfl_dedup =
+    (not path.PathContext.is_non_disj) && AbstractInterpreter.jfl_dedup_call_exits ()
+  in
+  let jfl_skipped_repeat = ref 0 in
+  let jfl_repeats_applied_exit callee_exec_state posts =
+    match ExecutionDomain.jfl_fatal_key callee_exec_state with
+    | None ->
+        false
+    | Some key ->
+        List.exists posts ~f:(fun (post : _ PulseResult.t) ->
+            match post with
+            | Ok exec | Recoverable (exec, _) ->
+                Option.exists
+                  (ExecutionDomain.jfl_fatal_key exec)
+                  ~f:(ExecutionDomain.jfl_equal_fatal_key key)
+            | FatalError _ ->
+                false )
+  in
   let posts, contradiction =
     List.fold ~init:([], None) exec_states_callee
       ~f:(fun (posts, contradiction) callee_exec_state ->
@@ -1182,6 +1244,10 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
               | Stopped _ ->
                   () ) ;
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
+          (posts, contradiction) )
+        else if jfl_dedup && jfl_repeats_applied_exit callee_exec_state posts then (
+          incr jfl_skipped_repeat ;
+          L.d_printfln "JFL: not applying a repeat of an applied Fatal exit" ;
           (posts, contradiction) )
         else (
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
@@ -1201,6 +1267,11 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
   in
   if !jfl_skipped_live > 0 && List.exists posts ~f:jfl_post_is_fatal then
     AbstractInterpreter.DisjunctiveMetadata.bump_cap 11 1 ;
+  ( if not path.PathContext.is_non_disj then
+      (* in every mode: the repeats among the applied posts (mode 0: what C would remove here),
+         plus the ones C/D did not apply *)
+      let _, n_repeats, n_keys = jfl_dedup_fatal_exits posts in
+      jfl_record_repeats ~counter:12 (n_repeats + !jfl_skipped_repeat) n_keys ) ;
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result
      directly into the non-disjunctive part of the state, which will be joined with the results from

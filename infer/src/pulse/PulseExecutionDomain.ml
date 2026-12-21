@@ -115,8 +115,37 @@ let summary_of_stopped_execution = function
       astate
 
 
+(* JFL measurement (local, uncommitted): the key options C and D deduplicate Fatal exits by. Two
+   Fatal exits with the same key ended at the same call to the same callee (a callee's exit keeps
+   the callee's location when a caller applies it). *)
+let jfl_fatal_key_of_stopped = function
+  | ExitProgram {exit= {kind= Fatal; location; fatal_callee}} ->
+      Some (location, fatal_callee)
+  | _ ->
+      None
+
+
+let jfl_fatal_key (exec : _ base_t) =
+  match exec with Stopped stopped -> jfl_fatal_key_of_stopped stopped | _ -> None
+
+
+let jfl_equal_fatal_key (loc1, callee1) (loc2, callee2) =
+  Location.equal loc1 loc2 && Option.equal Procname.equal callee1 callee2
+
+
+(* JFL: option D only: two Fatal exits with the same key are the same disjunct *)
+let jfl_same_fatal_exit_d stopped1 stopped2 =
+  Int.equal (Lazy.force AbstractInterpreter.jfl_mode) 4
+  &&
+  match (jfl_fatal_key_of_stopped stopped1, jfl_fatal_key_of_stopped stopped2) with
+  | Some key1, Some key2 ->
+      jfl_equal_fatal_key key1 key2
+  | _ ->
+      false
+
+
 let leq_stopped_execution ~lhs ~rhs =
-  phys_equal lhs rhs
+  phys_equal lhs rhs || jfl_same_fatal_exit_d lhs rhs
   ||
   match (lhs, rhs) with
   | AbortProgram {astate= astate1}, AbortProgram {astate= astate2}
@@ -215,6 +244,7 @@ let pp_summary pe fmt (exec_summary : summary) = pp_with_kind pe None fmt (exec_
 
 let equal_fast_stopped_execution exec_state1 exec_state2 =
   phys_equal exec_state1 exec_state2
+  || jfl_same_fatal_exit_d exec_state1 exec_state2
   ||
   match (exec_state1, exec_state2) with
   | ( AbortProgram {astate= astate1; diagnostic= diagnostic1}

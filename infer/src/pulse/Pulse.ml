@@ -641,7 +641,8 @@ let jfl_flush proc_desc (pre_post_list : ExecutionDomain.summary list) =
   if at_cap && n_fatal > 0 then p 28 ;
   if at_cap then p 29 ;
   if c.(11) > 0 then p 30 ;
-  if c.(0) > 0 || c.(11) > 0 || n_fatal > 0 then
+  if c.(14) > 0 then p 31 ;
+  if c.(0) > 0 || c.(11) > 0 || c.(14) > 0 || n_fatal > 0 then
     try
       let file =
         Printf.sprintf "%s/%d.tsv"
@@ -1928,7 +1929,7 @@ module PulseTransferFunctions = struct
       | None ->
           exec_states_res
     in
-    ( ( if Option.exists callee_pname ~f:IRAttributes.is_no_return then
+    ( ( if Option.exists callee_pname ~f:IRAttributes.is_no_return then (
           let ignore_leaks = not (Option.exists callee_pname ~f:is_thread_exit) in
           (* a [[noreturn]] callee with no model: its name is all we have to go on, and a name we
              do not recognise is [UnknownExit] rather than a guess *)
@@ -1942,12 +1943,21 @@ module PulseTransferFunctions = struct
                 Attribute.FailureOriginSet.empty
                 (* [force_exit_program] fills this in from the state it is about to summarise *) }
           in
-          List.filter_map exec_states_res ~f:(fun exec_state_res ->
-              (let+ exec_state = exec_state_res in
-               PulseSummary.force_exit_program ~ignore_leaks ~exit analysis_data path call_loc
-                 exec_state
-               |> SatUnsat.sat )
-              |> PulseResult.of_some )
+          let exits =
+            List.filter_map exec_states_res ~f:(fun exec_state_res ->
+                (let+ exec_state = exec_state_res in
+                 PulseSummary.force_exit_program ~ignore_leaks ~exit analysis_data path call_loc
+                   exec_state
+                 |> SatUnsat.sat )
+                |> PulseResult.of_some )
+          in
+          (* JFL measurement (local, uncommitted): every state the call produced became an exit,
+             and a callee with a body yields one per post of its summary; C/D keep one per key *)
+          if path.PathContext.is_non_disj then exits
+          else
+            let deduped, n_repeats, n_keys = PulseCallOperations.jfl_dedup_fatal_exits exits in
+            PulseCallOperations.jfl_record_repeats ~counter:13 n_repeats n_keys ;
+            if AbstractInterpreter.jfl_dedup_call_exits () then deduped else exits )
         else exec_states_res )
     , non_disj )
 

@@ -93,6 +93,12 @@ end
 val jfl_mode : int lazy_t
 (** JFL measurement (local, uncommitted) *)
 
+val jfl_live_first : unit -> bool
+(** JFL measurement (local, uncommitted): modes A and B *)
+
+val jfl_dedup_call_exits : unit -> bool
+(** JFL measurement (local, uncommitted): modes C and D *)
+
 (** In the disjunctive interpreter, the domain is a set of abstract states representing a
     disjunction between these states. The transfer functions are executed on each state in the
     disjunct independently. The join on the disjunctive state is governed by the policy described in

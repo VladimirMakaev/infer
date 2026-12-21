@@ -211,7 +211,7 @@ module DisjunctiveMetadata = struct
 
 
   (* JFL measurement (local, uncommitted): per-procedure cap-event counters *)
-  let n_cap_counters = 12
+  let n_cap_counters = 16
 
   let cap_counters =
     AnalysisGlobalState.make_dls ~init:(fun () -> Array.create ~len:n_cap_counters 0)
@@ -227,8 +227,31 @@ end
 
 (* JFL measurement (local, uncommitted): 0 = engine unchanged, 1 = option A (Fatal exits do not
    count toward the cap; they get their own cap), 2 = option B (live disjuncts first: Fatal exits
-   only fill the room the live ones leave) *)
-let jfl_mode = lazy (match Sys.getenv "JFLMODE" with Some "A" -> 1 | Some "B" -> 2 | _ -> 0)
+   only fill the room the live ones leave), 3 = option C (one Fatal exit per call: repeats of an
+   exit with the same location and fatal callee are dropped where a noreturn call creates exits
+   and where a callee's exits are applied; no cap change), 4 = option D (C, plus disjunct lists
+   treat two Fatal exits with the same location and fatal callee as equal: see
+   [PulseExecutionDomain]) *)
+let jfl_mode =
+  lazy
+    ( match Sys.getenv "JFLMODE" with
+    | Some "A" ->
+        1
+    | Some "B" ->
+        2
+    | Some "C" ->
+        3
+    | Some "D" ->
+        4
+    | _ ->
+        0 )
+
+
+(* JFL: the cap changes of A and B; every other mode leaves the caps as the engine has them *)
+let jfl_live_first () = match Lazy.force jfl_mode with 1 | 2 -> true | _ -> false
+
+(* JFL: C and D drop repeated Fatal exits at a call *)
+let jfl_dedup_call_exits () = match Lazy.force jfl_mode with 3 | 4 -> true | _ -> false
 
 (** build a disjunctive domain and transfer functions *)
 module MakeDisjunctiveTransferFunctions
@@ -354,7 +377,7 @@ struct
        are not reported as dropped: they are stopped paths, and dropping one abandons no state. *)
     let join_up_to_with_leq_mode ~limit leq ~into:lhs rhs =
       match Lazy.force jfl_mode with
-      | 0 ->
+      | 0 | 3 | 4 ->
           jfl_join ~limit leq ~into:lhs rhs
       | mode ->
           let fatal_l, live_l = List.partition_tf lhs ~f:jfl_is_fatal in
@@ -483,7 +506,7 @@ struct
 
   let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
     match Lazy.force jfl_mode with
-    | 0 ->
+    | 0 | 3 | 4 ->
         let res, nd, dropped =
           join_all_disj_astates_lim ~engine_drop:true ~limit:disjunct_limit
             ~into:(disjs_into, nd_into) astates
@@ -562,7 +585,7 @@ struct
        already recorded in the post of a node (and therefore that will stay there).  It is always
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
-    let jfl_live_mode = not (Int.equal (Lazy.force jfl_mode) 0) in
+    let jfl_live_mode = jfl_live_first () in
     let nb_pre = List.length pre_disjuncts in
     let (disjuncts, non_disj_astates), dropped, dropped_all, _, _ =
       List.foldi (List.rev pre_disjuncts)
@@ -637,7 +660,7 @@ struct
           (post_disjuncts, post_non_disjunct)
     in
     let limit =
-      if Int.equal (Lazy.force jfl_mode) 0 then disjunct_limit - List.length (fst current_post)
+      if not (jfl_live_first ()) then disjunct_limit - List.length (fst current_post)
       else disjunct_limit - jfl_count_live (fst current_post)
     in
     AnalysisState.set_remaining_disjuncts limit ;

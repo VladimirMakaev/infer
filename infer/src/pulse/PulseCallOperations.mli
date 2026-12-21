@@ -75,6 +75,14 @@ val unknown_call :
 (** performs a call to a function with no summary by optimistically havoc'ing the by-ref actuals and
     the return value as appropriate *)
 
+val jfl_dedup_fatal_exits :
+     (ExecutionDomain.t, 'err) PulseResult.t list
+  -> (ExecutionDomain.t, 'err) PulseResult.t list * int * int
+(** JFL measurement (local, uncommitted) *)
+
+val jfl_record_repeats : counter:int -> int -> int -> unit
+(** JFL measurement (local, uncommitted) *)
+
 module GlobalForStats : sig
   val init_before_call : unit -> unit
 
