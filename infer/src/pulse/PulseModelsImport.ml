@@ -27,19 +27,20 @@ type model_data =
       -> Procname.t option
       -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
   ; has_model: Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> bool
+  ; builtin_model: Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> model option
   ; path: PathContext.t
   ; callee_procname: Procname.t
   ; location: Location.t
   ; ret: Ident.t * Typ.t
   ; call_flags: CallFlags.t }
 
-type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
-
-type model =
+and model =
      model_data
   -> AbductiveDomain.t
   -> NonDisjDomain.t
   -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+
+type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
 
 type matcher = (Tenv.t * Procname.t, model, ValueOrigin.t) ProcnameDispatcher.Call.matcher
 
@@ -314,34 +315,49 @@ module Basic = struct
 
 
   let call_destructor ({FuncArg.arg_payload= _; exp; typ} as deleted_arg) : model =
-   fun ({analysis_data; dispatch_call_eval_args; path; location; ret} : model_data) astate
-       non_disj ->
+   fun ({analysis_data; dispatch_call_eval_args; builtin_model; path; location; ret} as model_data)
+       astate non_disj ->
     (* TODO: lookup dynamic type; currently not set in C++, should update model of [new] *)
+    (* this destructor call is synthesised here, not written by the programmer: a [delete]
+       expression translates to the builtin alone. Flag it as injected so that the checks keyed on
+       a destructor the programmer wrote -- the in-place invalidation in
+       [Pulse.get_explicitly_destructed_object] -- do not fire for it. The storage does not survive
+       this one anyway: [free_or_delete] invalidates it with [CppDelete] next, and that is the more
+       informative cause to report. *)
+    let call_flags : CallFlags.t = {CallFlags.default with cf_injected_destructor= true} in
     match typ.Typ.desc with
-    | Typ.Tptr (({desc= Tstruct class_name} as class_typ), _)
-      when Tenv.is_trivially_copyable analysis_data.tenv class_typ ->
-        (* a trivially copyable class has a trivial destructor, which does nothing. The type
-           environment still lists it, but the frontend translates no body for it, so dispatching
-           it would be an unknown call: its havoc would release what the object points to (e.g.
-           the [FILE] of a [std::unique_ptr<FILE>] or the members of a plain struct) and hide
-           their leaks *)
-        Logging.d_printfln "Trivial destructor for class %a, not called@\n" Typ.Name.pp class_name ;
-        (ok_continue astate, non_disj)
-    | Typ.Tptr ({desc= Tstruct class_name}, _) -> (
+    | Typ.Tptr (({desc= Tstruct class_name} as class_typ), _) -> (
       match Tenv.find_cpp_destructor analysis_data.tenv class_name with
       | None ->
           Logging.d_printfln "No destructor found for class %a@\n" Typ.Name.pp class_name ;
           (ok_continue astate, non_disj)
+      | Some destructor when Tenv.is_trivially_copyable analysis_data.tenv class_typ -> (
+        (* a trivially copyable class has a trivial destructor, which runs no code. The type
+             environment still lists it, but the frontend translates no body for it, so
+             dispatching it would be an unknown call: its havoc would release what the object
+             points to (e.g. the [FILE] of a [std::unique_ptr<FILE>] or the members of a plain
+             struct) and hide their leaks. Only a built-in model stands for it, such as the one of
+             [std::optional::~optional], which destroys the contained value of a trivially
+             copyable [std::optional<int>] too. That model is run here and nothing else: the
+             patterns of configuration options are written for functions of the program and match
+             this destructor only by accident (e.g. a free pattern freeing the object), and the
+             rest of a call, such as its unknown values, is for code that runs. *)
+        match builtin_model analysis_data.tenv destructor [deleted_arg] with
+        | None ->
+            Logging.d_printfln "Trivial destructor for class %a, not called@\n" Typ.Name.pp
+              class_name ;
+            (ok_continue astate, non_disj)
+        | Some model ->
+            Logging.d_printfln "Trivial destructor for class %a, built-in model run@\n" Typ.Name.pp
+              class_name ;
+            if Config.pulse_test_observability then
+              PulseTestObservability.call
+                ~caller:(Procdesc.get_proc_name analysis_data.proc_desc)
+                ~callee:(Some destructor) ~loc:location ~route:"model" ~reason:"selected_model" ;
+            model {model_data with callee_procname= destructor; call_flags} astate non_disj )
       | Some destructor ->
-          (* this destructor call is synthesised here, not written by the programmer: a [delete]
-             expression translates to the builtin alone. Flag it as injected so that the checks
-             keyed on a destructor the programmer wrote -- the in-place invalidation in
-             [Pulse.get_explicitly_destructed_object] -- do not fire for it. The storage does not
-             survive this one anyway: [free_or_delete] invalidates it with [CppDelete] next, and
-             that is the more informative cause to report. *)
-          let callflags : CallFlags.t = {CallFlags.default with cf_injected_destructor= true} in
-          dispatch_call_eval_args analysis_data path ret exp [deleted_arg] location callflags astate
-            non_disj (Some destructor) )
+          dispatch_call_eval_args analysis_data path ret exp [deleted_arg] location call_flags
+            astate non_disj (Some destructor) )
     | _ ->
         Logging.d_printfln "Object being deleted is not a pointer to a class, got '%a' instead@\n"
           (Typ.pp_desc (Pp.html Black))
@@ -615,18 +631,21 @@ module Basic = struct
         astate )
 
 
-  let matchers : matcher list =
+  (** [~with_config:false] leaves out the models that configuration options add *)
+  let make_matchers ~with_config : matcher list =
     let open ProcnameDispatcher.Call in
     let match_regexp_opt r_opt (_tenv, proc_name) _ =
-      Option.exists r_opt ~f:(fun r ->
+      with_config
+      && Option.exists r_opt ~f:(fun r ->
           let s = Procname.to_string proc_name in
           Str.string_match r s 0 )
     in
     let match_list config (_tenv, proc_name) _ =
-      List.mem ~equal:String.equal config (Procname.to_string proc_name)
+      with_config && List.mem ~equal:String.equal config (Procname.to_string proc_name)
     in
     let match_taint_source flag (tenv, proc_name) _ =
-      if flag then PulseTaintOperations.procedure_matches_source tenv proc_name else false
+      if with_config && flag then PulseTaintOperations.procedure_matches_source tenv proc_name
+      else false
     in
     [ -"random" <>$$--> nondet ~desc:"random"
     ; -"assert" <>$ capt_arg $--> assert_
@@ -654,4 +673,9 @@ module Basic = struct
         matcher
         |> ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist
         |> with_non_disj )
+
+
+  let matchers = make_matchers ~with_config:true
+
+  let builtin_matchers = make_matchers ~with_config:false
 end

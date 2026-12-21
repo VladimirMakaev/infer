@@ -26,6 +26,9 @@ type model_data =
       -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
   ; has_model: Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> bool
         (** whether [dispatch_call_eval_args] would run a model for this callee and arguments *)
+  ; builtin_model: Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> model option
+        (** a model for this callee and arguments, leaving out the models that configuration options
+            add, such as [--pulse-model-skip-pattern] *)
   ; path: PathContext.t
   ; callee_procname: Procname.t
   ; location: Location.t
@@ -34,13 +37,13 @@ type model_data =
         (** the [CallFlags] of the originating SIL call, including any per-call return annotations
             recovered by the frontend (see [CallFlags.cf_caller_ret_annots]) *) }
 
-type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
-
-type model =
+and model =
      model_data
   -> AbductiveDomain.t
   -> NonDisjDomain.t
   -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+
+type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
 
 val lift_model : model_no_non_disj -> model
 
@@ -227,4 +230,7 @@ module Basic : sig
     -> model_no_non_disj
 
   val matchers : matcher list
+
+  val builtin_matchers : matcher list
+  (** [matchers] without the models that configuration options add *)
 end

@@ -5516,7 +5516,7 @@ let log_message_fatal severity : model =
     ; prune_ne_int severity fatal ]
 
 
-let simple_matchers =
+let make_simple_matchers ~with_config =
   let open ProcnameDispatcher.Call in
   let is_std_string_equality (_tenv, procname) _ =
     match procname with
@@ -5555,12 +5555,14 @@ let simple_matchers =
         false
   in
   let match_nullable_fn (_tenv, proc_name) _ =
-    Option.exists Config.pulse_model_return_nullable ~f:(fun r ->
+    with_config
+    && Option.exists Config.pulse_model_return_nullable ~f:(fun r ->
         let s = Procname.to_string proc_name in
         Str.string_match r s 0 )
   in
-  map_matchers @ thrift_matchers @ condition_variable_matchers @ AbortIfFieldEquals.matchers
-  @ ReturnConstant.matchers
+  let configured matchers = if with_config then matchers else [] in
+  map_matchers @ thrift_matchers @ condition_variable_matchers
+  @ configured (AbortIfFieldEquals.matchers @ ReturnConstant.matchers)
   @ [ +is_std_string_equality &:: "operator=="
       $ capt_arg_payload_of_typ (-"std" &:: "basic_string")
       $+ capt_arg_payload_of_typ (-"std" &:: "basic_string")
@@ -6160,7 +6162,14 @@ let simple_matchers =
     ; +match_nullable_fn &::.*++> nullable_model ]
 
 
-let matchers =
+let make_matchers ~with_config =
   matchers
-  @ List.map simple_matchers
+  @ List.map
+      (make_simple_matchers ~with_config)
       ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist)
+
+
+let matchers = make_matchers ~with_config:true
+
+(* [abort_matchers] are all from a configuration option *)
+let builtin_matchers = make_matchers ~with_config:false

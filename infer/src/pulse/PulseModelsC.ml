@@ -1653,7 +1653,8 @@ module Xlib = struct
     prune_ne_zero (to_aval @@ FuncArg.arg_payload pointer) @@> lift_to_monad (free pointer)
 end
 
-let matchers : matcher list =
+(** [~with_config:false] leaves out the models that configuration options add *)
+let make_matchers ~with_config : matcher list =
   let open ProcnameDispatcher.Call in
   let open DSL.Syntax in
   let int_ptr_typ = Typ.mk_ptr StdTyp.int in
@@ -1672,7 +1673,8 @@ let matchers : matcher list =
       $+ capt_arg_payload $--> getdelim ]
   in
   let match_regexp_opt r_opt (_tenv, proc_name) _ =
-    Option.exists r_opt ~f:(fun r ->
+    with_config
+    && Option.exists r_opt ~f:(fun r ->
         let s = Procname.to_string proc_name in
         Str.string_match r s 0 )
   in
@@ -1997,3 +1999,8 @@ let matchers : matcher list =
       ; +match_regexp_opt Config.pulse_model_alloc_pattern
         &::.*--> custom_alloc_not_null "custom alloc" ]
     |> List.map ~f:(ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist) )
+
+
+let matchers = make_matchers ~with_config:true
+
+let builtin_matchers = make_matchers ~with_config:false

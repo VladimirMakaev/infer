@@ -23,3 +23,6 @@ val apply_unknown_callee_effect_on_actuals :
     the pointers to non-const and take ownership of the file descriptors passed by value *)
 
 val matchers : matcher list
+
+val builtin_matchers : matcher list
+(** [matchers] without the models that configuration options add *)

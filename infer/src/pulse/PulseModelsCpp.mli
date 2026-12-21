@@ -11,8 +11,12 @@ open PulseBasicInterface
 open PulseDomainInterface
 
 val abort_matchers : matcher list
+(** the models of [--pulse-model-abort] *)
 
 val matchers : matcher list
+
+val builtin_matchers : matcher list
+(** [matchers] without the models that configuration options add *)
 
 val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 (** whether destroying a value of this class runs anything, so that something it owns is reclaimed

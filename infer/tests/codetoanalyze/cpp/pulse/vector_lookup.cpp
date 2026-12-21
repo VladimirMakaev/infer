@@ -412,3 +412,21 @@ void foreign_allocator_changes_string_bad() {
   }
 }
 }  // namespace vector_lookup
+
+// a trivially copyable stand-in, whose destructor the model of boost::optional's matches
+namespace boost {
+template <class T>
+struct optional {
+  T value;
+};
+}  // namespace boost
+
+namespace vector_lookup {
+// deleting it runs that model, and no code of the program: the registration is still known
+void registered_then_delete_trivial_optional_ok(boost::optional<short>* o) {
+  Registry r;
+  r.add("first");
+  delete o;
+  r.find("first")->value = 1;
+}
+}  // namespace vector_lookup

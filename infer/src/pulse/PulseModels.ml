@@ -20,7 +20,27 @@ module ProcNameDispatcher = struct
       @ PulseModelsJava.matchers @ PulseModelsObjC.matchers @ PulseModelsOptional.matchers
       @ PulseModelsSmartPointers.matchers @ PulseModelsLocks.matchers @ PulseModelsRust.matchers
       @ Basic.matchers )
+
+
+  (* the same table in the same order without the models of configuration options: the matchers
+     they add ([PulseModelsCpp.abort_matchers] is all of them) and the Erlang models read from
+     files *)
+  let builtin_dispatch :
+      (Tenv.t * Procname.t, model, ValueOrigin.t) ProcnameDispatcher.Call.dispatcher =
+    ProcnameDispatcher.Call.make_dispatcher ~swift_matchers:PulseModelsSwift.matchers
+      ( FbPulseModels.matchers @ PulseModelsCSharp.matchers
+      @ PulseModelsObjC.builtin_transfer_ownership_matchers @ PulseModelsAndroid.matchers
+      @ PulseModelsBinder.matchers @ PulseModelsC.builtin_matchers @ PulseModelsCpp.builtin_matchers
+      @ PulseModelsStdContainers.matchers @ PulseModelsErlang.matchers
+      @ PulseModelsGenericArrayBackedCollection.matchers @ PulseModelsHack.matchers
+      @ PulseModelsJava.matchers @ PulseModelsObjC.builtin_matchers @ PulseModelsOptional.matchers
+      @ PulseModelsSmartPointers.matchers @ PulseModelsLocks.matchers @ PulseModelsRust.matchers
+      @ Basic.builtin_matchers )
 end
+
+let builtin_model tenv proc_name args =
+  ProcNameDispatcher.builtin_dispatch (tenv, proc_name) proc_name args
+
 
 let dispatch tenv proc_name args =
   match ProcNameDispatcher.dispatch (tenv, proc_name) proc_name args with

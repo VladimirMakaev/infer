@@ -270,18 +270,19 @@ let call_objc_block FuncArg.{arg_payload= block_ptr_hist; typ} actuals : model =
       (res, non_disj)
 
 
-let transfer_ownership_matchers : matcher list =
+let make_transfer_ownership_matchers ~with_config : matcher list =
   let open ProcnameDispatcher.Call in
+  let configured option = if with_config then option else [] in
   let transfer_ownership_namespace_matchers =
     List.map
       ~f:(fun (namespace, m) ->
         -namespace &:: m $ capt_arg_payload $+...$--> CoreFoundation.cf_bridging_release )
-      Config.pulse_model_transfer_ownership_namespace
+      (configured Config.pulse_model_transfer_ownership_namespace)
   in
   let transfer_ownership_name_matchers =
     List.map
       ~f:(fun m -> -m $ capt_arg_payload $+...$--> CoreFoundation.cf_bridging_release)
-      Config.pulse_model_transfer_ownership
+      (configured Config.pulse_model_transfer_ownership)
   in
   ( -"NSString" &:: "initWithBytesNoCopy:length:encoding:freeWhenDone:" <>$ any_arg
   $+ capt_arg_payload $+ any_arg $+ any_arg $+ any_arg $--> init_with_bytes_free_when_done )
@@ -294,6 +295,10 @@ let transfer_ownership_matchers : matcher list =
       |> ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist
       |> ProcnameDispatcher.Call.map_matcher ~f:lift_model )
 
+
+let transfer_ownership_matchers = make_transfer_ownership_matchers ~with_config:true
+
+let builtin_transfer_ownership_matchers = make_transfer_ownership_matchers ~with_config:false
 
 (* Model the "framework retains a block" shape for ObjC framework APIs:
    a fresh holder strongly retains [captured_env] (the heap-copied ObjC
@@ -398,13 +403,15 @@ let copy_list_with_count out_count : model =
     ; (fresh_nonneg () >>= set_out_count) @@> assign_ret @= fresh () ]
 
 
-let matchers : matcher list =
+(** [~with_config:false] leaves out the models that configuration options add *)
+let make_matchers ~with_config : matcher list =
   let open ProcnameDispatcher.Call in
   let with_nullability_annotations name _ proc_name =
     Config.pulse_nullability_annotations && String.equal proc_name name
   in
   let match_regexp_opt r_opt (_tenv, proc_name) _ =
-    Option.exists r_opt ~f:(fun r ->
+    with_config
+    && Option.exists r_opt ~f:(fun r ->
         let s = Procname.to_string proc_name in
         Str.string_match r s 0 )
   in
@@ -693,3 +700,8 @@ let matchers : matcher list =
       matcher
       |> ProcnameDispatcher.Call.contramap_arg_payload ~f:ValueOrigin.addr_hist
       |> ProcnameDispatcher.Call.map_matcher ~f:lift_model )
+
+
+let matchers = make_matchers ~with_config:true
+
+let builtin_matchers = make_matchers ~with_config:false

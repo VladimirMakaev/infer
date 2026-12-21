@@ -11,7 +11,13 @@ open PulseModelsImport
 
 val matchers : matcher list
 
+val builtin_matchers : matcher list
+(** [matchers] without the models that configuration options add *)
+
 val transfer_ownership_matchers : matcher list
+
+val builtin_transfer_ownership_matchers : matcher list
+(** [transfer_ownership_matchers] without the models that configuration options add *)
 
 val object_at :
      AbstractValue.t * ValueHistory.t

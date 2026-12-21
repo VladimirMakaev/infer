@@ -103,3 +103,39 @@ void tmpl_zero_arity_control_bad() {
     *p = 1;
   }
 }
+
+// ---------------- a trivial destructor named like a pattern ----------------
+//
+// `delete` does not call the destructor of a trivially copyable class, which does nothing. The
+// patterns are for functions of the program: one matching that destructor's name must not make
+// the delete a free or an allocation.
+
+namespace hw {
+struct close_record {
+  int id;
+};
+struct open_session_record {
+  int id;
+};
+struct close_buffer {
+  int* data;
+};
+} // namespace hw
+
+// the free pattern matches hw::close_record::~close_record
+void delete_close_record_ok() {
+  hw::close_record* r = new hw::close_record{1};
+  delete r;
+}
+
+// the alloc pattern matches hw::open_session_record::~open_session_record
+void delete_open_session_record_ok() {
+  hw::open_session_record* r = new hw::open_session_record{1};
+  delete r;
+}
+
+// TP control: what the deleted object points to leaks
+void delete_close_buffer_leaks_member_bad() {
+  hw::close_buffer* b = new hw::close_buffer{new int(1)};
+  delete b;
+}
