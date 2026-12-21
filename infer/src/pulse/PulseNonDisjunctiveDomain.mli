@@ -58,6 +58,10 @@ val has_dropped_disjuncts : t -> bool
 (** the analysis abandoned states in this procedure, so what it did not see is not evidence of
     absence *)
 
+val get_dropped_at : t -> Procdesc.IdSet.t
+(** the nodes where the analysis of this procedure abandoned states; a callee that abandoned some of
+    its own does not count *)
+
 val pp_with_kind : Pp.print_kind -> F.formatter -> t -> unit
 
 type summary
@@ -110,6 +114,12 @@ val mark_intermediate_with_moved_source : Var.t -> t -> t
 (** Do not report the intermediate copy held by this variable: the object its source was copied from
     is moved from after the copy, so moving at the copy would empty the source before the later move
     reads it. *)
+
+val mark_intermediates_with_used_source :
+  ?except:(Var.t -> bool) -> AbstractValue.t list -> AbductiveDomain.t -> t -> t
+(** [astate] uses [addresses] now: do not report an intermediate copy that this path made from one
+    of them earlier, unless [except] holds for the variable holding the copy. Addresses are those of
+    the state before the instruction. *)
 
 val add_field : Fieldname.t -> source_addr_opt:AbstractValue.t option -> copy_spec_t -> t -> t
 
