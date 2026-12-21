@@ -4822,6 +4822,46 @@ let abort_matchers : matcher list =
   |> List.map ~f:(ProcnameDispatcher.Call.map_matcher ~f:lift_model)
 
 
+(** [std::in_range<R>(t)] is true when the range of [t]'s type is inside the range of [R]. Only the
+    types the template is instantiated with decide it, never the value of [t]: an integer constant
+    may not be the program's value, because the translation drops conversions to [bool] and
+    floating-point conversions. A call the types do not decide is not modelled here, so it stays a
+    call to the callee's summary or an unknown call. *)
+module DecidedByTypes = struct
+  let range (typ : Typ.t) =
+    match typ.desc with
+    | Tint IBool ->
+        None
+    | Tint ikind ->
+        PulseContext.integer_widths ()
+        |> Option.map ~f:(fun widths -> IntegerWidths.range_of_ikind widths ikind)
+    | _ ->
+        None
+
+
+  let in_range result_typ typ : model option =
+    match (range result_typ, range typ) with
+    | Some (lower, upper), Some (typ_lower, typ_upper)
+      when Z.leq lower typ_lower && Z.leq typ_upper upper ->
+        let open PulseModelsDSL.Syntax in
+        Some (start_model @@ fun () -> int 1 >>= assign_ret)
+    | _ ->
+        None
+
+
+  let dispatch =
+    let dispatch =
+      let open ProcnameDispatcher.Call in
+      make_dispatcher
+        (List.map
+           ~f:(contramap_arg_payload ~f:ValueOrigin.addr_hist)
+           [-"std" &:: "in_range" < capt_typ &+ capt_typ >$ any_arg $--> in_range] )
+    in
+    fun proc_name args -> dispatch () proc_name args |> Option.join
+end
+
+let decided_by_types = DecidedByTypes.dispatch
+
 module Pair = struct
   let make_pair type1 type2 value1 value2 (return_param, _) : model_no_non_disj =
     let make_pair_field =

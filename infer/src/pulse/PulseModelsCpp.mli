@@ -20,6 +20,10 @@ val has_destructor_effects : Tenv.t -> Typ.Name.t -> bool
 
 val preserves_string_proofs : Tenv.t -> Procname.t -> bool
 
+val decided_by_types : Procname.t -> ValueOrigin.t FuncArg.t list -> model option
+(** the model of a call to [std::in_range] that the types it is instantiated with decide, [None] for
+    every other call *)
+
 module InitializerList : sig
   val is_type : Typ.t -> bool
 
