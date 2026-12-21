@@ -180,4 +180,34 @@ int changed_after_decode_ok(int input) {
   }
   return result;
 }
+
+// the decoder writes constants converted to a narrower signed type that keeps their values
+bool decode_narrowed_int(int input, int* output) {
+  if (input < 0) {
+    return false;
+  }
+  if (input == 0) {
+    *output = static_cast<signed char>(1);
+  } else {
+    *output = static_cast<signed char>(2);
+  }
+  return true;
+}
+
+int int_output_from_narrowed_constants_bad(int input) {
+  int value;
+  if (!decode_narrowed_int(input, &value)) {
+    return -1;
+  }
+  int result = 3; // dead: the decoder writes only the constants 1 and 2
+  switch (value) {
+    case 1:
+      result = 0;
+      break;
+    case 2:
+      result = 1;
+      break;
+  }
+  return result;
+}
 } // namespace output_switch

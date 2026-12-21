@@ -605,17 +605,21 @@ let rec int_constant_value ~wrap (exp : Exp.t) =
 
 
 (** the integer constant [exp] converted to [ikind], when the analyses would otherwise compute
-    another value for it *)
+    another value for it, or [exp] itself when the conversion to a signed [ikind] does not change
+    it. A conversion to an unsigned [ikind] that keeps the value stays a cast: the analyses use
+    casts to unsigned types as the points where they bring values back into range. *)
 let converted_int_constant integer_type_widths ikind exp =
   let open IOption.Let_syntax in
   let* value = int_constant_value ~wrap:(Some integer_type_widths) exp in
   let* naive_value = int_constant_value ~wrap:None exp in
   let converted = wrap_to_ikind integer_type_widths ikind value in
-  if Z.equal converted naive_value then None
-  else Some (Exp.Const (Cint (IntLit.of_big_int converted)))
+  if not (Z.equal converted naive_value) then Some (Exp.Const (Cint (IntLit.of_big_int converted)))
+  else if Typ.ikind_is_unsigned ikind then None
+  else Some exp
 
 
-(** whether converting a value of type [typ] to [cast_typ] can change it *)
+(** whether converting a value of type [typ] to [cast_typ] can change it: the range of [cast_typ]
+    does not contain that of [typ] *)
 let is_lossy_integral_cast integer_type_widths typ cast_typ =
   match (Typ.get_ikind_opt typ, Typ.get_ikind_opt cast_typ) with
   | Some ikind, Some cast_ikind ->
@@ -638,6 +642,9 @@ let cast_operation_of_kind ?objc_bridge_cast_kind integer_type_widths cast_kind
       ([], (Exp.Cast (cast_typ, exp), cast_typ))
   | `IntegralCast
     when Typ.is_unsigned_int cast_typ || is_lossy_integral_cast integer_type_widths typ cast_typ ->
+      (* a conversion to an unsigned type stays even when it keeps every value: Pulse wraps a
+         constant operand into the range of the type, which keeps unsigned results such as [~x] in
+         range *)
       ([], (Exp.Cast (cast_typ, exp), cast_typ))
   | `BitCast | `IntegralCast | `IntegralToBoolean ->
       (* This is treated as a nop by returning the same expressions exps*)
