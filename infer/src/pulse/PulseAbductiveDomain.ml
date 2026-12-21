@@ -1311,6 +1311,49 @@ module Internal = struct
       AbstractValue.Set.diff addresses roots
 
 
+  (** [v] is the address of a field or array element of an object whose own address is required to
+      be valid, and so not null, in the precondition: [v] is that address plus an offset and cannot
+      be null either. Unlike the frame and live-allocation sets this covers objects reached through
+      parameters or unknown calls. The requirement is what counts, not the edge: a modelled buffer
+      offset makes such an edge without checking its base, which may be null (the data of an empty
+      [std::span] over [nullptr]). *)
+  let is_sub_object_of_valid_object astate v =
+    Language.supports_pointer_arithmetic (Language.get_language ())
+    &&
+    (* edge destinations are only rewritten for summaries, so compare representatives *)
+    let repr w = Formula.get_var_repr astate.path_condition w in
+    let v = repr v in
+    let is_sub_object_edge (access, (dest, _)) =
+      ( match (access : RawMemory.Access.t) with
+        | FieldAccess field ->
+            not (Fieldname.is_internal field)
+        | ArrayAccess _ ->
+            true
+        | Dereference ->
+            false )
+      && AbstractValue.equal (repr dest) v
+    in
+    let is_required_non_null src =
+      match SafeAttributes.get_must_be_valid (CanonValue.canon' astate src) astate with
+      | Some (_, _, reason) ->
+          Invalidation.is_relevant_for_reason reason (ConstantDereference IntLit.zero)
+      | None ->
+          false
+    in
+    let has_edge_to_v heap =
+      RawMemory.exists
+        (fun src edges ->
+          (* an element at offset zero can be the object itself, and then the requirement on the
+             object is the very access whose null branch is in question *)
+          (not (AbstractValue.equal (repr src) v))
+          && RawMemory.Edges.exists edges ~f:is_sub_object_edge
+          && is_required_non_null src )
+        heap
+    in
+    has_edge_to_v (astate.post :> BaseDomain.t).heap
+    || has_edge_to_v (astate.pre :> BaseDomain.t).heap
+
+
   let check_new_eqs (eqs : Formula.new_eq list) =
     let module V = struct
       module K = struct
@@ -1434,6 +1477,15 @@ module Internal = struct
                    the path because we won't be able to give a sensible error *)
                 let reason () =
                   F.asprintf "Not clear why %a should be allocated in the first place, giving up"
+                    AbstractValue.pp v
+                in
+                Stop (Unsat {reason; source= __POS__})
+            | Some _ when is_sub_object_of_valid_object astate v ->
+                (* unlike a parameter, which the latent issue is about, no caller can make this
+                   address null: the object it lies in is already required to be valid *)
+                let reason () =
+                  F.asprintf
+                    "CONTRADICTION: %a = 0 but is the address of a sub-object of a valid object"
                     AbstractValue.pp v
                 in
                 Stop (Unsat {reason; source= __POS__})
