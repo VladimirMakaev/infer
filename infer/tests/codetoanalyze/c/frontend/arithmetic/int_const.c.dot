@@ -19,4 +19,48 @@ digraph cfg {
 	
 
 	 "main#703c4cc76fc8619d9e6db15cf7bb.e03e02b382fad7d1_5" -> "main#703c4cc76fc8619d9e6db15cf7bb.e03e02b382fad7d1_4" ;
+"negated_bool_conversion.6335898c0b9bae50_1" [label="1: Start negated_bool_conversion\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "negated_bool_conversion.6335898c0b9bae50_1" -> "negated_bool_conversion.6335898c0b9bae50_3" ;
+"negated_bool_conversion.6335898c0b9bae50_2" [label="2: Exit negated_bool_conversion \n  " color=yellow style=filled]
+	
+
+"negated_bool_conversion.6335898c0b9bae50_3" [label="3:  Return Stmt \n   *&return:unsigned int=-(unsigned int)2 [line 29, column 42]\n " shape="box"]
+	
+
+	 "negated_bool_conversion.6335898c0b9bae50_3" -> "negated_bool_conversion.6335898c0b9bae50_2" ;
+"signed_complement.b3b5d20f38d06860_1" [label="1: Start signed_complement\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "signed_complement.b3b5d20f38d06860_1" -> "signed_complement.b3b5d20f38d06860_3" ;
+"signed_complement.b3b5d20f38d06860_2" [label="2: Exit signed_complement \n  " color=yellow style=filled]
+	
+
+"signed_complement.b3b5d20f38d06860_3" [label="3:  Return Stmt \n   *&return:int=~0 [line 27, column 27]\n " shape="box"]
+	
+
+	 "signed_complement.b3b5d20f38d06860_3" -> "signed_complement.b3b5d20f38d06860_2" ;
+"unsigned_complement_of_cast.68e992137a4a5c92_1" [label="1: Start unsigned_complement_of_cast\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "unsigned_complement_of_cast.68e992137a4a5c92_1" -> "unsigned_complement_of_cast.68e992137a4a5c92_3" ;
+"unsigned_complement_of_cast.68e992137a4a5c92_2" [label="2: Exit unsigned_complement_of_cast \n  " color=yellow style=filled]
+	
+
+"unsigned_complement_of_cast.68e992137a4a5c92_3" [label="3:  Return Stmt \n   *&return:unsigned long=18446744073709551615 [line 25, column 47]\n " shape="box"]
+	
+
+	 "unsigned_complement_of_cast.68e992137a4a5c92_3" -> "unsigned_complement_of_cast.68e992137a4a5c92_2" ;
+"unsigned_negation.196048ab2d19d01b_1" [label="1: Start unsigned_negation\nFormals: \nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "unsigned_negation.196048ab2d19d01b_1" -> "unsigned_negation.196048ab2d19d01b_3" ;
+"unsigned_negation.196048ab2d19d01b_2" [label="2: Exit unsigned_negation \n  " color=yellow style=filled]
+	
+
+"unsigned_negation.196048ab2d19d01b_3" [label="3:  Return Stmt \n   *&return:unsigned int=4294967295 [line 23, column 36]\n " shape="box"]
+	
+
+	 "unsigned_negation.196048ab2d19d01b_3" -> "unsigned_negation.196048ab2d19d01b_2" ;
 }

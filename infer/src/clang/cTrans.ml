@@ -4785,6 +4785,10 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       CArithmetic_trans.unary_operation_instruction context.translation_unit_context
         unary_operator_info sil_e' ret_typ sil_loc
     in
+    let exp_op =
+      CTrans_utils.unsigned_unop_constant context.translation_unit_context.integer_type_widths
+        ~operand:stmt exp_op
+    in
     let unary_op_control = {empty_control with instrs= instr_op} in
     let all_control = [res_trans_stmt.control; unary_op_control] in
     PriorityNode.compute_controls_to_parent trans_state_pri sil_loc UnaryOperator stmt_info

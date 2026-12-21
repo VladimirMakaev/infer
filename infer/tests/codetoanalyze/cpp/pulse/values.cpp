@@ -114,18 +114,14 @@ void function_empty_range_interproc_ok() {
   find_first_non_space(x);
 }
 
-// Integer arithmetic is unbounded in the solver. Abstaining at a representation
-// limit preserves the path, exposing this existing unsigned-wraparound FP.
-void FP_int_over_cap_ok() {
+// Unsigned arithmetic on constants wraps modulo 2^64.
+void int_over_cap_ok() {
   unsigned long one = 1;
   // 2^(63+63+3) + 2*2^(63+3) + 1*8 = 2^129 + 2^67 + 8 = 8 mod 2^64
-  // this is convoluted to escape various simplifications from Z that would
-  // avoid the false positive
+  // this is convoluted to escape various simplifications from Z
   unsigned long x = ((one << 62) * 2 + 1) * ((one << 62) * 2 + 1) * 8;
   unsigned long y = ((one << 62) * 2 + 1) * ((one << 62) * 2 + 1) * 8;
-  // In C both conditions are false. The solver does not wrap x to 8, so the
-  // second condition can produce a false positive. A representation limit must
-  // not hide it by declaring the entire path infeasible.
+  // In C both conditions are false: x is 8.
   if (x == y + 1 || x != 8) {
     int* p = nullptr;
     *p = 42;

@@ -19,3 +19,11 @@ int main() {
 
   return 0;
 }
+
+unsigned int unsigned_negation() { return -1u; }
+
+unsigned long unsigned_complement_of_cast() { return ~(unsigned long)0; }
+
+int signed_complement() { return ~0; }
+
+unsigned int negated_bool_conversion() { return -(unsigned)(_Bool)2; }

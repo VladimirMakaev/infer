@@ -697,7 +697,7 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
       let unop_addr = AbstractValue.mk_fresh () in
       let++ astate, unop_addr = PulseArithmetic.eval_unop unop_addr unop addr astate in
       (astate, ValueOrigin.Unknown (unop_addr, hist))
-  | BinOp (bop, e_lhs, e_rhs) ->
+  | BinOp (bop, e_lhs, e_rhs) -> (
       let** astate, (addr_lhs, hist_lhs) = eval path Read location e_lhs astate in
       let** astate, (addr_rhs, hist_rhs) = eval path Read location e_rhs astate in
       let binop_addr = AbstractValue.mk_fresh () in
@@ -714,7 +714,17 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
         | _ ->
             astate
       in
-      (astate, ValueOrigin.Unknown (binop_addr, ValueHistory.binary_op bop hist_lhs hist_rhs))
+      let value_origin =
+        ValueOrigin.Unknown (binop_addr, ValueHistory.binary_op bop hist_lhs hist_rhs)
+      in
+      (* unsigned arithmetic is modulo 2^N: a constant result is wrapped to its type as an integral
+         cast would be, e.g. [UINT_MAX + 1u] is 0; other results stay unbounded *)
+      match (bop : Binop.t) with
+      | (PlusA (Some ikind) | MinusA (Some ikind) | Mult (Some ikind))
+        when Typ.ikind_is_unsigned ikind ->
+          eval_integral_cast (Typ.mk (Tint ikind)) value_origin astate
+      | _ ->
+          (astate, value_origin) )
   | Exn exp ->
       eval_to_value_origin path Read location exp astate
   | Sizeof {nbytes= Some n} ->

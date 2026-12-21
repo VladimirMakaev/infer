@@ -615,6 +615,114 @@ let converted_int_constant integer_type_widths ikind exp =
   else Some (Exp.Const (Cint (IntLit.of_big_int converted)))
 
 
+(** whether the integer type is translated to an integer kind of the same width and signedness: not
+    [bool], nor [wchar_t] (16 bits with [-fshort-wchar], always translated as 32), nor the other
+    approximated builtin types, enums or [_BitInt] *)
+let is_exactly_translated_integer_type (qual_type : Clang_ast_t.qual_type) =
+  match CAst_utils.get_desugared_type qual_type.qt_type_ptr with
+  | Some
+      (Clang_ast_t.BuiltinType
+         ( _
+         , ( `Char_S
+           | `Char_U
+           | `SChar
+           | `UChar
+           | `Char8
+           | `Short
+           | `UShort
+           | `Char16
+           | `Int
+           | `UInt
+           | `Char32
+           | `Long
+           | `ULong
+           | `LongLong
+           | `ULongLong
+           | `Int128
+           | `UInt128 ) ) ) ->
+      true
+  | _ ->
+      false
+
+
+(** whether [stmt] is an integer constant whose translation keeps the value of every conversion in
+    it: literals and enumerators under parentheses, [+], [-], [~] and integral or no-op casts to
+    exactly translated integer types; the translation erases other conversions, e.g. it keeps 2 for
+    [(bool)2] and 16777217 for [(int)(float)16777217]. Looks at most [fuel] nodes deep. *)
+let rec is_exact_int_constant_expr ~fuel (stmt : Clang_ast_t.stmt) =
+  let exact stmt = is_exact_int_constant_expr ~fuel:(fuel - 1) stmt in
+  fuel > 0
+  &&
+  match stmt with
+  | `IntegerLiteral _ ->
+      true
+  | `ParenExpr (_, [stmt], _)
+  | `ConstantExpr (_, [stmt], _, _)
+  | `UnaryOperator (_, [stmt], _, {uoi_kind= `Plus | `Minus | `Not}) ->
+      exact stmt
+  | `ImplicitCastExpr (_, [stmt], {ei_qual_type}, {cei_cast_kind= `IntegralCast | `NoOp}, _)
+  | `CStyleCastExpr (_, [stmt], {ei_qual_type}, {cei_cast_kind= `IntegralCast | `NoOp}, _)
+  | `CXXFunctionalCastExpr (_, [stmt], {ei_qual_type}, {cei_cast_kind= `IntegralCast | `NoOp}, _)
+  | `CXXStaticCastExpr (_, [stmt], _, {cei_cast_kind= `IntegralCast | `NoOp}, ei_qual_type, _) ->
+      is_exactly_translated_integer_type ei_qual_type && exact stmt
+  | `DeclRefExpr (_, _, _, {drti_decl_ref= Some {dr_kind= `EnumConstant; dr_decl_pointer}}) ->
+      is_exact_enumerator ~fuel:(fuel - 1) dr_decl_pointer
+  | _ ->
+      false
+
+
+and is_exact_enumerator ~fuel decl_pointer =
+  fuel > 0
+  &&
+  match CAst_utils.get_decl decl_pointer with
+  | Some (Clang_ast_t.EnumConstantDecl (_, _, _, {ecdi_init_expr= Some init})) ->
+      is_exact_int_constant_expr ~fuel:(fuel - 1) init
+  | Some (Clang_ast_t.EnumConstantDecl (_, _, _, {ecdi_init_expr= None})) -> (
+    (* the previous enumerator plus one, or zero for the first *)
+    match CAst_utils.get_enum_constant_exp_exn decl_pointer with
+    | None, _ ->
+        true
+    | Some previous, _ ->
+        is_exact_enumerator ~fuel:(fuel - 1) previous
+    | exception (Not_found_s _ | Stdlib.Not_found) ->
+        false )
+  | _ ->
+      false
+
+
+let unop_fold_fuel = 16
+
+let unsigned_unop_constant integer_type_widths ~operand (exp : Exp.t) =
+  let fold unop e ikind =
+    let open IOption.Let_syntax in
+    let* operation =
+      match (unop : Unop.t) with Neg -> Some Z.neg | BNot -> Some Z.lognot | LNot -> None
+    in
+    let* value =
+      match (e : Exp.t) with
+      | Const (Cint i) ->
+          Some (IntLit.to_big_int i)
+      | Cast ({desc= Tint cast_ikind}, Const (Cint i)) when not (Typ.equal_ikind cast_ikind IBool)
+        ->
+          (* an integral cast that the translation keeps, e.g. [(unsigned long)0] *)
+          Some (wrap_to_ikind integer_type_widths cast_ikind (IntLit.to_big_int i))
+      | _ ->
+          None
+    in
+    let unwrapped = operation value in
+    let converted = wrap_to_ikind integer_type_widths ikind unwrapped in
+    if Z.equal converted unwrapped || not (is_exact_int_constant_expr ~fuel:unop_fold_fuel operand)
+    then None
+    else Some (Exp.Const (Cint (IntLit.of_big_int converted)))
+  in
+  match exp with
+  | UnOp (unop, e, Some {desc= Tint ikind})
+    when Typ.ikind_is_unsigned ikind && not (Typ.equal_ikind ikind IBool) ->
+      fold unop e ikind |> Option.value ~default:exp
+  | _ ->
+      exp
+
+
 (** whether converting a value of type [typ] to [cast_typ] can change it *)
 let is_lossy_integral_cast integer_type_widths typ cast_typ =
   match (Typ.get_ikind_opt typ, Typ.get_ikind_opt cast_typ) with

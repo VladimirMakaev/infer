@@ -122,6 +122,12 @@ val dereference_value_from_result :
 (** Given a [trans_result], create a temporary variable with dereferenced value of an expression
     assigned to it *)
 
+val unsigned_unop_constant : IntegerWidths.t -> operand:Clang_ast_t.stmt -> Exp.t -> Exp.t
+(** for [exp] translating [-] or [~] with an unsigned result, of the integer constant [operand]: the
+    constant with the value in C when the analyses, which do not wrap the result to its type, would
+    compute another value ([~0u] would be -1); [exp] otherwise. Only when the translation of
+    [operand] keeps the value of every conversion in it. *)
+
 val cast_operation :
      ?objc_bridge_cast_kind:Clang_ast_t.obj_c_bridge_cast_kind
   -> IntegerWidths.t
