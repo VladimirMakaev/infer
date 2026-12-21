@@ -2441,6 +2441,21 @@ let is_retained_standard_fd (allocator : Attribute.allocator) addr astate =
       false
 
 
+(** whether a leak of what [allocator] allocated has an enabled issue type (as in
+    [PulseDiagnostic.get_issue_type] for [ResourceLeak]) *)
+let leak_issue_type_enabled (allocator : Attribute.allocator) =
+  match allocator with
+  | CMalloc | CustomMalloc _ | CRealloc | CustomRealloc _ ->
+      IssueType.pulse_memory_leak_c.enabled
+  | CppNew | CppNewArray ->
+      IssueType.pulse_memory_leak_cpp.enabled
+  | FileDescriptor _ ->
+      IssueType.pulse_resource_leak.enabled
+  | JavaResource _ | CSharpResource _ | ObjCAlloc | SwiftAlloc | Awaitable | HackBuilderResource _
+    ->
+      true
+
+
 let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
   let reaches_into addr addrs astate =
     CanonValue.Set.mem addr addrs
@@ -2476,6 +2491,12 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
           "not a leak: %a is one of the process's standard descriptors on this path" CanonValue.pp
           addr ;
         Ok ()
+    | Some (allocator, _trace) when Config.filtering && not (leak_issue_type_enabled allocator) ->
+        (* only one leak is reported per state: one whose issue type is disabled must not hide
+           the next one, e.g. a leaked struct holding a leaked descriptor *)
+        L.d_printfln ~color:Orange "not reported: the leak issue type of %a is disabled"
+          CanonValue.pp addr ;
+        Ok ()
     | Some (allocator, trace) ->
         (* allocated but not freed => leak *)
         L.d_printfln ~color:Red "LEAK: unreachable address %a was allocated by %a" CanonValue.pp
@@ -2505,7 +2526,20 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
           let location = Attributes.get_unreachable_at attributes in
           Error (location, allocator, trace)
   in
-  List.fold_result unreachable_addresses ~init:() ~f:(fun () addr ->
+  (* descriptors first: a leaked descriptor is the more specific report when the object holding
+     it leaks too *)
+  let is_descriptor addr =
+    let addr = CanonValue.canon' astate addr in
+    match
+      SafeAttributes.find_opt `Post addr astate |> Option.bind ~f:Attributes.get_allocated_not_freed
+    with
+    | Some (FileDescriptor _, _) ->
+        true
+    | _ ->
+        false
+  in
+  let descriptors, others = List.partition_tf unreachable_addresses ~f:is_descriptor in
+  List.fold_result (descriptors @ others) ~init:() ~f:(fun () addr ->
       let addr = CanonValue.canon' astate addr in
       match SafeAttributes.find_opt `Post addr astate with
       | Some unreachable_attrs ->
