@@ -22,7 +22,7 @@ open PulseModelsImport
    The marker must never be equal to a constant: values equal to the same constant are merged
    together with their attributes, so the invalidation would also apply to every null pointer on the
    path. *)
-let internal_value = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_value"
+let internal_value = PulseOperations.ModeledField.optional_value
 
 let internal_value_access = Access.FieldAccess internal_value
 

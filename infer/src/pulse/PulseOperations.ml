@@ -244,6 +244,14 @@ module ModeledField = struct
 
   let shared_ptr_count = Fieldname.make pulse_model_type "__infer_backing_count"
 
+  let internal_pointer = Fieldname.make pulse_model_type "__infer_backing_pointer"
+
+  let iterator_node = Fieldname.make pulse_model_type "__infer_node"
+
+  let backing_array = Fieldname.make pulse_model_type "__infer_backing_array"
+
+  let optional_value = Fieldname.make pulse_model_type "__infer_backing_value"
+
   let delegated_release = Fieldname.make pulse_model_type "__infer_model_delegated_release"
 
   (* Validity marker of a Swift [Optional<T>]: invalidated for [.none], positive for [.some]. *)

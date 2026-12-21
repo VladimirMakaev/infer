@@ -46,8 +46,8 @@ void reference_capture_ok(std::string& text) {
   auto query = [&text] { return Result{text}; };
 }
 
-void pointer_capture_bad(std::string* text) {
-  // The captured pointer is const; the string it points to remains mutable.
+void pointer_capture_ok(std::string* text) {
+  // Moving would empty a string that the enclosing function does not own either.
   auto query = [text] { return Result{*text}; };
 }
 

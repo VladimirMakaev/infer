@@ -11,7 +11,7 @@ open PulseDomainInterface
 open PulseOperationResult.Import
 open PulseModelsImport
 
-let field = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_array"
+let field = PulseOperations.ModeledField.backing_array
 
 let last_field = Fieldname.make PulseOperations.pulse_model_type "__infer_past_the_end"
 
@@ -123,7 +123,7 @@ let size this ~desc : model_no_non_disj =
 
 
 module Iterator = struct
-  let internal_pointer = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_pointer"
+  let internal_pointer = PulseOperations.ModeledField.internal_pointer
 
   let internal_pointer_access = Access.FieldAccess internal_pointer
 

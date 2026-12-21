@@ -30,7 +30,7 @@ module GenericMapCollection = PulseModelsCpp.GenericMapCollection
    [begin()] and [find()] return the end iterator only when the container is known to be empty so
    that a lookup is not reported for lack of a comparison with [end()]. *)
 
-let node_field = Fieldname.make PulseOperations.pulse_model_type "__infer_node"
+let node_field = PulseOperations.ModeledField.iterator_node
 
 let token_field = Fieldname.make PulseOperations.pulse_model_type "__infer_iterators_token"
 

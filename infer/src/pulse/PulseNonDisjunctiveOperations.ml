@@ -334,6 +334,94 @@ let is_address_reachable_from_unowned source_addr ~astates_before proc_lvalue_re
         astate_before )
 
 
+(* Whether the root of the decompiled source lends the object to the procedure: [this], a global, a
+   by-reference capture, a pointer or a reference the source is reached through, or a call
+   result. *)
+let is_copied_from_unowned_root ~is_captured_by_ref ~is_reached_through_pointer source_addr
+    (source_expr : DecompilerExpr.t) ~astates_before =
+  match source_expr with
+  | SourceExpr ((PVar pvar, rev_accesses), _) ->
+      Pvar.is_this pvar || Pvar.is_global pvar || is_captured_by_ref pvar
+      || is_reached_through_pointer pvar rev_accesses source_addr ~astates_before
+  | SourceExpr ((ReturnValue (Call pname), _), _) when Procname.is_std_move pname ->
+      (* When [std::move] is used explicitly, we can say the source is owned. *)
+      false
+  | _ ->
+      (* When the source is unclear, we conservatively conclude it is unowned. *)
+      true
+
+
+(* Whether the source is reached through the target of an iterator or of a smart pointer. Their
+   models keep that pointer in a field of the object, but unlike the storage of a container or of an
+   optional, the target can belong to someone else: the container of the iterator, or the other
+   owners of a shared pointer. *)
+let is_reached_through_modeled_pointer (source_expr : DecompilerExpr.t) =
+  match source_expr with
+  | SourceExpr ((_, rev_accesses), _) ->
+      List.exists rev_accesses ~f:(function
+        | DecompilerExpr.FieldAccess field ->
+            Fieldname.equal field PulseOperations.ModeledField.internal_pointer
+            || Fieldname.equal field PulseOperations.ModeledField.iterator_node
+        | _ ->
+            false )
+  | Unknown _ ->
+      false
+
+
+(* The model fields of the object at [addr] whose target the object holds: the elements of a
+   container, the value of an optional, the target of a smart pointer. An iterator holds the array of
+   its container and a pointer to its element too, but they belong to the container. *)
+let owned_storage_fields addr astate =
+  let has_field field = Option.is_some (Memory.find_edge_opt addr (FieldAccess field) astate) in
+  let has_array = has_field PulseOperations.ModeledField.backing_array in
+  let is_iterator =
+    has_field PulseOperations.ModeledField.iterator_node
+    || (has_array && has_field PulseOperations.ModeledField.internal_pointer)
+  in
+  if is_iterator then []
+  else PulseOperations.ModeledField.[backing_array; optional_value; internal_pointer]
+
+
+let is_std_get callee =
+  match QualifiedCppName.to_rev_list (Procname.get_qualifiers callee) with
+  | ["get"; "std"] ->
+      true
+  | _ ->
+      false
+
+
+let is_dereference_operator callee =
+  List.mem ["operator*"; "operator->"] (Procname.get_method callee) ~equal:String.equal
+
+
+(* the first formal of an instance method is [this], unlike that of a static member function *)
+let is_instance_method callee =
+  Procname.is_cpp_method callee
+  &&
+  match IRAttributes.load callee with
+  | Some {ProcAttributes.formals= (first, _, _) :: _} ->
+      Mangled.is_this first
+  | _ ->
+      false
+
+
+(* Whether the source itself is reachable from [this], a global or a reference parameter. Unlike
+   with [is_address_reachable_from_unowned], an owned copy of a borrowed object is not, even when it
+   shares values with it, e.g. the internal values of a string copy. *)
+let is_source_reachable_from_unowned source_addr ~astates_before proc_lvalue_ref_parameters =
+  List.exists astates_before ~f:(fun astate_before ->
+      Stack.exists
+        (fun var vo ->
+          ( Var.is_this var || Var.is_global var
+          || List.exists proc_lvalue_ref_parameters ~f:(fun (pvar, _) ->
+              Var.equal (Var.of_pvar pvar) var ) )
+          && AbductiveDomain.reachable_addresses_from
+               (Seq.return (ValueOrigin.value vo))
+               astate_before `Post
+             |> AbstractValue.Set.mem source_addr )
+        astate_before )
+
+
 let is_copied_from_address_reachable_from_unowned ~is_captured_by_ref ~is_reached_through_pointer
     ~is_intermediate ~from source_addr_typ_opt proc_lvalue_ref_parameters ~astates_before =
   ( is_intermediate
@@ -344,17 +432,8 @@ let is_copied_from_address_reachable_from_unowned ~is_captured_by_ref ~is_reache
   | CopyCtor | CopyInGetDefault ->
       false )
   && Option.exists source_addr_typ_opt ~f:(fun (source_addr, source_expr, _) ->
-      ( match source_expr with
-        | DecompilerExpr.SourceExpr ((PVar pvar, rev_accesses), _) ->
-            Pvar.is_this pvar || Pvar.is_global pvar || is_captured_by_ref pvar
-            || is_reached_through_pointer pvar rev_accesses source_addr ~astates_before
-        | DecompilerExpr.SourceExpr ((ReturnValue (Call pname), _), _)
-          when Procname.is_std_move pname ->
-            (* When [std::move] is used explicitly, we can say the source is owned. *)
-            false
-        | _ ->
-            (* When the source is unclear, we conservatively conclude it is unowned. *)
-            true )
+      is_copied_from_unowned_root ~is_captured_by_ref ~is_reached_through_pointer source_addr
+        source_expr ~astates_before
       || is_address_reachable_from_unowned source_addr ~astates_before proc_lvalue_ref_parameters )
 
 
@@ -461,8 +540,8 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
 
 
 let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-    proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-    ~astates_before (astate_n, astate) =
+    ~is_field_source_reached_through_pointer proc_lvalue_ref_parameters integer_type_widths tenv
+    proc_desc node path location from args ~astates_before (astate_n, astate) =
   let open IOption.Let_syntax in
   match (args : (Exp.t * Typ.t) list) with
   | ((Lvar copy_pvar | Lindex (Lvar copy_pvar, _)), copy_type) :: ((_, source_typ) :: _ as rest_args)
@@ -567,6 +646,13 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
             is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
               ~is_reached_through_pointer ~is_intermediate:false source_addr_typ_opt ~from
               proc_lvalue_ref_parameters ~astates_before
+            || Option.exists source_addr_typ_opt ~f:(fun (source_addr, source_expr, _) ->
+                is_copied_from_unowned_root ~is_captured_by_ref
+                  ~is_reached_through_pointer:is_field_source_reached_through_pointer source_addr
+                  source_expr ~astates_before
+                || is_reached_through_modeled_pointer source_expr
+                   && is_source_reachable_from_unowned source_addr ~astates_before
+                        proc_lvalue_ref_parameters )
             || Typ.is_pointer_to_const source_typ
                && is_copied_from_address_reachable_from_unowned ~is_captured_by_ref
                     ~is_reached_through_pointer ~is_intermediate:true source_addr_typ_opt ~from
@@ -579,7 +665,11 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
           then
             (* An owning field needs its own value: a borrowed const source cannot be moved,
                and replacing the field with a reference changes its ownership. An owned const
-               value is different, since its declaration can lose const before its last use. *)
+               value is different, since its declaration can lose const before its last use.
+               Whatever made the copy, the only advice for a field is to move into it, which
+               is wrong when the root of the source lends the object -- a reference or pointer
+               local or a call result -- and when an iterator or a smart pointer points to an
+               object the procedure does not own. A class object passed by value is owned. *)
             None
           else
             let astate', source_addr_opt, source_expr_opt =
@@ -653,14 +743,39 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
     let captured_by_ref = Procdesc.get_captured_by_ref proc_desc in
     fun pvar -> List.mem captured_by_ref pvar ~equal:Pvar.equal
   in
+  let proc_lvalue_ref_parameters =
+    Procdesc.get_passed_by_ref_formals proc_desc
+    |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
+  in
   (* The decompiled source dereferences the value of [pvar] first when [pvar] holds a pointer, a
      reference, or a class object passed by value: only the latter, and rvalue references, are
-     owned. *)
-  let is_reached_through_pointer =
+     owned. Copies into fields were reported without asking about ownership, so for them the objects
+     a closure captures by value are owned too, and so is whatever lies inside an object passed or
+     captured by value, or inside a temporary or the storage of an owned container, optional or
+     smart pointer, e.g. an element reached through a reference or an iterator: their copies stay
+     reported. *)
+  let make_is_reached_through_pointer ~for_field_copy =
+    let owned_captures =
+      if for_field_copy then
+        List.filter_map (Procdesc.get_captured proc_desc)
+          ~f:(fun {CapturedVar.pvar; typ; capture_mode} ->
+            match capture_mode with
+            | ByValue when not (Typ.is_strong_pointer typ) ->
+                Some (pvar, typ)
+            | ByValue | ByReference ->
+                None )
+      else []
+    in
     let owned_pointers =
       Procdesc.get_passed_by_value_formals proc_desc
       @ List.filter (Procdesc.get_passed_by_ref_formals proc_desc) ~f:(fun (_, typ) ->
           Typ.is_rvalue_reference typ )
+      @ owned_captures
+    in
+    (* a raw pointer passed by value is owned, but not what it points to *)
+    let holds_owned_object pvar =
+      List.Assoc.find owned_pointers ~equal:Pvar.equal pvar
+      |> Option.exists ~f:(fun typ -> not (Typ.is_strong_pointer typ))
     in
     let is_local_variable pvar =
       Pvar.is_local pvar
@@ -674,27 +789,147 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
       (* the attribute is lost when the object is passed to some callees *)
       || ValueHistory.exists hist ~f:(function Allocation _ -> true | _ -> false)
     in
+    (* The analysis does not know what an unknown method returns, but a reference returned by a
+       method of an object, other than a dereference operator, or by [std::get] on it, lies inside
+       that object, e.g. [std::array::operator[]], and so does a pointer computed from it, e.g.
+       [a.begin() + 1]. Through assignments and pointer arithmetic, the history of the pointer leads
+       to the call; the receiver is the first actual of that call. *)
+    let accessor_receiver (pointee, hist) astate =
+      let rec call_origin (hist : ValueHistory.t) =
+        match hist with
+        | FromCellIds (_, hist)
+        | Sequence ((Assignment _ | Returned _), hist)
+        | BinaryOp ((PlusPI | MinusPI), hist, _) ->
+            call_origin hist
+        | Sequence (Call {in_call}, _) ->
+            (* returned by a known callee, e.g. [std::get] calling the accessor of a member *)
+            call_origin in_call
+        | UnknownCall {f; actuals} ->
+            Some (f, actuals)
+        | Epoch | Sequence _ | BinaryOp _ | Multiplex _ ->
+            None
+      in
+      let rec declared_var (hist : ValueHistory.t) =
+        match hist with
+        | FromCellIds (_, hist) | Sequence (Assignment _, hist) ->
+            declared_var hist
+        | Sequence ((VariableDeclared (pvar, _, _) | FormalDeclared (pvar, _, _)), _) ->
+            Some pvar
+        | _ ->
+            None
+      in
+      let is_accessor (call : CallEvent.t) =
+        match call with
+        | Call callee | ModelName callee | SkippedKnownCall (callee, _) ->
+            is_std_get callee
+            || ((not (is_dereference_operator callee)) && is_instance_method callee)
+        | Model _ | SkippedUnknownCall _ ->
+            false
+      in
+      let open IOption.Let_syntax in
+      let* call, actuals = call_origin hist in
+      let* () = Option.some_if (is_accessor call) () in
+      let returned_from =
+        AddressAttributes.find_opt `Post pointee astate
+        |> Option.bind ~f:Attributes.get_returned_from_unknown
+      in
+      match returned_from with
+      | Some [] ->
+          None
+      | Some (first :: _) -> (
+          (* the receiver is the first actual, provided it is valid *)
+          let receiver = (CanonValue.canon' astate first :> AbstractValue.t) in
+          match AddressAttributes.get_valid_returned_from_unknown pointee astate with
+          | Some valid when List.mem valid receiver ~equal:AbstractValue.equal ->
+              Some receiver
+          | _ ->
+              None )
+      | None ->
+          (* computed from the returned pointer: find the receiver from its variable *)
+          let* pvar = List.hd actuals >>= declared_var in
+          let+ vo = Stack.find_opt (Var.of_pvar pvar) astate in
+          let cell = ValueOrigin.value vo in
+          if holds_owned_object pvar then
+            Memory.find_edge_opt cell Dereference astate |> Option.value_map ~default:cell ~f:fst
+          else cell
+    in
     (* the pointer may point inside an object that the procedure owns, e.g. [T* p = &local] or
        [T* p = new T] *)
     let is_inside_owned_object source_addr astate =
-      let owned_roots =
+      let owned_roots, returned_references =
         Stack.fold
-          (fun var vo roots ->
+          (fun var vo ((roots, returned) as acc) ->
             match (var : Var.t) with
+            | ProgramVar pvar when for_field_copy && holds_owned_object pvar -> (
+                let cell = ValueOrigin.value vo in
+                match Memory.find_edge_opt cell Dereference astate with
+                | Some (owned_object, _) ->
+                    (cell :: owned_object :: roots, returned)
+                | None ->
+                    (cell :: roots, returned) )
+            | ProgramVar pvar when for_field_copy && Pvar.is_cpp_temporary pvar ->
+                (ValueOrigin.value vo :: roots, returned)
             | ProgramVar pvar when is_local_variable pvar -> (
                 let cell = ValueOrigin.value vo in
                 match Memory.find_edge_opt cell Dereference astate with
                 | Some ((pointee, _) as pointee_hist) when is_allocation pointee_hist astate ->
-                    cell :: pointee :: roots
+                    (cell :: pointee :: roots, returned)
+                | Some ((pointee, _) as pointee_hist) when for_field_copy -> (
+                  match accessor_receiver pointee_hist astate with
+                  | Some receiver ->
+                      (cell :: roots, (receiver, pointee) :: returned)
+                  | None ->
+                      (cell :: roots, returned) )
                 | _ ->
-                    cell :: roots )
+                    (cell :: roots, returned) )
             | _ ->
-                roots )
-          astate []
+                acc )
+          astate ([], [])
       in
-      AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq owned_roots)
-        ~edge_filter:(function Dereference -> false | _ -> true)
-        astate `Post
+      let reachable_from roots =
+        AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq roots)
+          ~edge_filter:(function Dereference -> false | _ -> true)
+          astate `Post
+      in
+      let rec add_owned_storage reachable =
+        let is_new addr = not (AbstractValue.Set.mem addr reachable) in
+        let is_owned_receiver receiver =
+          AbstractValue.Set.mem receiver reachable
+          (* a local object whose variable is dead, e.g. one without a destructor, still holds its
+             storage *)
+          || AddressAttributes.get_address_of_stack_variable receiver astate
+             |> Option.exists ~f:(fun (var, _, _) ->
+                 match (var : Var.t) with
+                 | ProgramVar pvar ->
+                     is_local_variable pvar || Pvar.is_cpp_temporary pvar
+                 | LogicalVar _ ->
+                     false )
+        in
+        let storage =
+          AbstractValue.Set.fold
+            (fun addr storage ->
+              List.fold (owned_storage_fields addr astate) ~init:storage ~f:(fun storage field ->
+                  match
+                    Memory.find_edge_opt addr (FieldAccess field) astate
+                    |> Option.bind ~f:(fun (cell, _) ->
+                        Memory.find_edge_opt cell Dereference astate )
+                  with
+                  | Some (target, _) when is_new target ->
+                      target :: storage
+                  | _ ->
+                      storage ) )
+            reachable []
+        in
+        let storage =
+          List.fold returned_references ~init:storage ~f:(fun storage (receiver, reference) ->
+              if is_owned_receiver receiver && is_new reference then reference :: storage
+              else storage )
+        in
+        if List.is_empty storage then reachable
+        else add_owned_storage (AbstractValue.Set.union reachable (reachable_from storage))
+      in
+      let reachable = reachable_from owned_roots in
+      (if for_field_copy then add_owned_storage reachable else reachable)
       |> AbstractValue.Set.mem source_addr
     in
     let is_model_field field =
@@ -715,19 +950,23 @@ let add_copies integer_type_widths tenv proc_desc node path location pname actua
       in
       let owned_derefs = if List.Assoc.mem owned_pointers ~equal:Pvar.equal pvar then 1 else 0 in
       derefs > owned_derefs
-      && not (List.exists astates_before ~f:(is_inside_owned_object source_addr))
+      && ( (not (List.exists astates_before ~f:(is_inside_owned_object source_addr)))
+         (* the storage of a view or of a shared pointer can belong to someone else too *)
+         || for_field_copy
+            && is_source_reachable_from_unowned source_addr ~astates_before
+                 proc_lvalue_ref_parameters )
+  in
+  let is_reached_through_pointer = make_is_reached_through_pointer ~for_field_copy:false in
+  let is_field_source_reached_through_pointer =
+    make_is_reached_through_pointer ~for_field_copy:true
   in
   let aux copy_check_fn args_map_fn default =
     Option.bind (copy_check_fn pname) ~f:(fun from ->
         let ( |-> ) = IOption.continue ~default in
         let args = args_map_fn actuals in
-        let proc_lvalue_ref_parameters =
-          Procdesc.get_passed_by_ref_formals proc_desc
-          |> List.filter ~f:(fun (_, typ) -> not (Typ.is_rvalue_reference typ))
-        in
         add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
-          proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
-          ~astates_before default
+          ~is_field_source_reached_through_pointer proc_lvalue_ref_parameters integer_type_widths
+          tenv proc_desc node path location from args ~astates_before default
         |-> add_copies_to_return integer_type_widths tenv proc_desc path location from args
         (* Ignore optional copies to return value to avoid false positives w.r.t. RVO/NRVO *)
         |-> remove_optional_copies_to_return proc_desc path location pname args )

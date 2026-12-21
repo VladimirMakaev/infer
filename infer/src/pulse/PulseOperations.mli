@@ -69,6 +69,19 @@ module ModeledField : sig
   val shared_ptr_count : Fieldname.t
   (** Modeled field of a [std::shared_ptr] pointing to its reference count *)
 
+  val internal_pointer : Fieldname.t
+  (** Modeled field of a smart pointer or of a vector iterator pointing to its target *)
+
+  val iterator_node : Fieldname.t
+  (** Modeled field of a deque or node-based container iterator pointing to its element *)
+
+  val backing_array : Fieldname.t
+  (** Modeled field of an array-backed or node-based container, and of its iterators, holding the
+      array of its elements *)
+
+  val optional_value : Fieldname.t
+  (** Modeled field of an optional pointing to its value *)
+
   val delegated_release : Fieldname.t
   (** Modeled field for resource release delegation *)
 
