@@ -2551,6 +2551,212 @@ let filter_post_addr_with_discarded_addrs ~heap_only ~f (foot : PostDomain.t) =
   (PostDomain.update ~heap:heap' ~attrs:attrs' foot, discarded_addresses)
 
 
+(** the node whose address the field [field] of a node holds in its cell [cell], when that node has
+    a field of the same struct itself: a link of a linked structure, like the [next] of a list node
+    pointing to another list node *)
+let link_target astate heap field cell =
+  let link_struct = Fieldname.get_class_name field in
+  let is_node_of_link_struct node =
+    SafeBaseMemory.fold_edges astate node heap ~init:false ~f:(fun found (access, _) ->
+        found
+        ||
+        match (access : BaseMemory.Access.t) with
+        | FieldAccess node_field ->
+            Typ.Name.equal (Fieldname.get_class_name node_field) link_struct
+        | _ ->
+            false )
+  in
+  SafeBaseMemory.fold_edges astate cell heap ~init:None ~f:(fun target (access, (node, _)) ->
+      match (access : BaseMemory.Access.t) with
+      | Dereference when Option.is_none target && is_node_of_link_struct node ->
+          Some node
+      | _ ->
+          target )
+
+
+(** whether a field of [addr] is a link (see [link_target]) *)
+let has_link astate heap addr =
+  SafeBaseMemory.fold_edges astate addr heap ~init:false ~f:(fun found (access, (cell, _)) ->
+      found
+      ||
+      match (access : BaseMemory.Access.t) with
+      | FieldAccess field ->
+          Option.is_some (link_target astate heap field cell)
+      | _ ->
+          false )
+
+
+(** The heap blocks outside [reached] that are members of a linked structure met by a walk of the
+    post heap from [seeds ()], with what they point to, minus what is [reached]. A block is a member
+    when a node outside it holds a link (see [link_target]) to a node embedded in it: the program
+    can walk to that node and get the block back by pointer arithmetic ([container_of]), and an
+    allocated member of an intrusive list is often reachable in no other way. The walk follows the
+    edges of the heap and the addresses computed from a visited address by pointer arithmetic. It
+    stays in live storage: it does not go through invalid addresses, freed ones for instance, the
+    addresses of stack variables that are out of scope, or parts of these and addresses computed
+    from them. *)
+let list_member_closure astate ~seeds ~reached =
+  if not (Language.supports_pointer_arithmetic (Language.get_language ())) then CanonValue.Set.empty
+  else
+    let {heap; attrs; stack} = (astate.post :> BaseDomain.t) in
+    let is_valid addr =
+      match BaseAddressAttributes.find_opt addr attrs with
+      | None ->
+          true
+      | Some addr_attrs ->
+          Option.is_none (Attributes.get_invalid addr_attrs)
+          && Option.for_all (Attributes.get_address_of_stack_variable addr_attrs)
+               ~f:(fun (var, _, _) -> BaseStack.mem var stack )
+    in
+    (* Heap blocks that are not [reached]. A block that a callee made a member keeps no allocation
+       obligation in the caller (see [discard_unreachable_]) but is still a block of the C heap. *)
+    let is_unreached_block addr =
+      (not (reached addr))
+      && is_valid addr
+      && Option.exists (BaseAddressAttributes.find_opt addr attrs) ~f:(fun addr_attrs ->
+          Option.is_some (Attributes.get_allocation addr_attrs)
+          || Attributes.is_address_of_allocated_block addr_attrs )
+    in
+    let unreached_blocks =
+      BaseMemory.fold
+        (fun addr _ blocks -> if is_unreached_block addr then addr :: blocks else blocks)
+        heap []
+    in
+    if List.is_empty unreached_blocks then CanonValue.Set.empty
+    else
+      (* the objects that each address of the heap is a field or an element of *)
+      let containers =
+        BaseMemory.fold
+          (fun addr edges containers ->
+            SafeBaseMemory.Edges.fold astate edges ~init:containers
+              ~f:(fun containers (access, (dest, _)) ->
+                match (access : BaseMemory.Access.t) with
+                | FieldAccess _ | ArrayAccess _ ->
+                    AbstractValue.Map.update (downcast dest)
+                      (fun addrs -> Some (addr :: Option.value addrs ~default:[]))
+                      containers
+                | Dereference ->
+                    containers ) )
+          heap AbstractValue.Map.empty
+      in
+      (* the subobjects of the unreached blocks that are not part of another object, each mapped
+         to its block *)
+      let block_of_subobject =
+        let rec add_subobjects block addr subobjects =
+          SafeBaseMemory.fold_edges astate addr heap ~init:subobjects
+            ~f:(fun subobjects (access, (subobject, _)) ->
+              match (access : BaseMemory.Access.t) with
+              | (FieldAccess _ | ArrayAccess _)
+                when not (AbstractValue.Map.mem (downcast subobject) subobjects) ->
+                  AbstractValue.Map.add (downcast subobject) block subobjects
+                  |> add_subobjects block subobject
+              | _ ->
+                  subobjects )
+        in
+        List.fold unreached_blocks ~init:AbstractValue.Map.empty ~f:(fun subobjects block ->
+            if AbstractValue.Map.mem (downcast block) containers then subobjects
+            else add_subobjects block block subobjects )
+      in
+      if AbstractValue.Map.is_empty block_of_subobject then CanonValue.Set.empty
+      else
+        let block_of addr = AbstractValue.Map.find_opt (downcast addr) block_of_subobject in
+        let seeds = seeds () in
+        (* the address of a field given directly, like [&obj->count] or [&obj->node], is no licence
+         to take [obj] *)
+        let seed_blocks = List.filter_map seeds ~f:block_of in
+        let member_linked_from holder field cell =
+          let open IOption.Let_syntax in
+          let* node = link_target astate heap field cell in
+          let* block = block_of node in
+          let holder_is_in_block =
+            CanonValue.equal holder block
+            || Option.exists (block_of holder) ~f:(CanonValue.equal block)
+          in
+          Option.some_if
+            ((not holder_is_in_block) && not (List.mem seed_blocks block ~equal:CanonValue.equal))
+            block
+        in
+        (* the addresses that the program computed from each address by pointer arithmetic, like the
+         enclosing object of a member it was given ([container_of]) *)
+        let derived_from =
+          BaseAddressAttributes.fold
+            (fun addr addr_attrs derived_from ->
+              match Attributes.get_derived_from addr_attrs with
+              | Some base ->
+                  AbstractValue.Map.update
+                    (downcast (CanonValue.canon' astate base))
+                    (fun addrs -> Some (addr :: Option.value addrs ~default:[]))
+                    derived_from
+              | None ->
+                  derived_from )
+            attrs AbstractValue.Map.empty
+        in
+        (* An address is in live storage when it is valid, and so are the objects it is part of and the
+         address it was computed from by pointer arithmetic: [base + 1] dies with [base] although
+         only [base] and its fields carry the invalidation. *)
+        let storage_liveness = ref AbstractValue.Map.empty in
+        let rec is_live_storage visiting addr =
+          match AbstractValue.Map.find_opt (downcast addr) !storage_liveness with
+          | Some live ->
+              live
+          | None when CanonValue.Set.mem addr visiting ->
+              true
+          | None ->
+              let visiting = CanonValue.Set.add addr visiting in
+              let storage =
+                Option.fold
+                  (BaseAddressAttributes.get_derived_from addr attrs)
+                  ~init:
+                    ( AbstractValue.Map.find_opt (downcast addr) containers
+                    |> Option.value ~default:[] )
+                  ~f:(fun storage base -> CanonValue.canon' astate base :: storage)
+              in
+              let live = is_valid addr && List.for_all storage ~f:(is_live_storage visiting) in
+              storage_liveness := AbstractValue.Map.add (downcast addr) live !storage_liveness ;
+              live
+        in
+        (* each address is expanded at most once; [found] is whether a member was found *)
+        let rec walk ((visited, found) as acc) = function
+          | [] ->
+              acc
+          | addr :: todo when CanonValue.Set.mem addr visited ->
+              walk acc todo
+          | addr :: todo ->
+              let visited = CanonValue.Set.add addr visited in
+              if not (is_live_storage CanonValue.Set.empty addr) then walk (visited, found) todo
+              else
+                let todo =
+                  match AbstractValue.Map.find_opt (downcast addr) derived_from with
+                  | Some addrs ->
+                      List.rev_append addrs todo
+                  | None ->
+                      todo
+                in
+                let todo, found =
+                  SafeBaseMemory.fold_edges astate addr heap ~init:(todo, found)
+                    ~f:(fun (todo, found) (access, (dest, _)) ->
+                      let todo, found =
+                        match (access : BaseMemory.Access.t) with
+                        | FieldAccess field -> (
+                          match member_linked_from addr field dest with
+                          | Some block ->
+                              (block :: todo, true)
+                          | None ->
+                              (todo, found) )
+                        | _ ->
+                            (todo, found)
+                      in
+                      (dest :: todo, found) )
+                in
+                walk (visited, found) todo
+        in
+        (* without members nothing changes: the walk can visit unreached addresses computed by pointer
+         arithmetic that lead to no member *)
+        let visited, found = walk (CanonValue.Set.empty, false) seeds in
+        if found then CanonValue.Set.filter (fun addr -> not (reached addr)) visited
+        else CanonValue.Set.empty
+
+
 let get_reachable astate =
   let pre_addresses = reachable_addresses astate `Pre in
   let post_addresses = reachable_addresses astate `Post in
@@ -2564,7 +2770,36 @@ let get_reachable astate =
   let always_reachable_trans_closure =
     reachable_addresses_from always_reachable_addresses astate `Post ~already_visited:post_addresses
   in
-  (pre_addresses, post_addresses, always_reachable_trans_closure)
+  let list_members =
+    (* members of a live intrusive list are live, and stay in summaries so that callers keep
+       reaching what they point to *)
+    let reached addr =
+      CanonValue.Set.mem addr pre_addresses
+      || CanonValue.Set.mem addr post_addresses
+      || CanonValue.Set.mem addr always_reachable_trans_closure
+    in
+    let seeds () =
+      (* the variables, the values that the caller passed in them, and what is always reachable *)
+      let pre_heap = (astate.pre :> BaseDomain.t).heap in
+      let add_var _var vo seeds = ValueOrigin.value vo :: seeds in
+      let add_pre_var _var vo seeds =
+        let addr = ValueOrigin.value vo in
+        SafeBaseMemory.fold_edges astate addr pre_heap ~init:(addr :: seeds)
+          ~f:(fun seeds (access, (value, _)) ->
+            match (access : BaseMemory.Access.t) with Dereference -> value :: seeds | _ -> seeds )
+      in
+      let seeds =
+        SafeStack.fold `Post add_var astate [] |> SafeStack.fold `Pre add_pre_var astate
+      in
+      Seq.fold_left (fun seeds addr -> addr :: seeds) seeds always_reachable_addresses
+    in
+    list_member_closure astate ~seeds ~reached
+  in
+  let post_addresses =
+    if CanonValue.Set.is_empty list_members then post_addresses
+    else CanonValue.Set.union post_addresses list_members
+  in
+  (pre_addresses, post_addresses, always_reachable_trans_closure, list_members)
 
 
 let topl_view {pre; post; path_condition} =
@@ -2574,7 +2809,9 @@ let topl_view {pre; post; path_condition} =
 
 
 let discard_unreachable_ ~for_summary ({pre; post} as astate) =
-  let pre_addresses, post_addresses, always_reachable_trans_closure = get_reachable astate in
+  let pre_addresses, post_addresses, always_reachable_trans_closure, list_members =
+    get_reachable astate
+  in
   let pre_new = filter_pre_addr ~f:(fun address -> CanonValue.Set.mem address pre_addresses) pre in
   let post_new, dead_addresses =
     (* keep attributes of dead addresses unless we are creating a summary *)
@@ -2584,6 +2821,18 @@ let discard_unreachable_ ~for_summary ({pre; post} as astate) =
         || CanonValue.Set.mem address post_addresses
         || CanonValue.Set.mem address always_reachable_trans_closure )
       post
+  in
+  let post_new =
+    (* In a summary the members kept only for their list carry no allocation obligation: a caller
+       gets a member back with [container_of], which is not known to be the block of the summary,
+       so it could not discharge the obligation by freeing it. *)
+    if for_summary && not (CanonValue.Set.is_empty list_members) then
+      let attrs =
+        CanonValue.Set.fold BaseAddressAttributes.remove_allocation_attr list_members
+          (post_new :> BaseDomain.t).attrs
+      in
+      PostDomain.update ~attrs post_new
+    else post_new
   in
   (* note: we don't call {!Formula.simplify} *)
   let astate =
@@ -2698,10 +2947,12 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
         BaseMemory.add addr edges heap
   in
   let post = (astate.post :> BaseDomain.t) in
-  let heap, attrs =
-    GraphVisit.fold_from_addresses (Seq.return x) astate `Post ~init:(post.heap, post.attrs)
+  let look_for_links = Language.supports_pointer_arithmetic (Language.get_language ()) in
+  let reached, (heap, attrs, reaches_link) =
+    GraphVisit.fold_from_addresses (Seq.return x) astate `Post ~init:(post.heap, post.attrs, false)
       ~already_visited:CanonValue.Set.empty
-      ~f:(fun (heap, attrs) addr _edges ->
+      ~f:(fun (heap, attrs, reaches_link) addr _rev_accesses ->
+        let reaches_link = reaches_link || (look_for_links && has_link astate post.heap addr) in
         match should_havoc_if_unknown () with
         | `ShouldHavoc ->
             let attrs =
@@ -2721,12 +2972,25 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
                   attrs
             in
             let heap = havoc_accesses hist addr heap in
-            Continue (heap, attrs)
+            Continue (heap, attrs, reaches_link)
         | `ShouldOnlyHavocResources ->
             let attrs = BaseAddressAttributes.remove_allocation_attr addr attrs in
-            Continue (heap, attrs) )
+            Continue (heap, attrs, reaches_link) )
       ~finish:Fn.id
-    |> snd
+  in
+  (* The callee can walk a linked structure it reaches and release its members, found back from
+     their nodes with [container_of], together with what they point to. Only a link from another
+     object makes a member: a node that nothing else links to, or the address of a field of [obj]
+     passed directly, is no licence to release [obj]. *)
+  let attrs =
+    if not reaches_link then attrs
+    else
+      let released =
+        list_member_closure astate
+          ~seeds:(fun () -> [x])
+          ~reached:(fun addr -> CanonValue.Set.mem addr reached)
+      in
+      CanonValue.Set.fold BaseAddressAttributes.remove_allocation_attr released attrs
   in
   {astate with post= PostDomain.update ~attrs ~heap astate.post}
 

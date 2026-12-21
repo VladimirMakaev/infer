@@ -71,9 +71,8 @@ static void add_tail(struct list_node* node, struct list_node* head) {
 }
 
 // the copies are reachable from [dest] only through the address of their
-// [node] field, which does not make what they point to reachable: the names
-// are reported as leaked
-int FP_copy_named_items_ok(struct list_node* src, struct list_node* dest) {
+// [node] field; they and their names are not leaked
+int copy_named_items_ok(struct list_node* src, struct list_node* dest) {
   struct list_node* pos;
   for (pos = src->next; pos != src; pos = pos->next) {
     const char* name = named_item_of_node(pos)->name;
