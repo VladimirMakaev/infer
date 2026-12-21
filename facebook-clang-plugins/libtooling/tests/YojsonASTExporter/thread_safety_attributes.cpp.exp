@@ -323,6 +323,7 @@
       },
       {
         "is_pod" : true,
+        "is_standard_layout" : true,
         "is_trivially_copyable" : true
       }
     )>,
@@ -804,6 +805,7 @@
         "is_complete_definition" : true
       },
       {
+        "is_standard_layout" : true,
         "is_trivially_copyable" : true
       }
     )>,

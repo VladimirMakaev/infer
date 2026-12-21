@@ -211,10 +211,33 @@ let call_c_function_ptr {FuncArg.arg_payload= function_ptr; typ= function_ptr_ty
           AbductiveDomain.add_need_dynamic_type_specialization (ValueOrigin.value function_ptr)
             astate
         in
-        apply_unknown_callee_effect_on_actuals ~desc hist
-          (List.map2_exn actuals (formal_types_of_function_ptr function_ptr_typ actuals)
-             ~f:(fun FuncArg.{arg_payload} typ -> (ValueOrigin.value arg_payload, typ) ) )
-          astate
+        let actuals_typs =
+          List.map2_exn actuals (formal_types_of_function_ptr function_ptr_typ actuals)
+            ~f:(fun FuncArg.{arg_payload} typ -> (ValueOrigin.value arg_payload, typ) )
+        in
+        (* as for other unknown callees, a header the caller prepared, the first member of an
+           object, lets the callee initialize the whole object; only the address of a field can
+           be one, so other calls skip this *)
+        let objects =
+          if
+            List.exists actuals ~f:(fun {FuncArg.exp} ->
+                match exp with Lfield _ -> true | _ -> false )
+          then
+            List.fold2_exn actuals actuals_typs ~init:[]
+              ~f:(fun objects {FuncArg.exp} (actual, typ) ->
+                if
+                  Config.pulse_havoc_arguments && Typ.is_pointer typ
+                  && not (Typ.is_ptr_to_const typ)
+                then
+                  PulseCallOperations.object_filled_through_first_member
+                    analysis_data.InterproceduralAnalysis.tenv astate actual exp
+                  |> Option.fold ~init:objects ~f:(fun objects obj -> obj :: objects)
+                else objects )
+          else []
+        in
+        let astate = apply_unknown_callee_effect_on_actuals ~desc hist actuals_typs astate in
+        List.fold objects ~init:astate ~f:(fun astate obj ->
+            PulseCallOperations.initialize_inline_storage obj astate )
       in
       (res, non_disj)
 

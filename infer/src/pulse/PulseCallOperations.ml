@@ -371,8 +371,139 @@ let print_arity_mismatch_message ?(extra_call_prefix = "") callee_pname_opt ~for
   ()
 
 
+(* the storage of an object itself: its fields and array elements, not what its pointers point to *)
+let is_inline_access : Access.t -> bool = function
+  | FieldAccess _ | ArrayAccess _ ->
+      true
+  | Dereference ->
+      false
+
+
+(** The object an unknown callee given [actual], the value of the argument [arg_exp], may have
+    initialized all of, if any.
+
+    In C a struct and its first member have the same address, and in C++ so do an object of a
+    standard-layout class and its first non-static data member: the two are
+    pointer-interconvertible, a pointer to one can be converted to a pointer to the other. So a
+    callee given [&s.first] can write all of [s], as C APIs whose structs start with a header do,
+    but most callees given such an address only write the member ([clock_gettime] given the
+    [timespec] first member of a struct, the [pthread_mutex_*] functions given a mutex). The
+    whole-object contract shows in the caller, which prepares the header before the call:
+
+    - [arg_exp] is [&e.f] with [f], a struct, the first field of the struct [e], recursively; the
+      object is the outermost such [e]; unions and const objects are left out;
+    - no unknown call has seen [actual] yet, so a mutex initialized by [pthread_mutex_init] then
+      locked is not eligible;
+    - this procedure, or a callee it called, has written into the storage of the member, as a store
+      of a tag or a copy of a whole header does.
+
+    These are checked in this order, so that most calls end at the first cheap test. The address [e]
+    names is read from [astate] without creating anything, and must reach [actual] through the
+    fields peeled. *)
+let object_filled_through_first_member tenv astate actual (arg_exp : Exp.t) =
+  let open IOption.Let_syntax in
+  let first_field (typ : Typ.t) : Struct.field option =
+    match typ.desc with
+    | Tstruct ((CStruct _ | CppClass {is_union= false}) as name)
+    (* the callee cannot write a const object, only its mutable members *)
+      when not (Typ.is_const typ.quals) -> (
+      match Tenv.lookup tenv name with
+      | Some ({fields= first :: _} as struct_) when Struct.is_standard_layout struct_ ->
+          Some first
+      | _ ->
+          None )
+    | _ ->
+        None
+  in
+  let is_struct (typ : Typ.t) =
+    match typ.desc with Tstruct (CStruct _ | CppClass {is_union= false}) -> true | _ -> false
+  in
+  let is_first_field field typ =
+    Option.exists (first_field typ) ~f:(fun (first : Struct.field) ->
+        Fieldname.equal first.name field )
+  in
+  (* [fields] go from the object down to [actual] *)
+  let rec peel (exp : Exp.t) fields =
+    match exp with
+    | Lfield ({exp= obj}, field, typ) when is_first_field field typ ->
+        peel obj (field :: fields)
+    | _ ->
+        (exp, fields)
+  in
+  let member_is_struct () =
+    match arg_exp with
+    | Lfield (_, field, typ) ->
+        Option.exists (first_field typ) ~f:(fun (first : Struct.field) ->
+            Fieldname.equal first.name field && is_struct first.typ )
+    | _ ->
+        false
+  in
+  (* a write of this procedure or of a callee with a summary, not the havoc of an unknown call that
+     reached the cell through another argument *)
+  let rec is_known_write (trace : Trace.t) =
+    match trace with
+    | Trace.ViaCall {in_call; _} ->
+        is_known_write in_call
+    | Trace.Immediate {history= ValueHistory.(UnknownCall _ | FromCellIds (_, UnknownCall _)); _} ->
+        false
+    | Trace.Immediate _ ->
+        true
+  in
+  let member_was_written () =
+    AbductiveDomain.reachable_addresses_from ~edge_filter:is_inline_access (Seq.return actual)
+      astate `Post
+    |> AbstractValue.Set.exists (fun cell ->
+        Option.exists (AddressAttributes.get_written_to cell astate) ~f:(fun (_, trace) ->
+            is_known_write trace ) )
+  in
+  let follow_field addr field =
+    let+ dest, _ = Memory.find_edge_opt addr (FieldAccess field) astate in
+    dest
+  in
+  let rec address_of (exp : Exp.t) =
+    match exp with
+    | Lvar pvar ->
+        let+ origin = Stack.find_opt (Var.of_pvar pvar) astate in
+        ValueOrigin.value origin
+    | Var id ->
+        let+ origin = Stack.find_opt (Var.of_id id) astate in
+        ValueOrigin.value origin
+    | Lfield ({exp}, field, _) ->
+        let* addr = address_of exp in
+        follow_field addr field
+    | _ ->
+        None
+  in
+  match arg_exp with
+  | Lfield _ when (not (AddressAttributes.has_unknown_effect actual astate)) && member_is_struct ()
+    -> (
+    match peel arg_exp [] with
+    | obj_exp, (_ :: _ as fields) when member_was_written () ->
+        let* obj = address_of obj_exp in
+        let* member =
+          List.fold fields ~init:(Some obj) ~f:(fun addr field ->
+              let* addr in
+              follow_field addr field )
+        in
+        Option.some_if (AbstractValue.equal member actual) obj
+    | _ ->
+        None )
+  | _ ->
+      None
+
+
+(** what a callee filling the object [obj] may have initialized: its own storage, and not the
+    objects its pointers point to *)
+let initialize_inline_storage obj astate =
+  let storage =
+    AbductiveDomain.reachable_addresses_from ~edge_filter:is_inline_access (Seq.return obj) astate
+      `Post
+  in
+  AbstractValue.Set.fold AddressAttributes.initialize storage astate
+
+
 let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallEvent.t)
-    ?(force_pure = false) callee_pname_opt ~ret ~actuals ~formals_opt astate0 =
+    ?(force_pure = false) ?(arg_exps = []) callee_pname_opt ~ret ~actuals ~formals_opt astate0 =
   let hist =
     let actuals_hists = List.map actuals ~f:(fun ((_, hist), _) -> hist) in
     ValueHistory.unknown_call reason actuals_hists call_loc timestamp
@@ -444,7 +575,16 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
        in
        AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
   in
-  let havoc_actual_if_ptr ~index ((actual, _), actual_typ) formal_opt astate =
+  let is_receiver ~index formal_opt =
+    match formal_opt with
+    | Some (formal, _) ->
+        Pvar.is_this formal || Pvar.is_self formal
+    | None ->
+        Int.equal index 0
+        && Option.exists callee_pname_opt ~f:(fun pname ->
+            Procname.is_cpp_method pname || Procname.is_objc_method pname )
+  in
+  let havoc_actual_if_ptr ~index ?arg_exp ((actual, _), actual_typ) formal_opt astate =
     let fold_on_reachable_from_arg astate f =
       let reachable_from_arg =
         AbductiveDomain.reachable_addresses_from (Seq.return actual) astate0 `Post
@@ -513,6 +653,17 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
           (* record the [UnknownEffect] attribute so callers of the current procedure can apply the
              above effects too in calling contexts where more is reachable from [actual] than here *)
           |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))
+        in
+        let astate =
+          (* [actual] is also the address of the object it is the first member of, if any (never
+             the receiver of a method, an object of the member's own class): when the caller
+             prepared that member as a header, the callee may have initialized all of the object.
+             It is not assumed to have written it, so what the object holds keeps its value and
+             its owner. The test reads [astate0], from before this call's effects on [actual]. *)
+          Option.bind arg_exp ~f:(fun arg_exp ->
+              if is_receiver ~index formal_opt || Typ.is_ptr_to_const actual_typ then None
+              else object_filled_through_first_member tenv astate0 actual arg_exp )
+          |> Option.value_map ~default:astate ~f:(fun obj -> initialize_inline_storage obj astate)
         in
         if
           Option.exists callee_pname_opt ~f:(fun p ->
@@ -601,9 +752,21 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     | _ ->
         astate
   in
+  (* the actuals with their expressions, only needed when one of these is the address of a field;
+     trimming the variadic arguments of the pairs keeps each expression with its actual *)
+  let actuals_with_exps =
+    if List.exists arg_exps ~f:(function Exp.Lfield _ -> true | _ -> false) then
+      match List.zip actuals arg_exps with Ok pairs -> Some pairs | Unequal_lengths -> None
+    else None
+  in
   let havoc_actuals_without_typ_info astate =
-    List.foldi actuals ~init:astate ~f:(fun index astate actual_typ ->
-        havoc_actual_if_ptr ~index actual_typ None astate )
+    match actuals_with_exps with
+    | Some pairs ->
+        List.foldi pairs ~init:astate ~f:(fun index astate (actual_typ, arg_exp) ->
+            havoc_actual_if_ptr ~index ~arg_exp actual_typ None astate )
+    | None ->
+        List.foldi actuals ~init:astate ~f:(fun index astate actual_typ ->
+            havoc_actual_if_ptr ~index actual_typ None astate )
   in
   let forget_file_descriptors_owned_by_result astate =
     (* an object returned by the callee may own the descriptors passed to it, as with
@@ -671,14 +834,27 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
       | _, None ->
           havoc_actuals_without_typ_info astate
       | _, Some formals -> (
-          let actuals = trim_actuals_if_var_arg callee_pname_opt ~actuals ~formals in
-          match
-            List.fold2 actuals formals ~init:(0, astate)
-              ~f:(fun (index, astate) actual_typ formal ->
-                (index + 1, havoc_actual_if_ptr ~index actual_typ (Some formal) astate) )
-          with
+          let havoc_with_formals actuals ~actual_typ_of ~arg_exp_of =
+            List.fold2 actuals formals ~init:(0, astate) ~f:(fun (index, astate) actual formal ->
+                ( index + 1
+                , havoc_actual_if_ptr ~index ?arg_exp:(arg_exp_of actual) (actual_typ_of actual)
+                    (Some formal) astate ) )
+          in
+          let result, trimmed_actuals =
+            match actuals_with_exps with
+            | Some pairs ->
+                let pairs = trim_actuals_if_var_arg callee_pname_opt ~actuals:pairs ~formals in
+                ( havoc_with_formals pairs ~actual_typ_of:fst ~arg_exp_of:(fun (_, e) -> Some e)
+                , lazy (List.map pairs ~f:fst) )
+            | None ->
+                let actuals = trim_actuals_if_var_arg callee_pname_opt ~actuals ~formals in
+                ( havoc_with_formals actuals ~actual_typ_of:Fn.id ~arg_exp_of:(fun _ -> None)
+                , lazy actuals )
+          in
+          match result with
           | Unequal_lengths ->
-              print_arity_mismatch_message callee_pname_opt ~formals ~actuals ;
+              print_arity_mismatch_message callee_pname_opt ~formals
+                ~actuals:(Lazy.force trimmed_actuals) ;
               havoc_actuals_without_typ_info astate
           | Ok (_, result) ->
               result ) )
@@ -1289,7 +1465,7 @@ let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ast
   else Ok astate
 
 
-let call_aux_unknown ?(summary_fields = []) ~cause limit
+let call_aux_unknown ?(summary_fields = []) ?arg_exps ~cause limit
     ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
   if not (is_trusted_callable_destructor tenv callee_pname actuals astate) then
@@ -1303,7 +1479,7 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
     PulseOperations.conservatively_initialize_args arg_values astate
     |> unknown_call tenv path call_loc
          (SkippedKnownCall (callee_pname, cause))
-         (Some callee_pname) ~ret ~actuals ~formals_opt
+         ?arg_exps (Some callee_pname) ~ret ~actuals ~formals_opt
   in
   if Config.pulse_log_unknown_calls then
     StatsLogging.log_message_with_location ~label:"unmodeled_function_operation_pulse"
@@ -1523,11 +1699,11 @@ let is_trivial_destructor tenv callee_pname =
       Tenv.is_trivially_copyable tenv (Typ.mk_struct name) )
 
 
-let call_as_unknown ?disjunct_limit analysis_data path call_loc callee_pname ~ret ~actuals
+let call_as_unknown ?disjunct_limit ?arg_exps analysis_data path call_loc callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags astate non_disj_caller =
   let res, (non_disj, contradiction) =
-    call_aux_unknown ~cause:NoSummary disjunct_limit analysis_data path call_loc callee_pname ~ret
-      ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
+    call_aux_unknown ?arg_exps ~cause:NoSummary disjunct_limit analysis_data path call_loc
+      callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
   in
   (res, non_disj, contradiction, `UnknownCall)
 
@@ -1561,8 +1737,9 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
   in
   let call_as_unknown ?(summary_fields = []) cause =
     let results, (non_disj, contradiction) =
-      call_aux_unknown ~summary_fields ~cause disjunct_limit analysis_data path call_loc
-        callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
+      call_aux_unknown ~summary_fields ~arg_exps:tb_arg_exps ~cause disjunct_limit analysis_data
+        path call_loc callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate
+        non_disj_caller
     in
     if Option.is_some contradiction then (
       L.debug Analysis Verbose
@@ -1859,8 +2036,9 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         Procname.pp callee_pname (List.length actuals) ;
       Stats.incr_pulse_unknown_calls_arity_mismatch () ;
       let res, (non_disj, contradiction) =
-        call_aux_unknown ~cause:ArityMismatch disjunct_limit analysis_data path call_loc
-          callee_pname ~ret ~actuals ~formals_opt:None call_kind call_flags astate non_disj_caller
+        call_aux_unknown ~arg_exps:tb_arg_exps ~cause:ArityMismatch disjunct_limit analysis_data
+          path call_loc callee_pname ~ret ~actuals ~formals_opt:None call_kind call_flags astate
+          non_disj_caller
       in
       (res, non_disj, contradiction, `UnknownCall)
   | Ok summary ->
@@ -1944,7 +2122,8 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       | None ->
           check_uninit_method analysis_data call_loc callee_pname actuals astate ) ;
       let res, (non_disj, contradiction) =
-        call_aux_unknown ~cause:NoSummary disjunct_limit analysis_data path call_loc callee_pname
-          ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
+        call_aux_unknown ~arg_exps:tb_arg_exps ~cause:NoSummary disjunct_limit analysis_data path
+          call_loc callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate
+          non_disj_caller
       in
       (res, non_disj, contradiction, `UnknownCall)

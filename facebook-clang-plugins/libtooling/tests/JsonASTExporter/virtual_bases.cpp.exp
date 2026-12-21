@@ -403,6 +403,7 @@
         "is_complete_definition" : true
       },
       {
+        "is_standard_layout" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 13,
@@ -1065,6 +1066,7 @@
         "is_complete_definition" : true
       },
       {
+        "is_standard_layout" : true,
         "destructor" : {
           "kind" : "CXXDestructor",
           "decl_pointer" : 44,
