@@ -22,6 +22,7 @@ BUILD_SYSTEMS_TESTS += \
   clang_multiple_files \
   clang_skip_analysis_in_path \
   clang_translation \
+  clang_unit_local_template_merge \
   clang_unknown_ext \
   clang_unsupported_regex \
   clang_with_block_listed_flags \

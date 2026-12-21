@@ -57,6 +57,9 @@ struct PluginASTOptionsBase {
   bool resolveSymlinks = false;
   /* do not emit string literals larger than this size */
   unsigned long maxStringSize = 65535;
+  /* The main file identifies the unit in the names of its specializations
+   * that would print the same in another unit, relative to this directory. */
+  std::string unitRoot;
 
   typedef std::unordered_map<std::string, std::string> argmap_t;
 

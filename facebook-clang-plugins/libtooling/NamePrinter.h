@@ -81,9 +81,31 @@ class NamePrinter : public ConstDeclVisitor<NamePrinter<ATDWriter>> {
   void writeTagName(llvm::raw_ostream &OS, const TagDecl &D);
   void writeTagBaseName(llvm::raw_ostream &OS, const TagDecl &D);
   std::string anonymousNamespaceName(const NamespaceDecl &ND);
+  // D, a specialization of a template of external linkage on Args, has
+  // internal linkage, and an argument names a unit entity.
+  bool isUnitLocal(const NamedDecl &D, const ArrayRef<TemplateArgument> Args);
+  // A, T, V or D names a unit entity: an entity of internal linkage that owes
+  // it to an anonymous namespace or to static storage, not to a lambda.
+  bool namesUnitEntity(const TemplateArgument &A);
+  bool typeNamesUnitEntity(QualType T);
+  bool valueNamesUnitEntity(const APValue &V);
+  bool declNamesUnitEntity(const Decl *D);
+  // the answers so far of typeNamesUnitEntity and declNamesUnitEntity
+  llvm::DenseMap<const Type *, bool> TypeNamesUnitEntity;
+  llvm::DenseMap<const Decl *, bool> DeclNamesUnitEntity;
+  // The unit's main file, relative to UnitRoot when it is under it.
+  const std::string &unitIdentity();
+
+  // the directory unit identities are relative to, empty for none
+  const std::string UnitRoot;
+  std::string UnitIdentity;
+  bool HasUnitIdentity = false;
 
  public:
-  NamePrinter(const SourceManager &SM, ATDWriter &OF) : SM(SM), OF(OF) {}
+  NamePrinter(const SourceManager &SM,
+              ATDWriter &OF,
+              const std::string &UnitRoot = "")
+      : SM(SM), OF(OF), UnitRoot(UnitRoot) {}
 
   // implementation is inspired by NamedDecl::printQualifiedName
   // but with better handling for anonymous structs,unions and namespaces
@@ -182,6 +204,10 @@ NamePrinter<ATDWriter>::templateArgList(const NamedDecl &D,
   SmallString<64> Buf;
   llvm::raw_svector_ostream Result(Buf);
   bool IsDigest = true;
+  // Two units may print the same list for their own specializations, on their
+  // own type of an anonymous namespace for instance, which must not get one
+  // name: such a list is hashed together with the unit, after its spelling.
+  const bool UnitLocal = isUnitLocal(D, Args);
   // deciding may compute (and cache) the lists of nested specializations
   if (llvm::any_of(Args,
                    [this](const TemplateArgument &A) {
@@ -195,6 +221,9 @@ NamePrinter<ATDWriter>::templateArgList(const NamedDecl &D,
       writeComposedArg(Composed, A, Policy, First);
     }
     Composed << "\x01>";
+    if (UnitLocal) {
+      Composed << "\x01" "U" << unitIdentity();
+    }
     // Written as <d, 14 hex digits, l>: a decimal digit first (no type or
     // identifier starts with one) and a letter last (no decimal number ends
     // with one), so it never reads as a literal argument list, and it keeps
@@ -208,8 +237,13 @@ NamePrinter<ATDWriter>::templateArgList(const NamedDecl &D,
   } else {
     TemplateArgumentSpellingStream Spelling;
     clang::printTemplateArgumentList(Spelling, Args, Policy);
-    if (Spelling.size() >
-        static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+    if (UnitLocal) {
+      Spelling << "\x01" "U" << unitIdentity();
+      Result << "<";
+      Result.write_hex(Spelling.hash());
+      Result << ">";
+    } else if (Spelling.size() >
+               static_cast<uint64_t>(std::numeric_limits<int>::max())) {
       // The original hash helper narrows its length to int. Preserve that
       // behavior for unusually large spellings, too.
       SmallString<64> LegacyBuf;
@@ -548,6 +582,196 @@ std::string NamePrinter<ATDWriter>::anonymousNamespaceName(
     file = PLoc.getFilename();
   }
   return "anonymous_namespace_" + file;
+}
+
+inline bool isInternalLinkage(Linkage L) {
+  return L == Linkage::Internal || L == Linkage::UniqueExternal;
+}
+
+// Clang gives a specialization the linkage of its template and arguments. An
+// argument that is, or names, an entity of an anonymous namespace or of static
+// storage (a type, function or template of an anonymous namespace, a static
+// function) makes the list print the same in another unit that instantiates the
+// template on its own entity of the same name, with the same mangled name. Only
+// such positive evidence gives the list a unit digest. A lambda, internal when
+// its function is not inline, is printed with its location; a type local to a
+// function of external linkage has its own mangled name; a template that is
+// itself internal already carries the unit in its scope: their lists keep their
+// names.
+template <class ATDWriter>
+bool NamePrinter<ATDWriter>::isUnitLocal(
+    const NamedDecl &D, const ArrayRef<TemplateArgument> Args) {
+  const TemplateDecl *Template = nullptr;
+  if (const auto *FD = dyn_cast<FunctionDecl>(&D)) {
+    Template = FD->getPrimaryTemplate();
+  } else if (const auto *S = dyn_cast<ClassTemplateSpecializationDecl>(&D)) {
+    if (!isa<ClassTemplatePartialSpecializationDecl>(S)) {
+      Template = S->getSpecializedTemplate();
+    }
+  }
+  return Template != nullptr && Template->isExternallyVisible() &&
+         isInternalLinkage(D.getLinkageInternal()) &&
+         llvm::any_of(Args, [this](const TemplateArgument &A) {
+           return namesUnitEntity(A);
+         });
+}
+
+template <class ATDWriter>
+bool NamePrinter<ATDWriter>::namesUnitEntity(const TemplateArgument &A) {
+  switch (A.getKind()) {
+  case TemplateArgument::Type:
+    return typeNamesUnitEntity(A.getAsType());
+  case TemplateArgument::Declaration:
+    return declNamesUnitEntity(A.getAsDecl());
+  case TemplateArgument::NullPtr:
+    return typeNamesUnitEntity(A.getNullPtrType());
+  case TemplateArgument::Integral:
+    return typeNamesUnitEntity(A.getIntegralType());
+  case TemplateArgument::StructuralValue:
+    return typeNamesUnitEntity(A.getStructuralValueType()) ||
+           valueNamesUnitEntity(A.getAsStructuralValue());
+  case TemplateArgument::Template:
+  case TemplateArgument::TemplateExpansion:
+    return declNamesUnitEntity(
+        A.getAsTemplateOrTemplatePattern().getAsTemplateDecl());
+  case TemplateArgument::Pack:
+    return llvm::any_of(A.pack_elements(), [this](const TemplateArgument &E) {
+      return namesUnitEntity(E);
+    });
+  default:
+    return false;
+  }
+}
+
+// Memoized per canonical type: a type can be reached through many paths.
+template <class ATDWriter>
+bool NamePrinter<ATDWriter>::typeNamesUnitEntity(QualType T) {
+  const Type *Ty = T.getCanonicalType().getTypePtr();
+  if (!isInternalLinkage(Ty->getLinkage())) {
+    return false;
+  }
+  auto Known = TypeNamesUnitEntity.find(Ty);
+  if (Known != TypeNamesUnitEntity.end()) {
+    return Known->second;
+  }
+  TypeNamesUnitEntity[Ty] = false;
+  bool Names = false;
+  if (const TagDecl *Tag = Ty->getAsTagDecl()) {
+    Names = declNamesUnitEntity(Tag);
+  } else if (const auto *P = dyn_cast<PointerType>(Ty)) {
+    Names = typeNamesUnitEntity(P->getPointeeType());
+  } else if (const auto *R = dyn_cast<ReferenceType>(Ty)) {
+    Names = typeNamesUnitEntity(R->getPointeeType());
+  } else if (const auto *M = dyn_cast<MemberPointerType>(Ty)) {
+    Names = declNamesUnitEntity(M->getMostRecentCXXRecordDecl()) ||
+            typeNamesUnitEntity(M->getPointeeType());
+  } else if (const auto *Array = dyn_cast<ArrayType>(Ty)) {
+    Names = typeNamesUnitEntity(Array->getElementType());
+  } else if (const auto *F = dyn_cast<FunctionProtoType>(Ty)) {
+    Names = typeNamesUnitEntity(F->getReturnType()) ||
+            llvm::any_of(F->getParamTypes(),
+                         [this](QualType P) { return typeNamesUnitEntity(P); });
+  }
+  TypeNamesUnitEntity[Ty] = Names;
+  return Names;
+}
+
+template <class ATDWriter>
+bool NamePrinter<ATDWriter>::valueNamesUnitEntity(const APValue &V) {
+  if (V.isLValue()) {
+    return declNamesUnitEntity(V.getLValueBase().dyn_cast<const ValueDecl *>());
+  }
+  if (V.isMemberPointer()) {
+    return declNamesUnitEntity(V.getMemberPointerDecl());
+  }
+  if (V.isUnion()) {
+    return V.getUnionField() != nullptr &&
+           valueNamesUnitEntity(V.getUnionValue());
+  }
+  bool Names = false;
+  if (V.isStruct()) {
+    for (unsigned I = 0; I < V.getStructNumBases() && !Names; ++I) {
+      Names = valueNamesUnitEntity(V.getStructBase(I));
+    }
+    for (unsigned I = 0; I < V.getStructNumFields() && !Names; ++I) {
+      Names = valueNamesUnitEntity(V.getStructField(I));
+    }
+  } else if (V.isArray()) {
+    for (unsigned I = 0; I < V.getArrayInitializedElts() && !Names; ++I) {
+      Names = valueNamesUnitEntity(V.getArrayInitializedElt(I));
+    }
+    Names = Names ||
+            (V.hasArrayFiller() && valueNamesUnitEntity(V.getArrayFiller()));
+  }
+  return Names;
+}
+
+// An entity of internal linkage at namespace scope is of an anonymous
+// namespace, or static; a member or a local entity owes its linkage to its
+// owner; a lambda and a specialization of an external template owe it to
+// themselves and to their arguments. Memoized per declaration.
+template <class ATDWriter>
+bool NamePrinter<ATDWriter>::declNamesUnitEntity(const Decl *D) {
+  const auto *ND = D ? dyn_cast<NamedDecl>(D) : nullptr;
+  if (ND == nullptr || !isInternalLinkage(ND->getLinkageInternal())) {
+    return false;
+  }
+  auto Known = DeclNamesUnitEntity.find(ND);
+  if (Known != DeclNamesUnitEntity.end()) {
+    return Known->second;
+  }
+  DeclNamesUnitEntity[ND] = false;
+  bool Names = false;
+  const auto *Record = dyn_cast<CXXRecordDecl>(ND);
+  if (Record != nullptr && Record->isLambda()) {
+    Names = false;
+  } else if (const auto *S = dyn_cast<ClassTemplateSpecializationDecl>(ND)) {
+    Names = declNamesUnitEntity(S->getSpecializedTemplate()) ||
+            llvm::any_of(S->getTemplateArgs().asArray(),
+                         [this](const TemplateArgument &A) {
+                           return namesUnitEntity(A);
+                         });
+  } else if (const auto *Object = dyn_cast<TemplateParamObjectDecl>(ND)) {
+    // the object of a class type argument: by its type and its value
+    Names = typeNamesUnitEntity(Object->getType()) ||
+            valueNamesUnitEntity(Object->getValue());
+  } else {
+    const DeclContext *Owner = ND->getDeclContext()->getRedeclContext();
+    Names = Owner->isFileContext() ||
+            declNamesUnitEntity(Decl::castFromDeclContext(Owner));
+  }
+  DeclNamesUnitEntity[ND] = Names;
+  return Names;
+}
+
+// The real path of the main file, so that every spelling of its path (from
+// another directory, through a symbolic link) gives the same unit, relative
+// to UnitRoot so that it does not depend on where the project is checked out.
+template <class ATDWriter>
+const std::string &NamePrinter<ATDWriter>::unitIdentity() {
+  if (HasUnitIdentity) {
+    return UnitIdentity;
+  }
+  HasUnitIdentity = true;
+  FileManager &FM = SM.getFileManager();
+  const FileID Main = SM.getMainFileID();
+  StringRef Path;
+  if (OptionalFileEntryRef File = SM.getFileEntryRefForID(Main)) {
+    Path = FM.getCanonicalName(*File);
+  } else {
+    Path = SM.getBufferName(SM.getLocForStartOfFile(Main));
+  }
+  if (!UnitRoot.empty()) {
+    if (OptionalDirectoryEntryRef Root = FM.getOptionalDirectoryRef(UnitRoot)) {
+      const StringRef RootPath = FM.getCanonicalName(*Root);
+      if (Path.size() > RootPath.size() + 1 && Path.starts_with(RootPath) &&
+          llvm::sys::path::is_separator(Path[RootPath.size()])) {
+        Path = Path.drop_front(RootPath.size() + 1);
+      }
+    }
+  }
+  UnitIdentity = Path.str();
+  return UnitIdentity;
 }
 
 template <class ATDWriter>

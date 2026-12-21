@@ -366,7 +366,12 @@ let with_plugin_args args =
          ; plugin_arg_flag
          ; "PREPEND_CURRENT_DIR=1"
          ; plugin_arg_flag
-         ; "MAX_STRING_SIZE=" ^ string_of_int CFrontend_config.biniou_buffer_size ]
+         ; "MAX_STRING_SIZE=" ^ string_of_int CFrontend_config.biniou_buffer_size
+         ; plugin_arg_flag
+         ; (* the names of specializations local to a unit carry its main file, relative to the
+              workspace, or else to the project root, as source files are: they do not depend on
+              where the project is, nor on which project root of the workspace captured it *)
+           "UNIT_ROOT=" ^ Option.value Config.workspace ~default:Config.project_root ]
   in
   (* -O0 keeps the optimiser from running, which is all this capture wants from it: the AST is
      built before any optimisation, so the optimisation level cannot rewrite what gets exported.

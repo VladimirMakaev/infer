@@ -368,7 +368,7 @@ class ASTExporter : public ConstDeclVisitor<ASTExporter<ATDWriter>>,
         ExaminedFinalLineStart(~0U),
         ExaminedValid(false),
         FC(0),
-        NamePrint(Context.getSourceManager(), OF) {}
+        NamePrint(Context.getSourceManager(), OF, Opts.unitRoot) {}
 
   void dumpDecl(const Decl *D);
   void dumpStmt(const Stmt *S);
