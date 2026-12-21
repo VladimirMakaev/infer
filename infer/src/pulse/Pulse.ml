@@ -473,18 +473,28 @@ let is_read_by_sibling_actual calls (copied_into : Attribute.CopiedInto.t)
       false
 
 
-(** Does [pvar] appear in any instruction the control flow can reach after [node]?
+(** Is [pvar] used by an instruction in a node satisfying [in_node] that the control flow can reach
+    after [node]?
 
-    This asks about the shape of the procedure, not about which paths the analysis explored, and
-    that is the whole point. Whether an intermediate copy can become a move depends on the SOURCE
-    not being read again afterwards, and the state-based answer to that is only as good as the
-    states that got there: in a procedure with no normal exit the later instructions are never
-    executed by the analysis, so "never used after" comes back vacuously true and a copy that cannot
-    be a move looks like one that can.
+    This asks about the shape of the procedure, not about which paths the analysis explored. It
+    stands in for the state where the state never saw the code after the copy: in a procedure with
+    no normal exit the later instructions are never executed by the analysis, so "never used after"
+    comes back vacuously true and a copy that cannot be a move looks like one that can; where states
+    were dropped before the copy, the paths that would have used the source may be among them.
 
     Over-approximating is the safe direction here. A use on a path that is infeasible, or one before
-    the copy in the copying node itself, only costs a report. *)
-let source_used_after_node node pvar =
+    the copy in the copying node itself, only costs a report.
+
+    [~any_mention] says which instructions count. With no normal exit, any instruction naming [pvar]
+    does, since nothing else looks at them. For the dropped states, only the uses the state itself
+    records count: a load of the variable, a write through it, and the variable itself passed to a
+    known callee other than its destructor. A read of one of its fields (a move leaves a scalar
+    field intact) and a closure capturing it (the state counts the capture when the closure is
+    called) are not among them; counting them would silence copies the state rightly reports. *)
+let source_used_after_node ?(in_node = fun _ -> true) ~any_mention node pvar =
+  let is_pvar = Pvar.equal pvar in
+  let mentions exp = Exp.program_vars exp |> Sequence.exists ~f:is_pvar in
+  let is_the_variable (exp : Exp.t) = match exp with Lvar v -> is_pvar v | _ -> false in
   let uses_pvar (instr : Sil.instr) =
     match instr with
     | Metadata _ ->
@@ -498,9 +508,17 @@ let source_used_after_node node pvar =
         (* a load whose result is thrown away: how the frontend materialises an object at the
            end of its scope, not a read that a move would break *)
         false
-    | _ ->
-        Sil.exps_of_instr instr
-        |> List.exists ~f:(fun exp -> Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar))
+    | _ when any_mention ->
+        Sil.exps_of_instr instr |> List.exists ~f:mentions
+    | Load {e} ->
+        is_the_variable e
+    | Store {e1} ->
+        mentions e1
+    | Call (_, (Const (Cfun callee) | Closure {name= callee}), actuals, _, _) ->
+        (not (Procname.is_destructor callee))
+        && List.exists actuals ~f:(fun (actual, _) -> is_the_variable actual)
+    | Call _ | Prune _ ->
+        false
   in
   let rec walk to_visit visited =
     match to_visit with
@@ -508,7 +526,7 @@ let source_used_after_node node pvar =
         false
     | n :: rest ->
         if Procdesc.NodeSet.mem n visited then walk rest visited
-        else if Instrs.exists (Procdesc.Node.get_instrs n) ~f:uses_pvar then true
+        else if in_node n && Instrs.exists (Procdesc.Node.get_instrs n) ~f:uses_pvar then true
         else walk (Procdesc.Node.get_succs n @ rest) (Procdesc.NodeSet.add n visited)
   in
   (* strict successors: the copying node reads the source to make the copy, and that read is
@@ -611,12 +629,83 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
+(** The program variables named in the nodes the analysis never explored, or [None] when it
+    abandoned no state, so that only a source among them needs a walk. *)
+let vars_named_in_unexplored_nodes proc_desc ~is_node_unexplored ~has_dropped_disjuncts =
+  if not has_dropped_disjuncts then None
+  else
+    Some
+      (Procdesc.fold_nodes proc_desc ~init:Pvar.Set.empty ~f:(fun vars node ->
+           if is_node_unexplored node then
+             Instrs.fold (Procdesc.Node.get_instrs node) ~init:vars ~f:(fun vars instr ->
+                 List.fold (Sil.exps_of_instr instr) ~init:vars ~f:(fun vars exp ->
+                     Sequence.fold (Exp.program_vars exp) ~init:vars ~f:(fun vars pvar ->
+                         Pvar.Set.add pvar vars ) ) )
+           else vars ) )
+
+
+(** Is [node] one of [dropped_at], or reachable from one? States dropped there had not made the copy
+    at [node] yet. *)
+let is_reachable_from_a_drop ~dropped_at node =
+  let rec walk to_visit visited =
+    match to_visit with
+    | [] ->
+        false
+    | n :: rest ->
+        if Procdesc.NodeSet.mem n visited then walk rest visited
+        else if Procdesc.IdSet.mem (Procdesc.Node.get_id n) dropped_at then true
+        else walk (Procdesc.Node.get_preds n @ rest) (Procdesc.NodeSet.add n visited)
+  in
+  (not (Procdesc.IdSet.is_empty dropped_at)) && walk [node] Procdesc.NodeSet.empty
+
+
+(** The intermediate itself cannot be modified later -- it dies with the full expression that
+    creates it -- but the advice to move is only sound if the SOURCE is not used again on any path
+    after the copy. The state answers that on the paths it explored: a use there marks the copy when
+    the path using the source is one that made the copy (see
+    [PulseNonDisjunctiveDomain.mark_intermediates_with_used_source]). Here is what it could not see.
+
+    With no normal exit, the analysis never got past the copy, so the control flow answers for every
+    later instruction.
+
+    Where states were dropped before the copy, the paths that would have used the source may be
+    among them, so a use in a node no state reached counts: in [if (!f(t)) return; g(t);], when only
+    dropped states would have reached [g(t)], [f(t)] was reported. A branch the analysis refuted
+    looks the same from one node, so there it costs a report. States dropped only after the copy had
+    made it, and a use that no surviving state reached there may be one the analysis refuted, as in
+    [if (flag) g(t);] with [flag] always zero: it does not count, and the copy is reported as it was
+    before this check. *)
+let is_intermediate_whose_source_is_used_later ~intermediates_only ~is_node_unexplored
+    ~unexplored_vars ~dropped_at node (copied_into : Attribute.CopiedInto.t)
+    (source_opt : DecompilerExpr.source_expr option) =
+  match (copied_into, source_opt) with
+  | IntoIntermediate _, Some (PVar pvar, _) -> (
+      if intermediates_only then source_used_after_node ~any_mention:true node pvar
+      else
+        match Lazy.force unexplored_vars with
+        | Some vars when Pvar.Set.mem pvar vars && is_reachable_from_a_drop ~dropped_at node ->
+            source_used_after_node ~in_node:is_node_unexplored ~any_mention:false node pvar
+        | Some _ | None ->
+            false )
+  | IntoIntermediate _, _ ->
+      (* no program variable to check: the source is a temporary or a return value, which nothing
+         later can name *)
+      false
+  | (IntoVar _ | IntoField _), _ ->
+      false
+
+
 let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
     ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   let reported = ref [] in
   (* lazy, so a procedure whose copies are all filtered out earlier never walks its instructions *)
   let calls = lazy (calls_with_pvar_actuals proc_desc) in
+  let unexplored_vars =
+    lazy
+      (vars_named_in_unexplored_nodes proc_desc ~is_node_unexplored
+         ~has_dropped_disjuncts:(PulseNonDisjunctiveDomain.has_dropped_disjuncts non_disj_astate) )
+  in
   if is_not_implicit_or_copy_ctor_assignment pname then
     PulseNonDisjunctiveDomain.get_copied
       ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
@@ -635,7 +724,8 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
         match (copied_into : Attribute.CopiedInto.t) with
         | IntoIntermediate _ ->
             (* an intermediate dies with the full expression that creates it, so there is no
-               later statement for an unexplored region to be hiding *)
+               later statement for an unexplored region to be hiding a write to it; a later use of
+               its source is checked last, below *)
             true
         | IntoVar {copied_var} ->
             not (scope_has_unexplored_node ~is_node_unexplored ~copied_var node)
@@ -646,20 +736,13 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                whole files of good reports. Not being able to show the region is dangerous is not
                evidence that it is. *)
             true )
-    |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _) ->
+    |> List.filter ~f:(fun (copied_into, _, _, _, _, _, _) ->
         (not intermediates_only)
         ||
-        match ((copied_into : Attribute.CopiedInto.t), source_opt) with
-        | IntoIntermediate _, Some (DecompilerExpr.PVar pvar, _) ->
-            (* the intermediate itself cannot be modified later -- it dies with the full
-                  expression -- but the advice to move is only sound if the source is not read
-                  again, and here the analysis never got as far as finding out *)
-            not (source_used_after_node node pvar)
-        | IntoIntermediate _, _ ->
-            (* no program variable to check: the source is a temporary or a return value,
-                  which nothing later can name *)
+        match (copied_into : Attribute.CopiedInto.t) with
+        | IntoIntermediate _ ->
             true
-        | (IntoVar _ | IntoField _), _ ->
+        | IntoVar _ | IntoField _ ->
             false )
     |> List.iter
          ~f:(fun (copied_into, source_typ, source_opt, node, location, copied_location, from) ->
@@ -701,12 +784,18 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
                    (is_shared_ptr_copied_into_field_of_move_operation proc_desc pname copied_into
                       source_typ ) )
              && (not (is_read_by_sibling_actual (Lazy.force calls) copied_into source_opt))
+             && (not
+                   (is_copy_of_pointer_free_type tenv copied_into from
+                      ~in_conditional_arm:
+                        (Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
+                           (Stmt_node ConditionalStmtBranch) )
+                      source_typ ) )
+             (* last, so the walk only runs for a copy that would otherwise be reported *)
              && not
-                  (is_copy_of_pointer_free_type tenv copied_into from
-                     ~in_conditional_arm:
-                       (Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node)
-                          (Stmt_node ConditionalStmtBranch) )
-                     source_typ )
+                  (is_intermediate_whose_source_is_used_later ~intermediates_only
+                     ~is_node_unexplored ~unexplored_vars
+                     ~dropped_at:(PulseNonDisjunctiveDomain.get_dropped_at non_disj_astate)
+                     node copied_into source_opt )
            then
              if not (List.exists !reported ~f:(Diagnostic.equal diagnostic)) then (
                reported := diagnostic :: !reported ;
@@ -2392,6 +2481,74 @@ module PulseTransferFunctions = struct
     >>|| PulseOperations.add_static_type_objc_swift_class tenv typ rhs_addr loc
 
 
+  (* The addresses a use of [pvar] reaches: the variable's own, where a local object lives, and for
+     a class parameter passed by value also the object, which the frontend passes through a
+     reference. Not the object an ordinary pointer or reference variable points to: comparing that
+     pointer or resetting it does not read the object, and moving the object leaves both correct.
+     Passing its value to a callee is counted at the call, below. These are the uses the
+     non-disjunctive state records for the variable, looked up on one path so that a copy made
+     earlier on it can be told apart from one made on another path. *)
+  let addresses_used_by_var proc_desc pvar astate =
+    match Stack.find_opt (Var.of_pvar pvar) astate with
+    | None ->
+        []
+    | Some vo ->
+        let address = ValueOrigin.value vo in
+        let is_class_passed_by_value =
+          Procdesc.get_passed_by_value_formals proc_desc
+          |> List.exists ~f:(fun (formal, typ) -> Pvar.equal formal pvar && Typ.is_reference typ)
+        in
+        if is_class_passed_by_value then
+          address
+          :: Option.to_list (Memory.find_edge_opt address Dereference astate |> Option.map ~f:fst)
+        else [address]
+
+
+  (* the work is only worth doing while some path made an intermediate copy that a use can mark *)
+  let mark_intermediates_with_var_used proc_desc pvar astate astate_n =
+    if NonDisjDomain.has_intermediate_copies astate_n then
+      NonDisjDomain.mark_intermediates_with_used_source
+        (addresses_used_by_var proc_desc pvar astate)
+        astate astate_n
+    else astate_n
+
+
+  (* The uses a call makes of its actuals, as [NonDisjDomain.set_passed_to] records them. A pointer
+     passed by value counts as a use of the object it points to, since the callee may read it. *)
+  let mark_intermediates_with_source_passed proc_desc call_exp actuals astate astate_n =
+    match (call_exp : Exp.t) with
+    | (Const (Cfun callee) | Closure {name= callee})
+      when (not (Procname.is_destructor callee)) && NonDisjDomain.has_intermediate_copies astate_n
+      ->
+        let addresses =
+          List.concat_map actuals ~f:(fun ((actual : Exp.t), _) ->
+              match actual with
+              | Lvar pvar when not (Pvar.is_frontend_tmp pvar) ->
+                  addresses_used_by_var proc_desc pvar astate
+              | Var id ->
+                  PulseOperations.read_id id astate |> Option.map ~f:fst |> Option.to_list
+              | _ ->
+                  [] )
+        in
+        (* the copy constructor making a copy reads its source as the copy, not after it; this
+           state is from before the call, so that copy is not recorded yet unless the call runs
+           again in a loop *)
+        let is_defining_copy copied_var =
+          match actuals with
+          | (Exp.Lvar copy_pvar, _) :: _ :: _ ->
+              Var.equal copied_var (Var.of_pvar copy_pvar)
+              && Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+                  attrs.ProcAttributes.is_cpp_copy_ctor || attrs.ProcAttributes.is_cpp_move_ctor
+                  || attrs.ProcAttributes.is_cpp_copy_assignment )
+          | _ ->
+              false
+        in
+        NonDisjDomain.mark_intermediates_with_used_source ~except:is_defining_copy addresses astate
+          astate_n
+    | _ ->
+        astate_n
+
+
   let exec_instr_aux limit ({PathContext.timestamp} as path) (astate : ExecutionDomain.t)
       (astate_n : NonDisjDomain.t) ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       cfg_node (instr : Sil.instr) : ExecutionDomain.t list * PathContext.t * NonDisjDomain.t =
@@ -2450,7 +2607,11 @@ module PulseTransferFunctions = struct
           let astate_n =
             match rhs_exp with
             | Lvar pvar ->
-                NonDisjDomain.set_load loc timestamp lhs_id (Var.of_pvar pvar) astate_n
+                let astate_n =
+                  NonDisjDomain.set_load loc timestamp lhs_id (Var.of_pvar pvar) astate_n
+                in
+                if Ident.is_none lhs_id then astate_n
+                else mark_intermediates_with_var_used proc_desc pvar astate astate_n
             | _ ->
                 astate_n
           in
@@ -2498,7 +2659,8 @@ module PulseTransferFunctions = struct
           let astate_n =
             Exp.program_vars lhs_exp
             |> Sequence.fold ~init:astate_n ~f:(fun astate_n pvar ->
-                NonDisjDomain.set_store loc timestamp pvar astate_n )
+                NonDisjDomain.set_store loc timestamp pvar astate_n
+                |> mark_intermediates_with_var_used proc_desc pvar astate )
           in
           let astates, astate_n =
             (* globals written to are initialized first too, otherwise a later access would undo the
@@ -2755,7 +2917,10 @@ module PulseTransferFunctions = struct
                 NonDisjDomain.record_closure_call loc timestamp ~callee ~actuals
                   ~has_new_unknown_effect astate astate_n )
           in
-          let astate_n = NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n in
+          let astate_n =
+            NonDisjDomain.set_passed_to loc timestamp call_exp actuals astate_n
+            |> mark_intermediates_with_source_passed proc_desc call_exp actuals astate
+          in
           let astate_n =
             match (call_exp : Exp.t) with
             | Const (Cfun callee) when Procname.equal callee BuiltinDecl.__builtin_cxx_co_await ->

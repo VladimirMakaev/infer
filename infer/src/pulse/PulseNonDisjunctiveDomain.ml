@@ -329,6 +329,8 @@ module IntraDomElt = struct
     ; reached_end: ReachedEnd.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
+    ; intermediates_with_used_source: SharedIntermediates.t
+          (** the intermediates whose source a path that made the copy used again afterwards *)
     ; suspensions: TrackedLoc.t }
   [@@deriving abstract_domain]
 
@@ -346,17 +348,20 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
+      ; intermediates_with_used_source
       ; suspensions } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
        %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
-       intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[intermediates with used \
+       source: %a@],@ @[closure captures: %a@],@ @[escaped sources: %a@],@ @[escaped copies: \
+       %a@],@ @[suspensions: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
       Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
       reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
-      intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
-      escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
+      intermediates_with_moved_source SharedIntermediates.pp intermediates_with_used_source
+      ClosureCaptures.pp closure_captures CapturedSources.pp escaped_sources EscapedCopies.pp
+      escaped_copies TrackedLoc.pp suspensions
 
 
   let bottom =
@@ -374,6 +379,7 @@ module IntraDomElt = struct
     ; reached_end= ReachedEnd.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
+    ; intermediates_with_used_source= SharedIntermediates.empty
     ; suspensions= TrackedLoc.bottom }
 
 
@@ -392,11 +398,13 @@ module IntraDomElt = struct
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
+      ; intermediates_with_used_source
       ; suspensions } =
     TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
     && ReachedEnd.is_bottom reached_end
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
+    && SharedIntermediates.is_bottom intermediates_with_used_source
     && ParameterMap.is_bottom parameter_map
     && DestructorChecked.is_bottom destructor_checked
     && Captured.is_bottom captured && Locked.is_bottom locked && Loads.is_bottom loads
@@ -560,6 +568,7 @@ module IntraDomElt = struct
         ; reached_end
         ; shared_intermediates
         ; intermediates_with_moved_source
+        ; intermediates_with_used_source
         ; suspensions } as astate_n ) =
     let modified =
       CopyMap.fold
@@ -604,6 +613,15 @@ module IntraDomElt = struct
                left to move: replacing it with a move would empty the source before then. This is
                checked before the "source is never used later" rule below, which only sees whole
                variables and so cannot tell that a field of the source was moved out of. *)
+            acc
+        | ( IntoIntermediate {copied_var}
+          , (Copied {source_opt= Some (PVar _, _)} | Modified {source_opt= Some (PVar _, _)}) )
+          when SharedIntermediates.mem copied_var intermediates_with_used_source ->
+            (* A path that made the copy used the source again afterwards, so a move at the copy
+               would have left that use an emptied object. This is decided on the path itself,
+               where the copy and the use are ordered; the "never used after" rule below compares a
+               copy with uses gathered from every path, and a copy made after a long prefix
+               mistakes a use on a shorter path for an earlier one. *)
             acc
         | (IntoVar _ | IntoIntermediate _), Copied _
           when has_dropped_disjuncts && not (ReachedEnd.mem copy_var reached_end) ->
@@ -769,6 +787,21 @@ module IntraDomElt = struct
         SharedIntermediates.add copied_var astate_n.intermediates_with_moved_source }
 
 
+  (* [astate] is the path that is using [addresses] now. An address it records as the source of a
+     copy into an intermediate was copied earlier on this very path, so this use comes after that
+     copy. Only the latest copy of an address is recorded there, but each copy reads its source, so
+     the copy that replaced an earlier one has already been counted as a use of it. *)
+  let mark_intermediates_with_used_source ?(except = fun _ -> false) addresses astate astate_n =
+    List.fold addresses ~init:astate_n ~f:(fun astate_n address ->
+        match AbductiveDomain.AddressAttributes.get_copied_into address astate with
+        | Some (IntoIntermediate {copied_var}) when not (except copied_var) ->
+            { astate_n with
+              intermediates_with_used_source=
+                SharedIntermediates.add copied_var astate_n.intermediates_with_used_source }
+        | Some (IntoIntermediate _ | IntoVar _ | IntoField _) | None ->
+            astate_n )
+
+
   let add_field copied_field ~source_addr_opt res astate_n =
     { astate_n with
       copy_map=
@@ -858,7 +891,12 @@ module IntraDomElt = struct
                 (loads, escaped_copies) )
           copy_map (loads, escaped_copies)
       in
-      {astate_n with loads; escaped_copies}
+      (* the closure reads what it captured by reference on this path, after any copy of it this
+         path made *)
+      mark_intermediates_with_used_source
+        (AbstractValue.Set.elements reachable)
+        astate
+        {astate_n with loads; escaped_copies}
 
 
   (* An opaque callback consumer may retain a pointee it sees now, even if a captured pointer is
@@ -1074,6 +1112,10 @@ module IntraDom = struct
     map (IntraDomElt.mark_intermediate_with_moved_source copied_var)
 
 
+  let mark_intermediates_with_used_source ?except addresses astate =
+    map (IntraDomElt.mark_intermediates_with_used_source ?except addresses astate)
+
+
   let record_suspension loc timestamp = map (IntraDomElt.record_suspension loc timestamp)
 
   let add_field copied_field ~source_addr_opt res =
@@ -1214,10 +1256,20 @@ module OverApproxDomain = struct
     AbstractDomain.BottomLiftedUtils.pp pp fmt astate_path
 end
 
+(* only explains reports that the dropped states could have prevented, so it must not make the
+   analysis iterate more than [has_dropped_disjuncts] already does *)
+module DroppedAt = struct
+  include AbstractDomain.FiniteSetOfPPSet (Procdesc.IdSet)
+
+  let leq ~lhs ~rhs = is_empty lhs || not (is_empty rhs)
+end
+
 type t =
   { intra: IntraDom.t
   ; inter: InterDom.t
   ; has_dropped_disjuncts: AbstractDomain.BooleanOr.t
+  ; dropped_at: DroppedAt.t
+        (** the nodes where states were dropped, including calls to procedures that dropped some *)
   ; astate: OverApproxDomain.t }
 [@@deriving abstract_domain]
 
@@ -1232,20 +1284,26 @@ let pp_with_kind pp_kind fmt
 let pp fmt non_disj = pp_with_kind TEXT fmt non_disj
 
 let bottom =
-  {intra= IntraDom.bottom; inter= InterDom.bottom; has_dropped_disjuncts= false; astate= Bottom}
+  { intra= IntraDom.bottom
+  ; inter= InterDom.bottom
+  ; has_dropped_disjuncts= false
+  ; dropped_at= DroppedAt.empty
+  ; astate= Bottom }
 
 
 let is_bottom
-    ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"]) =
+    ({intra; inter; has_dropped_disjuncts; dropped_at; astate}
+     [@warning "missing-record-field-pattern"] ) =
   IntraDom.is_bottom intra && InterDom.is_bottom inter
   && AbstractDomain.BooleanOr.is_bottom has_dropped_disjuncts
-  && OverApproxDomain.is_bottom astate
+  && DroppedAt.is_bottom dropped_at && OverApproxDomain.is_bottom astate
 
 
 let top =
   { intra= IntraDom.top
   ; inter= InterDom.top
   ; has_dropped_disjuncts= true
+  ; dropped_at= DroppedAt.empty
   ; astate= OverApproxDomain.top }
 
 
@@ -1256,13 +1314,22 @@ let is_top ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-rec
 
 
 let bottom_keeping_dropped_disjuncts
-    ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"]) =
-  {bottom with has_dropped_disjuncts}
+    ({has_dropped_disjuncts; dropped_at} [@warning "missing-record-field-pattern"]) =
+  {bottom with has_dropped_disjuncts; dropped_at}
 
 
-let top_keeping_dropped_disjuncts ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"])
-    =
-  {top with has_dropped_disjuncts}
+let top_keeping_dropped_disjuncts
+    ({has_dropped_disjuncts; dropped_at} [@warning "missing-record-field-pattern"]) =
+  {top with has_dropped_disjuncts; dropped_at}
+
+
+(* the node being analysed when states are dropped there *)
+let record_drop_location ({dropped_at} as non_disj) =
+  match AnalysisState.get_node () with
+  | Some node ->
+      {non_disj with dropped_at= DroppedAt.add (Procdesc.Node.get_id node) dropped_at}
+  | None ->
+      non_disj
 
 
 (* faster? *)
@@ -1291,6 +1358,8 @@ let checked_via_destructor var = map_intra (IntraDom.checked_via_destructor var)
 
 let has_dropped_disjuncts {has_dropped_disjuncts} = has_dropped_disjuncts
 
+let get_dropped_at {dropped_at} = dropped_at
+
 let get_copied ~ref_formals ~ptr_formals ~ref_captures {intra; has_dropped_disjuncts} =
   IntraDom.get_copied ~ref_formals ~ptr_formals ~ref_captures ~has_dropped_disjuncts intra
 
@@ -1311,6 +1380,10 @@ let mark_intermediates_with_shared_source actuals astate =
 
 let mark_intermediate_with_moved_source copied_var =
   map_intra (IntraDom.mark_intermediate_with_moved_source copied_var)
+
+
+let mark_intermediates_with_used_source ?except addresses astate =
+  map_intra (IntraDom.mark_intermediates_with_used_source ?except addresses astate)
 
 
 let record_suspension loc timestamp = map_intra (IntraDom.record_suspension loc timestamp)
@@ -1357,7 +1430,8 @@ let is_lifetime_extended var {intra} = IntraDom.is_lifetime_extended var intra
 
 let remember_dropped_disjuncts disjuncts non_disj =
   let non_disj =
-    if List.is_empty disjuncts then non_disj else {non_disj with has_dropped_disjuncts= true}
+    if List.is_empty disjuncts then non_disj
+    else record_drop_location {non_disj with has_dropped_disjuncts= true}
   in
   List.fold disjuncts ~init:non_disj ~f:(fun non_disj (exec, path) ->
       match exec with
@@ -1446,10 +1520,9 @@ let make_summary proc_attributes location
 
 let apply_summary ~callee_pname ~call_loc ~skip_transitive_accesses (non_disj : t) summary =
   let non_disj =
-    { non_disj with
-      has_dropped_disjuncts=
-        AbstractDomain.BooleanOr.join non_disj.has_dropped_disjuncts summary.has_dropped_disjuncts
-    }
+    if summary.has_dropped_disjuncts then
+      record_drop_location {non_disj with has_dropped_disjuncts= true}
+    else non_disj
   in
   map_inter
     (InterDom.apply_summary ~callee_pname ~call_loc ~skip_transitive_accesses
