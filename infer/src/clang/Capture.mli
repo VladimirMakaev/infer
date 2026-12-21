@@ -11,6 +11,13 @@ val biniou_input : ?len:int -> In_channel.t -> Bi_inbuf.t
 (** AST input buffer with an initial capacity of [len] that grows for larger tokens. Preserves
     Biniou's channel refill, stream offsets, shared-object table, and end-of-input behavior. *)
 
+val min_stack_limit_words : int
+(** the least OCaml stack limit of the frontend, 1 GiB *)
+
+val raise_stack_limit : unit -> unit
+(** Raise the OCaml stack limit to [min_stack_limit_words] if it is lower; a higher limit is kept.
+    The frontend does it before it reads an AST. *)
+
 val run_clang : ClangCommand.t -> (In_channel.t -> 'a) -> 'a
 
 val capture : ClangCommand.t -> unit

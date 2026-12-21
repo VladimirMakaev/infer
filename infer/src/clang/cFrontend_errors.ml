@@ -29,7 +29,7 @@ let incorrect_assumption position source_range ?ast_node fmt =
   F.kasprintf (fun msg -> raise (IncorrectAssumption {msg; position; source_range; ast_node})) fmt
 
 
-let protect ~f ~recover ~pp_context =
+let protect_with ~keep_going ~f ~recover ~pp_context =
   let log_and_recover ~print fmt =
     recover () ;
     (if print then L.internal_error else L.(debug Capture Quiet)) ("%a@\n" ^^ fmt) pp_context ()
@@ -44,9 +44,19 @@ let protect ~f ~recover ~pp_context =
       (* FIXME(t21762295): we do not expect this to happen but it does *)
       log_and_recover ~print:true "Known incorrect assumption in the frontend: %s@\n" e.msg
   | exn ->
-      let trace = Backtrace.get () in
-      IExn.reraise_if exn ~f:(fun () ->
-          L.internal_error "%a: %a@\n%!" pp_context () Exn.pp exn ;
-          not Config.keep_going ) ;
-      log_and_recover ~print:true "Frontend error: %a@\nBacktrace:@\n%s" Exn.pp exn
-        (Backtrace.to_string trace)
+      (* the backtrace of the raise, which names the code that failed, taken before anything
+         else can raise *)
+      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+      L.internal_error "%a: %a@\n%!" pp_context () Exn.pp exn ;
+      if not keep_going then Stdlib.Printexc.raise_with_backtrace exn backtrace ;
+      log_and_recover ~print:true "Frontend error: %a@\n" Exn.pp exn ;
+      (* not in the internal error, which also goes to the stats file that the processes of a
+         capture share: the backtrace of a deep recursion is too long to be written there in one
+         piece *)
+      L.(debug Capture Quiet)
+        "Backtrace of the frontend error:@\n%s@\n"
+        (Stdlib.Printexc.raw_backtrace_to_string backtrace)
+
+
+let protect ~f ~recover ~pp_context =
+  protect_with ~keep_going:Config.keep_going ~f ~recover ~pp_context

@@ -40,6 +40,92 @@ let truncated_large_token _ =
       OUnit2.assert_raises Bi_inbuf.End_of_input (fun () -> ignore (Bi_inbuf.read input 70001)) )
 
 
+(* the frontend raises a lower OCaml stack limit to 1 GiB and keeps a higher one *)
+let stack_limit _ =
+  let control = Gc.get () in
+  let assert_raised ~from expected =
+    Gc.set {(Gc.get ()) with stack_limit= from} ;
+    Capture.raise_stack_limit () ;
+    OUnit2.assert_equal ~msg:(Int.to_string from) ~printer:Int.to_string expected
+      (Gc.get ()).stack_limit
+  in
+  Exn.protect
+    ~finally:(fun () -> Gc.set control)
+    ~f:(fun () ->
+      let limit = Capture.min_stack_limit_words in
+      OUnit2.assert_equal ~printer:Int.to_string (1 lsl 30) (limit * (Sys.word_size_in_bits / 8)) ;
+      assert_raised ~from:(limit / 2) limit ;
+      assert_raised ~from:(limit - 1) limit ;
+      assert_raised ~from:limit limit ;
+      assert_raised ~from:(limit + 1) (limit + 1) ;
+      assert_raised ~from:(2 * limit) (2 * limit) )
+
+
+(* what [f] writes to stderr, where the logs go when there is no log file *)
+let stderr_of f =
+  let filename = Stdlib.Filename.temp_file "stderr" ".txt" in
+  let flush () =
+    Logging.flush_formatters () ;
+    Format.pp_print_flush (Format.get_err_formatter ()) () ;
+    Out_channel.flush stderr
+  in
+  Exn.protect
+    ~finally:(fun () -> Stdlib.Sys.remove filename)
+    ~f:(fun () ->
+      (* what earlier tests left in the buffers is not [f]'s *)
+      flush () ;
+      let saved = Unix.dup Unix.stderr in
+      Exn.protect
+        ~finally:(fun () ->
+          flush () ;
+          IUnix.dup2 ~src:saved ~dst:Unix.stderr () ;
+          Unix.close saved )
+        ~f:(fun () ->
+          let file = IUnix.openfile filename ~mode:[O_WRONLY; O_TRUNC] in
+          IUnix.dup2 ~src:file ~dst:Unix.stderr () ;
+          Unix.close file ;
+          f () ) ;
+      In_channel.read_all filename )
+
+
+let assert_contains ~text expected =
+  OUnit2.assert_bool
+    (Printf.sprintf "%S does not contain %S" text expected)
+    (String.is_substring text ~substring:expected)
+
+
+(* raises itself, so that the raise is a frame of this function even after a tail call *)
+let[@inline never] translate_and_raise () = raise (Failure "controlled raise")
+
+(* a controlled raise in a protected translation: with keep-going it is recovered and the log has
+   the backtrace of the raise; without, it goes through with that backtrace *)
+let protect_recovers _ =
+  Stdlib.Printexc.record_backtrace true ;
+  let recovered = ref false in
+  let protect ~keep_going =
+    CFrontend_errors.protect_with ~keep_going ~f:translate_and_raise
+      ~recover:(fun () -> recovered := true)
+      ~pp_context:(fun fmt () -> Format.pp_print_string fmt "translating f in file a.c")
+  in
+  let text = stderr_of (fun () -> protect ~keep_going:true) in
+  OUnit2.assert_bool "recovered with keep-going" !recovered ;
+  List.iter
+    [ "translating f in file a.c"
+    ; "controlled raise"
+    ; "Backtrace of the frontend error"
+    ; "translate_and_raise" ]
+    ~f:(assert_contains ~text) ;
+  recovered := false ;
+  ( match protect ~keep_going:false with
+  | () ->
+      OUnit2.assert_failure "the raise did not go through without keep-going"
+  | exception Failure message ->
+      let backtrace = Stdlib.Printexc.(raw_backtrace_to_string (get_raw_backtrace ())) in
+      OUnit2.assert_equal ~printer:Fn.id "controlled raise" message ;
+      assert_contains ~text:backtrace "translate_and_raise" ) ;
+  OUnit2.assert_bool "recovered without keep-going" (not !recovered)
+
+
 let with_argfile args f =
   let filename = Stdlib.Filename.temp_file "clang_arguments" ".rsp" in
   Exn.protect
@@ -442,6 +528,8 @@ let tests =
   ; "biniou_input"
     >::: [ "growth_preserves_bytes" >:: buffer_growth
          ; "truncated_large_token" >:: truncated_large_token ]
+  ; "frontend_stack_limit" >::: ["raised_not_lowered" >:: stack_limit]
+  ; "frontend_errors" >::: ["protect_recovers" >:: protect_recovers]
   ; "clang_command_args"
     >::: [ "direct_pair" >:: direct_pair
          ; "contained_pair" >:: contained_pair

@@ -48,7 +48,19 @@ let init_global_state_for_capture_and_linters source_file =
   CFrontend_config.reset_global_state ()
 
 
+(* 1 GiB, the default of OCaml 5 *)
+let min_stack_limit_words = (1 lsl 30) / (Sys.word_size_in_bits / 8)
+
+let raise_stack_limit () =
+  let control = Gc.get () in
+  if control.stack_limit < min_stack_limit_words then
+    Gc.set {control with stack_limit= min_stack_limit_words}
+
+
 let run_clang_frontend ?target ast_source =
+  (* the AST reader and the translation of statements recurse once per level of nesting in the
+     code: do not depend on the stack limit of the build or of the environment *)
+  raise_stack_limit () ;
   let init_time = Mtime_clock.counter () in
   let print_elapsed () =
     L.(debug Capture Quiet) "Elapsed: %a.@\n" Mtime.Span.pp (Mtime_clock.count init_time)
