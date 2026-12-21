@@ -569,10 +569,7 @@ let can_construct_contained (model_data : model_data) (FuncArg.{typ} as arg) arg
       && Option.is_some
            (PulseModelsSmartPointers.unique_ptr_constructor model_data.analysis_data.tenv arg args
               ~desc )
-      || List.exists Typ.overloading_resolution ~f:(fun comparator ->
-          List.exists (Tenv.find_cpp_constructor model_data.analysis_data.tenv class_name)
-            ~f:(fun constructor ->
-              List.equal comparator (IRAttributes.load_formal_types constructor) (arg.typ :: formals) ) )
+      || Basic.has_viable_constructor model_data.analysis_data.tenv class_name (arg.typ :: formals)
       || Option.is_some
            (Basic.modelled_constructor model_data class_name (arg.typ :: formals) (arg :: args))
   | Some _ ->

@@ -349,18 +349,37 @@ module Basic = struct
         (ok_continue astate, non_disj)
 
 
-  let match_args_of_single_proc comparator actuals (proc : Procname.t) : bool =
-    (* Check if the formal arguments of the function 'proc' bind the actual arguments *)
-    let formals = IRAttributes.load_formal_types proc in
-    List.equal comparator formals actuals
+  (** The procedure among [procedures] that overload resolution selects for arguments of types
+      [actuals]. Which formals are references is read from the attributes: the formal types alone
+      cannot tell a class parameter taken by value from an lvalue reference. *)
+  let overload_formals ({formals; reference_formals} : ProcAttributes.t) =
+    let is_reference index = List.mem reference_formals index ~equal:Int.equal in
+    List.mapi formals ~f:(fun index (_, formal, _) ->
+        {Typ.formal; by_reference= is_reference index} )
 
 
-  let match_args_of_procedures comparators actuals procedures =
-    (* Check if there is any procedure in procedures where the formal arguments bind the actual arguments.
-       It tries multiple-levels of comparators (e.g., strict, loose),
-            and return the function found firstly that matches with a stricter comparator.*)
-    List.find_map comparators ~f:(fun c ->
-        List.find procedures ~f:(match_args_of_single_proc c actuals) )
+  let select_overload ?(filter = fun _ -> true) procedures actuals =
+    let candidates =
+      List.filter_map procedures ~f:(fun proc ->
+          match IRAttributes.load proc with
+          | Some attrs when filter attrs ->
+              Some (proc, overload_formals attrs)
+          | _ ->
+              None )
+    in
+    Typ.select_overload candidates actuals
+
+
+  (** The constructor of [class_name] that arguments of types [actuals] select, the object
+      constructed first *)
+  let resolve_constructor tenv class_name actuals =
+    select_overload (Tenv.find_cpp_constructor tenv class_name) actuals
+
+
+  let has_viable_constructor tenv class_name actuals =
+    List.exists (Tenv.find_cpp_constructor tenv class_name) ~f:(fun proc ->
+        Option.exists (IRAttributes.load proc) ~f:(fun attrs ->
+            Typ.is_viable_overload (overload_formals attrs) actuals ) )
 
 
   let std_basic_string = QualifiedCppName.Match.of_fuzzy_qual_names ["std::basic_string"]
@@ -438,12 +457,18 @@ module Basic = struct
         None
 
 
-  let call_constructor ?(model_fallback = true) class_name actuals args exp
+  let call_constructor ?(model_fallback = true) ?resolved class_name actuals args exp
       ({analysis_data; dispatch_call_eval_args; path; location; ret} as model_data) astate non_disj
       =
-    let candidates = Tenv.find_cpp_constructor analysis_data.tenv class_name in
+    let resolved =
+      match resolved with
+      | Some resolved ->
+          resolved
+      | None ->
+          resolve_constructor analysis_data.tenv class_name actuals
+    in
     let constructor =
-      match match_args_of_procedures Typ.overloading_resolution actuals candidates with
+      match resolved with
       | None when model_fallback ->
           modelled_constructor model_data class_name actuals args
       | constructor ->

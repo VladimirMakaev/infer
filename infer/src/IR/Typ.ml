@@ -397,17 +397,23 @@ and equal_desc_ignore_quals d1 d2 =
       false
 
 
-let rec strict_compatible_match formal actual =
-  (* Check if formal binds actual, excluding the case where const T& binds const T&&, T&& *)
+(* the cv-qualifiers of [q2] are among those of [q1] *)
+let cv_included q1 q2 =
+  ((not q2.is_const) || q1.is_const) && ((not q2.is_volatile) || q1.is_volatile)
+
+
+let rec binds_type formal actual =
+  (* Check if a formal of type [formal] accepts an actual of type [actual] *)
   match (formal.desc, actual.desc) with
   (* T&& binds T&&
-     const T&& binds const T&& and T&& *)
+     cv T&& binds T&& with cv-qualifiers among cv *)
   | Tptr (t1, Pk_rvalue_reference), Tptr (t2, Pk_rvalue_reference) ->
-      ((not t2.quals.is_const) || t1.quals.is_const) && strict_compatible_match t1 t2
+      cv_included t1.quals t2.quals && binds_type t1 t2
   (* T& binds T& and T&&
-     const T& binds const T&, T&. *)
+     cv T& binds T& and T&& with cv-qualifiers among cv.
+     A T& formal can be a class parameter taken by value, see [bind_argument]. *)
   | Tptr (t1, Pk_lvalue_reference), Tptr (t2, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
-      ((not t2.quals.is_const) || t1.quals.is_const) && strict_compatible_match t1 t2
+      cv_included t1.quals t2.quals && binds_type t1 t2
   (* Any non-reference type T binds T&& *)
   | t1, Tptr (t2, Pk_rvalue_reference) ->
       equal_desc_ignore_quals t1 t2.desc
@@ -418,7 +424,7 @@ let rec strict_compatible_match formal actual =
   | t1, Tptr (t2, Pk_lvalue_reference) ->
       equal_desc_ignore_quals t1 t2.desc
   | Tptr (t1, ptr_kind1), Tptr (t2, ptr_kind2) ->
-      equal_ptr_kind ptr_kind1 ptr_kind2 && strict_compatible_match t1 t2
+      equal_ptr_kind ptr_kind1 ptr_kind2 && binds_type t1 t2
   | Tint ikind1, Tint ikind2 ->
       equal_ikind ikind1 ikind2
   | Tfloat fkind1, Tfloat fkind2 ->
@@ -435,20 +441,127 @@ let rec strict_compatible_match formal actual =
       false
 
 
-let compatible_match formal actual =
-  (* Check if formal binds actual, including the case where const T& binds const T&&, T&&. *)
-  match (formal.desc, actual.desc) with
-  (* const T& binds const T&&, T&&. *)
-  | Tptr (t1, Pk_lvalue_reference), Tptr (t2, Pk_rvalue_reference) ->
-      t1.quals.is_const && strict_compatible_match t1 t2
+type overload_formal = {formal: t; by_reference: bool}
+
+(** How an argument is converted to bind a formal, from the best to the worst *)
+type conversion =
+  | Exact  (** the argument's own type *)
+  | Qualification  (** a pointer to a more cv-qualified object, eg [const int*] from [int*] *)
+  | Converted  (** a closure converted to [std::function] *)
+
+(** How an argument binds a formal, which is what overload resolution ranks *)
+type binding =
+  { conversion: conversion
+  ; reference: [`Lvalue | `Rvalue] option  (** the kind of a reference formal *)
+  ; referent: type_quals  (** the qualifiers of the object a reference formal refers to *) }
+
+let rec pointees_qualified_alike t1 t2 =
+  let same_cv q1 q2 = cv_included q1 q2 && cv_included q2 q1 in
+  match (t1.desc, t2.desc) with
+  | Tptr (p1, _), Tptr (p2, _) ->
+      same_cv p1.quals p2.quals && pointees_qualified_alike p1 p2
   | _ ->
-      strict_compatible_match formal actual
+      true
 
 
-let overloading_resolution = [strict_compatible_match; compatible_match]
-(* [overloading_resolution] is a list of predicates that compare whether a type T1 binds a type T2.
-    It is ordered by priority, from the highest to the lowest one. The current implementation prioritise
-    const T&& / T&& in binding a type const T&&/T&&, as done in the standard (13.3.3.2.3) *)
+(** [t1] is the type the formal binds, [t2] the type of the argument *)
+let conversion t1 t2 =
+  if is_std_function t1 && is_cpp_lambda t2 then Converted
+  else if pointees_qualified_alike t1 t2 then Exact
+  else Qualification
+
+
+let bind_argument {formal; by_reference} actual =
+  if not (binds_type formal actual) then None
+  else
+    let value_binding t1 t2 =
+      Some {conversion= conversion t1 t2; reference= None; referent= t1.quals}
+    in
+    match (formal.desc, actual.desc) with
+    | Tptr (t1, Pk_rvalue_reference), Tptr (t2, _) ->
+        Some {conversion= conversion t1 t2; reference= Some `Rvalue; referent= t1.quals}
+    | Tptr (t1, Pk_lvalue_reference), Tptr (t2, kind) ->
+        if not by_reference then
+          (* the frontend types a class parameter taken by value as an lvalue reference *)
+          value_binding t1 t2
+        else if
+          equal_ptr_kind kind Pk_rvalue_reference
+          && not (t1.quals.is_const && not t1.quals.is_volatile)
+        then
+          (* only a reference to a const, non-volatile object binds an rvalue *)
+          None
+        else Some {conversion= conversion t1 t2; reference= Some `Lvalue; referent= t1.quals}
+    | _, Tptr (t2, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+        value_binding formal t2
+    | _ ->
+        value_binding formal actual
+
+
+let is_viable_overload formals actuals =
+  match
+    List.for_all2 formals actuals ~f:(fun formal actual ->
+        Option.is_some (bind_argument formal actual) )
+  with
+  | Ok viable ->
+      viable
+  | Unequal_lengths ->
+      false
+
+
+(** Negative when [b1] is a better binding of an argument than [b2]: the argument's own type beats a
+    qualification conversion, which beats converting a closure to [std::function]; then, only
+    between two reference bindings that convert alike, an rvalue reference binding an rvalue beats
+    an lvalue reference, and, without a conversion, a reference to an object with fewer
+    cv-qualifiers beats one with more of them. *)
+let compare_binding b1 b2 =
+  let rank = function Exact -> 0 | Qualification -> 1 | Converted -> 2 in
+  match Int.compare (rank b1.conversion) (rank b2.conversion) with
+  | 0 -> (
+    match (b1.conversion, b1.reference, b2.reference) with
+    | (Exact | Qualification), Some r1, Some r2 -> (
+        let kind = function `Rvalue -> 0 | `Lvalue -> 1 in
+        match (Int.compare (kind r1) (kind r2), b1.conversion) with
+        | 0, Exact ->
+            if cv_included b1.referent b2.referent then
+              if cv_included b2.referent b1.referent then 0 else 1
+            else if cv_included b2.referent b1.referent then -1
+            else 0
+        | order, _ ->
+            order )
+    | _ ->
+        0 )
+  | order ->
+      order
+
+
+let select_overload candidates actuals =
+  let viable =
+    List.filter_map candidates ~f:(fun (candidate, formals) ->
+        match List.map2 formals actuals ~f:bind_argument with
+        | Ok bindings ->
+            Option.all bindings |> Option.map ~f:(fun bindings -> (candidate, bindings))
+        | Unequal_lengths ->
+            None )
+  in
+  (* better on one argument and worse on none *)
+  let rec better ~strictly bindings1 bindings2 =
+    match (bindings1, bindings2) with
+    | b1 :: bindings1, b2 :: bindings2 ->
+        let order = compare_binding b1 b2 in
+        order <= 0 && better ~strictly:(strictly || order < 0) bindings1 bindings2
+    | _ ->
+        strictly
+  in
+  match viable with
+  | [(candidate, _)] ->
+      Some candidate
+  | _ ->
+      List.find_map viable ~f:(fun (candidate, bindings) ->
+          Option.some_if
+            (not
+               (List.exists viable ~f:(fun (_, others) -> better ~strictly:false others bindings)) )
+            candidate )
+
 
 let mk_type_quals ?default ?is_const ?is_reference ?is_restrict ?is_volatile () =
   let default_ =

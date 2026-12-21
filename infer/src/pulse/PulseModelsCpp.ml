@@ -2958,23 +2958,12 @@ module Vector = struct
           , non_disj )
         in
         let constructor =
-          let exact_reference formal actual =
-            Typ.equal_ignore_quals formal actual
-            && List.exists Typ.overloading_resolution ~f:(fun matches -> matches formal actual)
-          in
-          (* A compatible const reference can bind an rvalue, but an exact rvalue-reference
-             overload wins. Do not let method order select an undeclared copy constructor. *)
-          let comparisons =
-            if has_standard_allocator callee_procname then
-              exact_reference :: Typ.overloading_resolution
-            else Typ.overloading_resolution
-          in
-          List.find_map comparisons ~f:(fun compare ->
-              List.find (Tenv.find_cpp_constructor tenv class_name) ~f:(fun proc ->
-                  (not
-                     (Option.exists (IRAttributes.load proc) ~f:(fun (attrs : ProcAttributes.t) ->
-                          attrs.is_cpp_deleted ) ) )
-                  && List.equal compare (IRAttributes.load_formal_types proc) actuals ) )
+          (* overload resolution, for push_back and emplace_back alike: an rvalue selects the move
+             constructor over the copy constructor, whatever their order *)
+          Basic.select_overload
+            ~filter:(fun (attrs : ProcAttributes.t) -> not attrs.is_cpp_deleted)
+            (Tenv.find_cpp_constructor tenv class_name)
+            actuals
         in
         let legacy =
           has_destructor_effects tenv class_name && has_pointer_members tenv class_name
@@ -3065,7 +3054,7 @@ module Vector = struct
           let fake_exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
           let constructor = Option.value_exn constructor in
           (* An actual the constructor takes BY VALUE has to be read out first. emplace_back's
-             own formals are forwarding references, and overloading_resolution deliberately
+             own formals are forwarding references, and overload resolution deliberately
              matches them against a by-value constructor parameter, so handing the reference
              straight on would store the address of the caller's local in the element -- and
              returning that field then looks like returning the address of a stack variable. *)

@@ -326,9 +326,22 @@ val equal_name : name -> name -> bool
 val equal_ignore_quals : t -> t -> bool
 (** Equality for types, but ignoring quals in it. *)
 
-val overloading_resolution : (t -> t -> bool) list
-(** [overloading_resolution] is a list of predicates that compare whether a type T1 binds a type T2.
-*)
+(** A formal of an overload candidate. [by_reference] is false for a parameter taken by value, also
+    for one of class type, which the frontend types as an lvalue reference. *)
+type overload_formal = {formal: t; by_reference: bool}
+
+val select_overload : ('a * overload_formal list) list -> t list -> 'a option
+(** [select_overload candidates actuals] is the candidate whose formals bind arguments of types
+    [actuals] best, ranking the binding of each argument as C++ overload resolution does: the
+    argument's own type over a pointer converted to a pointer to a more cv-qualified object, over a
+    closure converted to [std::function]; then, between reference bindings converted alike, for an
+    rvalue an rvalue reference over an lvalue reference, then a reference to an object with fewer
+    cv-qualifiers. A reference binds an object only if it has all of its cv-qualifiers, and an
+    lvalue reference binds an rvalue only if it refers to a const, non-volatile object. The first of
+    the candidates that no other one beats is selected. *)
+
+val is_viable_overload : overload_formal list -> t list -> bool
+(** whether formals bind arguments of these types, as in [select_overload] *)
 
 val pp_full : Pp.env -> F.formatter -> t -> unit
 (** Pretty print a type with all the details. *)

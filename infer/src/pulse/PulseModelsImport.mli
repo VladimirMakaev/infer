@@ -176,6 +176,19 @@ module Basic : sig
     -> AbductiveDomain.t
     -> AbductiveDomain.t PulseOperationResult.t
 
+  val select_overload :
+    ?filter:(ProcAttributes.t -> bool) -> Procname.t list -> Typ.t list -> Procname.t option
+  (** [select_overload procedures actuals] is the procedure among [procedures] whose attributes pass
+      [filter] that C++ overload resolution selects for arguments of types [actuals], from the
+      captured signatures (see [Typ.select_overload]) *)
+
+  val resolve_constructor : Tenv.t -> Typ.name -> Typ.t list -> Procname.t option
+  (** [resolve_constructor tenv class_name actuals] is the captured constructor of [class_name]
+      selected for arguments of types [actuals], the object under construction first *)
+
+  val has_viable_constructor : Tenv.t -> Typ.name -> Typ.t list -> bool
+  (** whether [resolve_constructor] finds a constructor, without ranking the candidates *)
+
   val modelled_constructor :
        model_data
     -> Typ.name
@@ -194,6 +207,7 @@ module Basic : sig
 
   val call_constructor :
        ?model_fallback:bool
+    -> ?resolved:Procname.t option
     -> Typ.name
     -> Typ.t list
     -> ValueOrigin.t FuncArg.t list
@@ -202,9 +216,10 @@ module Basic : sig
     -> AbductiveDomain.t
     -> NonDisjDomain.t
     -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
-  (** [call_constructor class_name actuals args exp] runs the constructor of [class_name] whose
-      captured signature binds [actuals], else its model (see [modelled_constructor]) unless
-      [model_fallback] is false; it does nothing when there is neither *)
+  (** [call_constructor class_name actuals args exp] runs the constructor of [class_name] that
+      [resolve_constructor] selects, or [resolved] when the caller already resolved it, else its
+      model (see [modelled_constructor]) unless [model_fallback] is false; it does nothing when
+      there is neither *)
 
   val assert_ : (AbstractValue.t * ValueHistory.t) FuncArg.t -> model_no_non_disj
 
