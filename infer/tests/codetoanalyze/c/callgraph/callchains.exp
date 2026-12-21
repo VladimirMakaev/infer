@@ -15,9 +15,7 @@ box2_test_mul_1
     ┗━━ box2_invoke1#22
         ┗━━ box2_mul
 box_test_aliased
-┗━━ box_call_depending_on_alias
-    ┣━━ box_always_call
-    ┃   ┗━━ box_set_both
+┗━━ box_call_depending_on_alias#25
     ┣━━ box_always_call#23
     ┃   ┗━━ box_set_both#24
     ┗━━ box_call_if_aliased
@@ -62,9 +60,7 @@ test_add_1
     ┗━━ invoke1#10
         ┗━━ add
 test_aliased
-┗━━ call_depending_on_alias
-    ┣━━ always_call
-    ┃   ┗━━ set_both
+┗━━ call_depending_on_alias#26
     ┣━━ always_call#1
     ┃   ┗━━ set_both#2
     ┗━━ call_if_aliased

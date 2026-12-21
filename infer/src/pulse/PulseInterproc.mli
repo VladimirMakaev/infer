@@ -52,7 +52,8 @@ val tree_borrows_needed : Specialization.Pulse.t -> contradiction
 val merge_contradictions : contradiction option -> contradiction option -> contradiction option
 (** applying a summary in the caller context may lead to a contradiction; if the summary is a
     non-trivial list of disjuncts, we will merge all possible contradictions, in each disjunct, into
-    a single one, using this [merge_contradictions] function. *)
+    a single one, using this [merge_contradictions] function. Aliasing wins over the other
+    contradictions, and [AliasingWithAllAliases] over [Aliasing]. *)
 
 val apply_summary :
      _ InterproceduralAnalysis.t

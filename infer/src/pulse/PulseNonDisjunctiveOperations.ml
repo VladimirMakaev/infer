@@ -472,7 +472,15 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
       let get_copy_spec, astate, source_addr_typ_opt =
         get_copied_and_source path rest_args node location from astate
       in
-      let* _, source_expr, _ = source_addr_typ_opt in
+      let* source_addr, source_expr, _ = source_addr_typ_opt in
+      let* () =
+        (* assigning an object to itself copies nothing *)
+        Option.some_if
+          (not
+             (Option.exists (Stack.find_opt copied_var astate) ~f:(fun copy ->
+                  AbstractValue.equal (ValueOrigin.value copy) source_addr ) ) )
+          ()
+      in
       let* () =
         Option.some_if
           (not

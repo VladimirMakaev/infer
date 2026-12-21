@@ -58,15 +58,14 @@ void assumed_aliasing3_latent(int* x, int* y) {
 
 void trigger_assumed_aliasing3_bad(int* x) { assumed_aliasing3_latent(x, x); }
 
-void FN_assumed_aliasing4_latent(int* x, int* y) {
+void assumed_aliasing4_latent(int* x, int* y) {
   free(x);
   free(y);
   // we create the x==y case too late: x|->- * y|->- is already in the
-  // state so adding x==y creates a contradition
+  // state so adding x==y creates a contradition; a caller passing the same
+  // pointer twice gets the summary specialized for x==y instead
   if (x == y)
     ;
 }
 
-void FN_trigger_assumed_aliasing4_bad(int* x) {
-  FN_assumed_aliasing4_latent(x, x);
-}
+void trigger_assumed_aliasing4_bad(int* x) { assumed_aliasing4_latent(x, x); }

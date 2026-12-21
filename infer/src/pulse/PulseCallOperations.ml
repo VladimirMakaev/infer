@@ -1672,10 +1672,21 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       match (res, contradiction) with
       | [], Some (Aliasing _) ->
           `AliasSpecializationImpossible
-      | [], Some (AliasingWithAllAliases aliases) ->
+      | _, Some (AliasingWithAllAliases aliases) ->
+          (* also when other pre/posts applied: the ones that found the aliases hold in this caller,
+             which reaches one value through both paths, and are lost unless specialized for it *)
           `AliasSpeciationWith aliases
       | _, _ ->
           `NoAliasSpecializationRequired
+    in
+    (* some pre/posts applied despite the aliases: if the specialization cannot be pursued, the call
+       keeps them, as it does when no specialization is needed *)
+    let keeps_applied_pre_posts =
+      match needs_aliasing_specialization with
+      | `AliasSpeciationWith _ ->
+          not (List.is_empty res)
+      | `AliasSpecializationImpossible | `NoAliasSpecializationRequired ->
+          false
     in
     let request_specialization specialization =
       let open IResult.Let_syntax in
@@ -1707,10 +1718,20 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       , non_disj
       , contradiction
       , match needs_aliasing_specialization with
+        | `AliasSpeciationWith _ when keeps_applied_pre_posts ->
+            `KnownCall
         | `AliasSpecializationImpossible | `AliasSpeciationWith _ ->
             `UnknownCall
         | `NoAliasSpecializationRequired ->
             `KnownCall )
+    in
+    (* [results_if_impossible] is evaluated only when the call does not keep its applied pre/posts *)
+    let specialization_cannot_be_pursued results_if_impossible =
+      if keeps_applied_pre_posts then (
+        L.d_printfln "[specialization] keeping the pre/posts of %a that applied" Procname.pp
+          callee_pname ;
+        (res, summary, non_disj, contradiction, `KnownCall) )
+      else case_if_specialization_is_impossible (results_if_impossible ())
     in
     if is_pulse_specialization_limit_reached then case_if_specialization_is_impossible res
     else
@@ -1818,33 +1839,31 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           if nth_iteration >= max_iteration then
             L.d_printfln "[specialization] we have reached the maximum number of iteration" ;
           if nth_iteration >= max_iteration && Config.pulse_specialization_abort_if_impossible then
-            case_if_specialization_is_impossible []
+            specialization_cannot_be_pursued (fun () -> [])
           else if
             nth_iteration >= max_iteration || has_already_be_given || ask_caller_of_caller_first
             || Specialization.Pulse.is_bottom specialization
           then
-            case_if_specialization_is_impossible
-              (add_need_dynamic_type_specialization needs_from_caller res)
+            specialization_cannot_be_pursued (fun () ->
+                add_need_dynamic_type_specialization needs_from_caller res )
           else (
             L.d_printfln "requesting specialized analysis using %sspecialization %a"
               (if not (AbstractValue.Set.is_empty needs_from_caller) then "partial " else "")
               Specialization.Pulse.pp specialization ;
             match request_specialization specialization with
             | Error MutualRecursionCycle ->
-                let res =
-                  List.map res ~f:(function result ->
-                      (let+ exec_state = result in
-                       match exec_state with
-                       | ContinueProgram astate ->
-                           ContinueProgram
-                             (on_recursive_call analysis_data call_loc call_flags callee_pname
-                                ~actuals ~formals_opt astate )
-                       | exec_state ->
-                           exec_state ) )
-                in
-                case_if_specialization_is_impossible res
+                specialization_cannot_be_pursued (fun () ->
+                    List.map res ~f:(function result ->
+                        (let+ exec_state = result in
+                         match exec_state with
+                         | ContinueProgram astate ->
+                             ContinueProgram
+                               (on_recursive_call analysis_data call_loc call_flags callee_pname
+                                  ~actuals ~formals_opt astate )
+                         | exec_state ->
+                             exec_state ) ) )
             | Error (AnalysisFailed | InBlockList | UnknownProcedure) ->
-                case_if_specialization_is_impossible res
+                specialization_cannot_be_pursued (fun () -> res)
             | Ok (summary, is_pulse_specialization_limit_reached) ->
                 let already_given = Specialization.Pulse.Set.add specialization already_given in
                 iter_call ~max_iteration ~nth_iteration:(nth_iteration + 1)

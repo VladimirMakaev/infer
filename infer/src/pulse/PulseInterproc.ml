@@ -1865,10 +1865,14 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
 
 let merge_contradictions contradiction1 contradiction2 =
   match (contradiction1, contradiction2) with
-  | None, contradiction
-  | contradiction, None
-  | (Some (Aliasing _ | AliasingWithAllAliases _) as contradiction), _
-  | _, (Some (Aliasing _ | AliasingWithAllAliases _) as contradiction) ->
+  | None, contradiction | contradiction, None ->
+      contradiction
+  | (Some (AliasingWithAllAliases _) as contradiction), _
+  | _, (Some (AliasingWithAllAliases _) as contradiction) ->
+      (* an alias specialization can bring back the pre/posts that found these aliases, whereas
+         [Aliasing] ones are lost anyway: keep the former whatever the order of the pre/posts *)
+      contradiction
+  | (Some (Aliasing _) as contradiction), _ | _, (Some (Aliasing _) as contradiction) ->
       contradiction
   | Some (DynamicTypeNeeded heapmap1), Some (DynamicTypeNeeded heapmap2) ->
       let heapmap =
