@@ -133,6 +133,7 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
           ; astate } )
     |> AccessResult.of_result path
   in
+  PulseNullabilityAnnotations.check_access path ~must_be_valid_reason access_trace address astate ;
   match access_mode with
   | Read ->
       AddressAttributes.check_initialized path access_trace address astate
@@ -152,7 +153,14 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
 
 let check_non_null path location callee position (address, history) astate =
   let access_trace = Trace.Immediate {location; history} in
+  let must_be_valid_reason =
+    Some (Invalidation.NullArgumentWhereNonNullExpected (callee, Some position))
+  in
   AddressAttributes.check_non_null path access_trace callee position address astate
+  |> Result.map ~f:(fun astate ->
+      PulseNullabilityAnnotations.check_access path ~must_be_valid_reason access_trace address
+        astate ;
+      astate )
   |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
       let invalidation = null_invalidation_of_history history invalidation in
       ReportableError
@@ -164,8 +172,7 @@ let check_non_null path location callee position (address, history) astate =
               ; invalidation_trace
               ; access_trace
               ; may_depend_on_an_unknown_value= astate.AbductiveDomain.unknown_values
-              ; must_be_valid_reason= Some (NullArgumentWhereNonNullExpected (callee, Some position))
-              }
+              ; must_be_valid_reason }
         ; astate } )
   |> AccessResult.of_result path
 

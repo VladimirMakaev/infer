@@ -81,6 +81,13 @@ val get_info_from_decl_ref :
 
 val sil_annot_of_type : Clang_ast_t.qual_type -> Annot.Item.t
 
+val nullable_annot : Annot.t
+
+val sil_annot_of_field_type : Clang_ast_t.qual_type -> Annot.Item.t
+(** [sil_annot_of_type] of the type of a C or C++ struct field; with
+    [--pulse-nullability-annotations], [Annotations.nullable] also when [_Nullable] is written in a
+    typedef or type alias of the type *)
+
 val sil_annot_of_return_type : Clang_ast_t.decl -> Clang_ast_t.qual_type -> Annot.Item.t
 (** [sil_annot_of_type] of the return type of a declaration; for C functions and C++ methods, it
     also finds nullability written in typedefs and type aliases, [_Nullable_result] counts as
@@ -119,6 +126,10 @@ val is_nonnull_param : Clang_ast_t.decl -> index:int -> Clang_ast_t.decl -> bool
     [decl] must not be null: its type is [_Nonnull], also through typedefs, or it is not [_Nullable]
     and the [nonnull] attribute of [decl] or of [param] covers it; the caller checks that the
     parameter is a pointer, as clang ignores [nonnull] on other parameters *)
+
+val is_nullable_param : Clang_ast_t.decl -> Clang_ast_t.decl -> bool
+(** whether the type of the parameter [param] of the C function or C++ method [decl] is [_Nullable],
+    also through typedefs and type aliases *)
 
 val is_no_escape_block_arg : Clang_ast_t.decl -> bool
 

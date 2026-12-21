@@ -1629,6 +1629,10 @@ let check_all_valid path ~source_actuals call_state =
           in
           AddressAttributes.check_valid path ?must_be_valid_reason:caller_must_be_valid_reason
             access_trace addr_caller astate
+          |> Result.map ~f:(fun astate ->
+              PulseNullabilityAnnotations.check_access path ~must_be_valid_reason access_trace
+                addr_caller astate ;
+              astate )
           |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
               L.d_printfln ~color:Red "ERROR: caller's %a invalid!" AbstractValue.pp addr_caller ;
               AccessResult.ReportableError
@@ -1648,6 +1652,12 @@ let check_all_valid path ~source_actuals call_state =
       | `MustBeNonNull (_timestamp, callee_access_trace, callee, position) ->
           let access_trace = mk_access_trace callee_access_trace in
           AddressAttributes.check_non_null path access_trace callee position addr_caller astate
+          |> Result.map ~f:(fun astate ->
+              PulseNullabilityAnnotations.check_access path
+                ~must_be_valid_reason:
+                  (Some (Invalidation.NullArgumentWhereNonNullExpected (callee, Some position)))
+                access_trace addr_caller astate ;
+              astate )
           |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
               L.d_printfln ~color:Red "ERROR: caller's %a is null!" AbstractValue.pp addr_caller ;
               AccessResult.ReportableError

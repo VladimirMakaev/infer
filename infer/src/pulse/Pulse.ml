@@ -2456,6 +2456,14 @@ module PulseTransferFunctions = struct
           in
           load_non_disj := astate_n ;
           let astates = List.concat_map astates ~f:deref_rhs in
+          if Config.pulse_nullability_annotations then
+            List.iter astates ~f:(function
+              | ExecutionDomain.ContinueProgram astate ->
+                  Stack.find_opt (Var.of_id lhs_id) astate
+                  |> Option.iter ~f:(fun value_origin ->
+                      PulseNullabilityAnnotations.record_load path loc rhs_exp value_origin astate )
+              | _ ->
+                  () ) ;
           let astates, path, non_disj = (astates, path, !load_non_disj) in
           let astates =
             let procname = Procdesc.get_proc_name proc_desc in
@@ -2521,6 +2529,9 @@ module PulseTransferFunctions = struct
             in
             let lhs_addr = ValueOrigin.value lhs_value_origin in
             let lhs_addr_hist = ValueOrigin.addr_hist lhs_value_origin in
+            if Config.pulse_nullability_annotations then
+              PulseNullabilityAnnotations.record_store path ~lhs:(lhs_exp, lhs_addr)
+                ~rhs:(rhs_exp, rhs_addr) astate ;
             store_non_disj :=
               PulseNonDisjunctiveOperations.mark_written_copy ~address:lhs_addr astate
                 !store_non_disj ;
@@ -2903,6 +2914,12 @@ module PulseTransferFunctions = struct
     let astates, path, astate_n =
       exec_instr_aux limit path astate astate_n analysis_data cfg_node instr
     in
+    if Config.pulse_nullability_annotations then
+      PulseNullabilityAnnotations.take_pending ()
+      |> List.iter ~f:(fun diagnostic ->
+          (* a specialized analysis would report again what the general one does *)
+          if Option.is_none (DLS.get current_specialization) then
+            PulseReport.report analysis_data ~is_suppressed:false ~latent:false diagnostic ) ;
     ( List.map astates ~f:(fun exec_state -> (exec_state, PathContext.post_exec_instr path))
     , astate_n )
 

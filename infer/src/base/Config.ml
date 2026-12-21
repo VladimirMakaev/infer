@@ -2797,10 +2797,15 @@ and pulse_nullability_annotations =
      $(b,_Nonnull), or that the $(b,nonnull) attribute of the function or of the parameter covers, \
      is reported. $(b,_Nonnull) includes $(b,#pragma clang assume_nonnull) regions, and \
      annotations written in typedefs and C++ type aliases, including alias templates, count. Calls \
-     to Objective-C methods and calls of blocks are not concerned. Also models $(b,strsep), which \
-     returns null only when its string is null, and the Objective-C runtime functions that copy a \
-     list, such as $(b,class_copyPropertyList), which return null only after setting the count to \
-     0."
+     to Objective-C methods and calls of blocks are not concerned. A C function or C++ method is \
+     reported too when, on a path that has not excluded null, it dereferences, or passes where a \
+     valid or non-null pointer is required, the value of one of its parameters annotated \
+     $(b,_Nullable), or a pointer read from a field annotated $(b,_Nullable) that the function did \
+     not store into that field itself. For parameters and fields, $(b,_Nullable) written in \
+     typedefs and C++ type aliases counts when this option is also given when capturing. Also \
+     models $(b,strsep), which returns null only when its string is null, and the Objective-C \
+     runtime functions that copy a list, such as $(b,class_copyPropertyList), which return null \
+     only after setting the count to 0."
 
 
 and pulse_nullsafe_report_npe =

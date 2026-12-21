@@ -1222,14 +1222,11 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
     so that dereferencing it is reported *)
 let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
   let unknown_post = [Ok (ContinueProgram astate)] in
-  if
-    Config.pulse_nullability_annotations && Language.curr_language_is Clang
-    && (Procname.is_c callee_pname || Procname.is_cpp_method callee_pname)
-  then
+  if PulseNullabilityAnnotations.applies_to callee_pname then
     match (IRAttributes.load callee_pname, PulseOperations.read_id (fst ret) astate) with
-    | Some {ProcAttributes.is_defined= false; ret_type; ret_annots}, Some (ret_val, _)
-      when Typ.is_pointer ret_type ->
-        if Annotations.ia_is_nullable ret_annots then
+    | Some ({ProcAttributes.is_defined= false} as callee_attrs), Some (ret_val, _) -> (
+      match PulseNullabilityAnnotations.of_return callee_attrs with
+      | Nullable ->
           let hist =
             ValueHistory.singleton
               (Call
@@ -1248,10 +1245,11 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
               call_loc (ConstantDereference IntLit.zero) (ret_val, hist) astate
           in
           unknown_post @ null
-        else if Annotations.ia_is_nonnull ret_annots then
+      | Nonnull ->
           let<++> astate = PulseArithmetic.and_positive ret_val astate in
           astate
-        else unknown_post
+      | Unspecified ->
+          unknown_post )
     | _ ->
         unknown_post
   else unknown_post

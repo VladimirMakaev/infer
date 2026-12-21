@@ -128,6 +128,15 @@ module BuildMethodSignature = struct
               else []
             in
             let annot = fd_ownership @ CAst_utils.sil_annot_of_type qt in
+            let annot =
+              if
+                Config.pulse_nullability_annotations
+                && (not (Annotations.ia_is_nullable annot))
+                && CType.is_pointer_type qt
+                && CAst_utils.is_nullable_param method_decl par
+              then CAst_utils.nullable_annot :: annot
+              else annot
+            in
             if
               (not (Annotations.ia_is_nonnull annot))
               && CType.is_pointer_type qt
@@ -604,7 +613,8 @@ let rec get_struct_fields tenv ?cxx_record_decl_info decl =
     | FieldDecl ({di_attributes}, {ni_name}, qt, _) ->
         let typ = qual_type_to_sil_type tenv qt in
         let annotation_items =
-          CAst_utils.sil_annot_of_type qt @ CAst_utils.sil_annot_of_field_attributes di_attributes
+          CAst_utils.sil_annot_of_field_type qt
+          @ CAst_utils.sil_annot_of_field_attributes di_attributes
         in
         let name = Fieldname.make class_tname ni_name in
         [Struct.mk_field name typ ~annot:annotation_items]

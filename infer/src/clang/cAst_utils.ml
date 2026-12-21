@@ -304,6 +304,21 @@ let sil_annot_of_type_aux ~c_function {Clang_ast_t.qt_type_ptr} =
 
 let sil_annot_of_type qual_type = sil_annot_of_type_aux ~c_function:false qual_type
 
+let nullable_annot = {Annot.class_name= Annotations.nullable; parameters= []}
+
+(** the annotations of the type of a C or C++ struct field: with [--pulse-nullability-annotations],
+    [_Nullable] counts also when it is written in a typedef or type alias of the type, as for the
+    parameters of C functions *)
+let sil_annot_of_field_type qual_type =
+  let annot = sil_annot_of_type qual_type in
+  if
+    Config.pulse_nullability_annotations
+    && (not (Annotations.ia_is_nullable annot))
+    && Annotations.ia_is_nullable (sil_annot_of_type_aux ~c_function:true qual_type)
+  then nullable_annot :: annot
+  else annot
+
+
 let sil_annot_of_return_type decl qual_type =
   match Clang_ast_proj.get_function_decl_tuple decl with
   | None ->
@@ -541,7 +556,10 @@ let get_cxx_virtual_base_classes decl =
       []
 
 
-let is_nonnull_param decl ~index param =
+(** the nullability annotations of a parameter of a C function or C++ method, also when they are
+    written in a typedef or type alias of its type; [None] for the parameters of other declarations
+*)
+let function_param_annot decl param =
   match (Clang_ast_proj.get_function_decl_tuple decl, param) with
   | Some _, Clang_ast_t.ParmVarDecl (_, _, qual_type, _) ->
       (* [DecayedType]: an array parameter such as [int fds[_Nonnull 2]]; [ParenType]: a
@@ -553,7 +571,18 @@ let is_nonnull_param decl ~index param =
         | _ ->
             qual_type
       in
-      let annot = sil_annot_of_type_aux ~c_function:true (strip qual_type) in
+      Some (sil_annot_of_type_aux ~c_function:true (strip qual_type))
+  | _ ->
+      None
+
+
+let is_nullable_param decl param =
+  Option.exists (function_param_annot decl param) ~f:Annotations.ia_is_nullable
+
+
+let is_nonnull_param decl ~index param =
+  match function_param_annot decl param with
+  | Some annot ->
       let has_nonnull_attribute decl ~f =
         List.exists (Clang_ast_proj.get_decl_tuple decl).di_attributes ~f:(function
           | `NonNullAttr (_, {Clang_ast_t.nnai_args}) ->
@@ -566,7 +595,7 @@ let is_nonnull_param decl ~index param =
          && ( has_nonnull_attribute decl ~f:(fun args ->
                   List.is_empty args || List.mem args index ~equal:Int.equal )
             || has_nonnull_attribute param ~f:(fun _ -> true) )
-  | _ ->
+  | None ->
       false
 
 
