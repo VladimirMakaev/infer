@@ -2446,26 +2446,23 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
     CanonValue.Set.mem addr addrs
     || GraphVisit.fold_from_addresses (Seq.return addr) astate `Post ~init:()
          ~already_visited:CanonValue.Set.empty
+         ~edge_filter:(fun (access : SafeMemory.Access.t) ->
+           (* We want to know if [addr] is still reachable from a live value [addr'] by pointer
+              arithmetic, i.e. whether [addr'] is an offset away from [addr]: going through a
+              [Dereference] loses the connexion to the original address value, so only that
+              branch is pruned, the other fields of [addr] are still explored. *)
+           match access with
+           | FieldAccess _ | ArrayAccess _ ->
+               true
+           | Dereference ->
+               false )
          ~finish:(fun () -> (* didn't find any reachable address in [addrs] *) false)
-         ~f:(fun () addr' rev_accesses ->
-           (* We want to know if [addr] is still reachable from the value [addr'] by pointer
-                arithmetic, hence detect if [addr'] is an offset away from [addr]. In particular,
-                if we go through a [Dereference] then we have lost the connexion to the original
-                address value.
-
-              TODO: this should be part of [live_addresses] since all these addresses are actually
-                live. *)
-           let can_recover_root_from_accesses =
-             List.for_all rev_accesses ~f:(fun (access : Access.t) ->
-                 match access with FieldAccess _ | ArrayAccess _ -> true | _ -> false )
-           in
-           if can_recover_root_from_accesses then
-             if CanonValue.Set.mem addr' addrs then (
-               L.d_printfln ~color:Orange "Live address %a is reachable from %a" CanonValue.pp addr'
-                 CanonValue.pp addr ;
-               Stop true )
-             else Continue ()
-           else Stop false )
+         ~f:(fun () addr' _rev_accesses ->
+           if CanonValue.Set.mem addr' addrs then (
+             L.d_printfln ~color:Orange "Live address %a is reachable from %a" CanonValue.pp addr'
+               CanonValue.pp addr ;
+             Stop true )
+           else Continue () )
        |> snd
   in
   let check_memory_leak addr attributes =
