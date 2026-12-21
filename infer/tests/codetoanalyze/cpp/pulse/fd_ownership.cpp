@@ -96,4 +96,51 @@ void status_nonzero_path_bad(int src) {
     *p = 1;
   }
 }
+// The caller keeps no handle to a descriptor it passes as a temporary, so an
+// unknown callee without a contract is the only code that can close it.
+void unknown_sink(int fd);
+struct UnknownSink {
+  void take_two(int one, int two);
+  static void take_static(int fd);
+};
+void forward_to_unknown(int fd) { unknown_sink(fd); }
+void temporary_to_unknown_callee_ok(int src) { unknown_sink(dup(src)); }
+void temporaries_to_unknown_method_ok(int src, UnknownSink& sink) {
+  sink.take_two(dup(src), dup(src));
+}
+void temporary_to_unknown_static_method_ok(int src) {
+  UnknownSink::take_static(dup(src));
+}
+// the model of a call through a function pointer forgets every by-value
+// descriptor, named or not
+void temporary_to_function_pointer_ok(int src, void (*sink)(int)) {
+  sink(dup(src));
+}
+void named_to_unknown_callee_bad(int src) {
+  int fd = dup(src);
+  unknown_sink(fd);
+}
+void direct_observer_named_bad(int src) {
+  int fd = dup(src);
+  inspect_fd(fd);
+}
+void same_name_observer_named_bad(int src, Observer& sink) {
+  int fd = dup(src);
+  sink.accept(fd);
+}
+void different_annotation_named_bad(int src) {
+  int fd = dup(src);
+  different_annotation(fd);
+}
+void temporary_to_descriptor_model_bad(int src) { fsync(dup(src)); }
+// FP: the callee hands its parameter on, and Pulse keeps no record of that for
+// the caller, whose descriptor is a temporary
+void FP_temporary_to_forwarding_callee_ok(int src) {
+  forward_to_unknown(dup(src));
+}
+// FP: the frontend keeps the value of a conditional in a variable of its own,
+// so the descriptor looks held by the caller
+void FP_conditional_temporary_to_unknown_callee_ok(int a, int b, bool c) {
+  unknown_sink(c ? dup(a) : dup(b));
+}
 } // namespace fd_contracts

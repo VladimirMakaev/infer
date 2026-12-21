@@ -66,6 +66,7 @@ val unknown_call :
   -> Location.t
   -> CallEvent.t
   -> ?force_pure:bool
+  -> ?opaque_callee:bool
   -> Procname.t option
   -> ret:Ident.t * Typ.t
   -> actuals:((AbstractValue.t * ValueHistory.t) * Typ.t) list
@@ -73,7 +74,9 @@ val unknown_call :
   -> AbductiveDomain.t
   -> AbductiveDomain.t AccessResult.t SatUnsat.t
 (** performs a call to a function with no summary by optimistically havoc'ing the by-ref actuals and
-    the return value as appropriate *)
+    the return value as appropriate; [opaque_callee] says that neither a model nor code available to
+    the analysis describes the callee, so it may adopt the file descriptors that it is handed and
+    that the caller does not hold *)
 
 module GlobalForStats : sig
   val init_before_call : unit -> unit

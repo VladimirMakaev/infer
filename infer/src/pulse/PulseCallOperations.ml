@@ -371,8 +371,133 @@ let print_arity_mismatch_message ?(extra_call_prefix = "") callee_pname_opt ~for
   ()
 
 
+(** POSIX and Linux functions without a model that use a descriptor and never take it over, with
+    their large-file and vector variants. A descriptor that the caller does not hold and passes to
+    one of them leaks there, e.g. [mmap(..., open(path), 0)], so they do not adopt it like other
+    code that nothing describes. *)
+let is_descriptor_user =
+  let names =
+    IString.Set.of_list
+      [ "bind"
+      ; "connect"
+      ; "copy_file_range"
+      ; "dprintf"
+      ; "dup2"
+      ; "dup3"
+      ; "epoll_ctl"
+      ; "epoll_pwait"
+      ; "epoll_pwait2"
+      ; "epoll_wait"
+      ; "eventfd_read"
+      ; "eventfd_write"
+      ; "faccessat"
+      ; "fallocate"
+      ; "fallocate64"
+      ; "fanotify_mark"
+      ; "fchdir"
+      ; "fchmod"
+      ; "fchmodat"
+      ; "fchown"
+      ; "fchownat"
+      ; "fcntl64"
+      ; "fexecve"
+      ; "fgetxattr"
+      ; "flistxattr"
+      ; "flock"
+      ; "fpathconf"
+      ; "fremovexattr"
+      ; "fsetxattr"
+      ; "fstat64"
+      ; "fstatat"
+      ; "fstatat64"
+      ; "fstatfs"
+      ; "fstatfs64"
+      ; "fstatvfs"
+      ; "fstatvfs64"
+      ; "ftruncate64"
+      ; "futimens"
+      ; "futimes"
+      ; "getdents64"
+      ; "getpeername"
+      ; "getsockname"
+      ; "getsockopt"
+      ; "grantpt"
+      ; "inotify_add_watch"
+      ; "inotify_rm_watch"
+      ; "isatty"
+      ; "linkat"
+      ; "listen"
+      ; "lockf"
+      ; "lockf64"
+      ; "lseek64"
+      ; "mkdirat"
+      ; "mkfifoat"
+      ; "mknodat"
+      ; "mmap"
+      ; "mmap64"
+      ; "name_to_handle_at"
+      ; "open_by_handle_at"
+      ; "posix_fadvise"
+      ; "posix_fadvise64"
+      ; "posix_fallocate"
+      ; "posix_fallocate64"
+      ; "posix_spawn_file_actions_adddup2"
+      ; "pread64"
+      ; "preadv"
+      ; "preadv2"
+      ; "preadv64"
+      ; "ptsname"
+      ; "ptsname_r"
+      ; "pwrite64"
+      ; "pwritev"
+      ; "pwritev2"
+      ; "pwritev64"
+      ; "readahead"
+      ; "readlinkat"
+      ; "recvmmsg"
+      ; "renameat"
+      ; "renameat2"
+      ; "sendfile"
+      ; "sendfile64"
+      ; "sendmmsg"
+      ; "setns"
+      ; "setsockopt"
+      ; "shutdown"
+      ; "splice"
+      ; "statx"
+      ; "symlinkat"
+      ; "sync_file_range"
+      ; "syncfs"
+      ; "tcdrain"
+      ; "tcflow"
+      ; "tcflush"
+      ; "tcgetattr"
+      ; "tcgetpgrp"
+      ; "tcgetsid"
+      ; "tcsendbreak"
+      ; "tcsetattr"
+      ; "tcsetpgrp"
+      ; "tee"
+      ; "timerfd_gettime"
+      ; "timerfd_settime"
+      ; "ttyname"
+      ; "ttyname_r"
+      ; "unlinkat"
+      ; "unlockpt"
+      ; "utimensat"
+      ; "vdprintf"
+      ; "vmsplice" ]
+  in
+  function
+  | Procname.C {c_name} -> (
+    match QualifiedCppName.to_list c_name with [name] -> IString.Set.mem name names | _ -> false )
+  | _ ->
+      false
+
+
 let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallEvent.t)
-    ?(force_pure = false) callee_pname_opt ~ret ~actuals ~formals_opt astate0 =
+    ?(force_pure = false) ?(opaque_callee = false) callee_pname_opt ~ret ~actuals ~formals_opt
+    astate0 =
   let hist =
     let actuals_hists = List.map actuals ~f:(fun ((_, hist), _) -> hist) in
     ValueHistory.unknown_call reason actuals_hists call_loc timestamp
@@ -642,22 +767,69 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
           else astate )
     else astate
   in
+  let owns_fd (_, formal_typ, annot) =
+    (not (Typ.is_pointer formal_typ))
+    && Annotations.ia_has_annotation_with annot (fun {Annot.class_name} ->
+        String.equal class_name Annotations.takes_fd_ownership )
+  in
+  let fd_contract_formals =
+    Option.bind (Lazy.force callee_attrs) ~f:(fun {ProcAttributes.formals} ->
+        Option.some_if (List.exists formals ~f:owns_fd) formals )
+  in
   let forget_file_descriptors_owned_by_callee astate =
-    let owns_fd (_, formal_typ, annot) =
-      (not (Typ.is_pointer formal_typ))
-      && Annotations.ia_has_annotation_with annot (fun {Annot.class_name} ->
-          String.equal class_name Annotations.takes_fd_ownership )
-    in
     (* Consult explicit contracts only when the callee body cannot be analyzed. The return value
        and all ordinary unknown-call effects are still modeled above. *)
-    Option.bind callee_pname_opt ~f:IRAttributes.load
-    |> Option.value_map ~default:astate ~f:(fun attrs ->
-        if not (List.exists attrs.ProcAttributes.formals ~f:owns_fd) then astate
-        else
-          List.filter_mapi actuals ~f:(fun index ((value, _), typ) ->
-              Option.bind (List.nth attrs.ProcAttributes.formals index) ~f:(fun formal ->
-                  Option.some_if (owns_fd formal) (value, typ) ) )
-          |> fun args -> PulseOperations.forget_file_descriptors_passed_by_value args astate )
+    Option.value_map fd_contract_formals ~default:astate ~f:(fun formals ->
+        List.filter_mapi actuals ~f:(fun index ((value, _), typ) ->
+            Option.bind (List.nth formals index) ~f:(fun formal ->
+                Option.some_if (owns_fd formal) (value, typ) ) )
+        |> fun args -> PulseOperations.forget_file_descriptors_passed_by_value args astate )
+  in
+  let forget_file_descriptors_handed_over astate =
+    (* A descriptor passed by value to code nothing describes, as in [consume(dup(fd))], while no
+       variable of the caller holds it, can only be released by the callee: treat it as adopted,
+       like a pointer handed to unknown code. A descriptor the caller still holds stays the
+       caller's to close, an explicit contract is taken at its word, an unknown constructor
+       follows the destructor rule above, and a POSIX descriptor user never adopts. *)
+    let is_descriptor ((value, _), typ) =
+      (not (Typ.is_pointer typ))
+      && Option.exists (AddressAttributes.get_allocation_attr value astate0) ~f:(function
+        | Attribute.FileDescriptor _, _ ->
+            true
+        | _ ->
+            false )
+    in
+    if
+      (not opaque_callee)
+      || (not Config.pulse_havoc_arguments)
+      || Option.is_some fd_contract_formals
+      || Option.exists callee_pname_opt ~f:(fun callee_pname ->
+          Procname.is_constructor callee_pname || is_descriptor_user callee_pname )
+    then astate
+    else
+      match List.filter actuals ~f:is_descriptor with
+      | [] ->
+          astate
+      | descriptors ->
+          let held_by_caller =
+            let roots =
+              AbductiveDomain.Stack.fold
+                (fun var vo roots ->
+                  match (var : Var.t) with
+                  | ProgramVar _ ->
+                      Seq.cons (ValueOrigin.value vo) roots
+                  | LogicalVar _ ->
+                      roots )
+                astate0 Seq.empty
+            in
+            AbductiveDomain.reachable_addresses_from roots astate0 `Post
+          in
+          let get_repr = Formula.get_var_repr astate0.AbductiveDomain.path_condition in
+          List.filter_map descriptors ~f:(fun ((value, _), typ) ->
+              Option.some_if
+                (not (AbstractValue.Set.mem (get_repr value) held_by_caller))
+                (value, typ) )
+          |> fun args -> PulseOperations.forget_file_descriptors_passed_by_value args astate
   in
   L.d_printfln ~color:Orange "skipping unknown procedure %a" (Pp.option Procname.pp)
     callee_pname_opt ;
@@ -683,7 +855,8 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
           | Ok (_, result) ->
               result ) )
     |> forget_file_descriptors_owned_by_result |> forget_file_descriptors_owned_by_constructor
-    |> forget_file_descriptors_owned_by_callee |> add_skipped_proc
+    |> forget_file_descriptors_owned_by_callee |> forget_file_descriptors_handed_over
+    |> add_skipped_proc
   in
   ( match reason with
   | SkippedUnknownCall _ ->
@@ -1289,7 +1462,7 @@ let check_nonnull_args_of_unknown_callee path call_loc callee_pname ~actuals ast
   else Ok astate
 
 
-let call_aux_unknown ?(summary_fields = []) ~cause limit
+let call_aux_unknown ?(summary_fields = []) ?(opaque_callee = false) ~cause limit
     ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc callee_pname ~ret ~actuals
     ~formals_opt call_kind call_flags (astate : AbductiveDomain.t) non_disj_caller =
   if not (is_trusted_callable_destructor tenv callee_pname actuals astate) then
@@ -1303,7 +1476,7 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
     PulseOperations.conservatively_initialize_args arg_values astate
     |> unknown_call tenv path call_loc
          (SkippedKnownCall (callee_pname, cause))
-         (Some callee_pname) ~ret ~actuals ~formals_opt
+         ~opaque_callee (Some callee_pname) ~ret ~actuals ~formals_opt
   in
   if Config.pulse_log_unknown_calls then
     StatsLogging.log_message_with_location ~label:"unmodeled_function_operation_pulse"
@@ -1943,8 +2116,17 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
           ()
       | None ->
           check_uninit_method analysis_data call_loc callee_pname actuals astate ) ;
+      let opaque_callee =
+        (* only a callee whose code the analysis does not get to see: one in a recursion cycle or
+           whose analysis failed is code it can see, even though it has no summary to apply *)
+        match no_summary with
+        | InBlockList | UnknownProcedure ->
+            true
+        | AnalysisFailed | MutualRecursionCycle ->
+            false
+      in
       let res, (non_disj, contradiction) =
-        call_aux_unknown ~cause:NoSummary disjunct_limit analysis_data path call_loc callee_pname
-          ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
+        call_aux_unknown ~opaque_callee ~cause:NoSummary disjunct_limit analysis_data path call_loc
+          callee_pname ~ret ~actuals ~formals_opt call_kind call_flags astate non_disj_caller
       in
       (res, non_disj, contradiction, `UnknownCall)

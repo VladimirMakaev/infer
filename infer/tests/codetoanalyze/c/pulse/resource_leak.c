@@ -692,3 +692,29 @@ int read_after_close_after_register_in_callee_bad(struct fd_holder* h) {
   close(fd);
   return read(fd, buf, sizeof(buf));
 }
+
+// the caller keeps no handle to the descriptor: only the unknown function can
+// close it
+void eventfd_temporary_passed_to_unknown_ok() { register_fd(eventfd(0, 0)); }
+
+void eventfd_temporary_passed_to_fsync_bad() { fsync(eventfd(0, 0)); }
+
+// POSIX functions without a model use a descriptor without taking it over
+void mmap_temporary_descriptor_bad(const char* path) {
+  mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, open(path, O_RDONLY), 0);
+}
+
+void dup2_temporary_descriptor_bad(const char* path) {
+  dup2(open(path, O_RDWR), 0);
+}
+
+void connect_temporary_socket_bad(const struct sockaddr* addr, socklen_t len) {
+  connect(socket(AF_INET, SOCK_STREAM, 0), addr, len);
+}
+
+int ftruncate64(int fd, off_t length);
+
+// the large-file variants are separate functions on some C libraries
+void ftruncate64_temporary_descriptor_bad(const char* path) {
+  ftruncate64(open(path, O_WRONLY), 0);
+}
