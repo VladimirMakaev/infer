@@ -708,7 +708,6 @@ let%test_module "the disjunct as the export writes it, under every raw order (se
                       match
                         PulseFormula.Formula.Normalizer.and_atom atom
                           (phi.PulseFormula.phi, RevList.empty)
-                          ~add_term:false
                       with
                       | Sat (f, _) ->
                           {phi with PulseFormula.phi= f}
@@ -837,7 +836,6 @@ let%test_module "the export leaves Pulse's fresh-value counters as it found them
                 PulseFormula.Formula.Normalizer.and_atom
                   (Atom.LessEqual (Term.Add (Mult (Var p, Var x), Var y), Term.Const Q.zero))
                   (phi.PulseFormula.phi, RevList.empty)
-                  ~add_term:false
               with
               | Sat (f, _) ->
                   {phi with PulseFormula.phi= f}

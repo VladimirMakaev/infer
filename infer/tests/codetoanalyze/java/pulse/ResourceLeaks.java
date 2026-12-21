@@ -32,6 +32,7 @@ import java.io.ObjectOutputStream;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.RandomAccessFile;
 import java.net.DatagramPacket;
@@ -41,14 +42,20 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.StandardSocketOptions;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.ByteBuffer;
+import java.nio.channels.AsynchronousFileChannel;
+import java.nio.channels.AsynchronousServerSocketChannel;
+import java.nio.channels.AsynchronousSocketChannel;
+import java.nio.channels.DatagramChannel;
 import java.nio.channels.FileChannel;
 import java.nio.channels.Pipe;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -998,6 +1005,82 @@ public class ResourceLeaks {
     }
   }
 
+  // print, println, printf, format, append, writeBytes and checkError do not close a PrintStream.
+  // Left unknown, Pulse drops the stream as soon as one of them is called, so not closing it is
+  // missed.
+
+  public void printStreamNotClosedAfterPrintBad() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.print("a");
+  }
+
+  public void printStreamNotClosedAfterPrintlnBad() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.println("a");
+  }
+
+  public void printStreamNotClosedAfterPrintfBad() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.printf("%d", 1);
+  }
+
+  public void printStreamNotClosedAfterFormatBad() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.format("%d", 1);
+  }
+
+  public void printStreamNotClosedAfterAppendBad() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.append("a");
+  }
+
+  public void printStreamNotClosedAfterWriteBytesBad() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.writeBytes(new byte[] {1, 2, 3});
+  }
+
+  public void printStreamNotClosedAfterCheckErrorBad() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.checkError();
+  }
+
+  public void printStreamWrappingStreamNotClosedBad() throws IOException {
+    PrintStream stream = new PrintStream(new FileOutputStream("file.txt"));
+    stream.println("a");
+  }
+
+  public void printStreamNotClosedAfterAppendPrintlnBad() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.append("a").println("b");
+  }
+
+  public void printStreamTemporaryNotClosedBad() throws IOException {
+    new PrintStream("file.txt").println("a");
+  }
+
+  public void printStreamClosedInFinallyOk() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    try {
+      stream.println("a");
+      stream.printf("%d", 1);
+    } finally {
+      stream.close();
+    }
+  }
+
+  public void printStreamTryWithResourcesOk() throws IOException {
+    try (PrintStream stream = new PrintStream(new FileOutputStream("file.txt"))) {
+      stream.append("a").println("b");
+      stream.checkError();
+    }
+  }
+
+  public PrintStream printStreamReturnedOk() throws IOException {
+    PrintStream stream = new PrintStream("file.txt");
+    stream.print("a");
+    return stream;
+  }
+
   // Selector.open returns a fresh selector that owns a native poll handle until close().
   // Left unknown, Pulse never allocates it, and select/keys/wakeup drop it, so not closing the
   // selector is missed.
@@ -1197,6 +1280,198 @@ public class ResourceLeaks {
     try (SocketChannel client = server.accept()) {
       client.isConnected();
     }
+  }
+
+  // DatagramChannel.open returns a channel that owns a native socket until close(). Left unknown,
+  // Pulse never allocates it, and connect/send/receive/configureBlocking drop it, so not closing
+  // the channel is missed.
+
+  public void datagramChannelOpenNotClosedBad() throws IOException {
+    DatagramChannel.open();
+  }
+
+  public void datagramChannelNotClosedAfterConnectBad(InetSocketAddress address) throws IOException {
+    DatagramChannel channel = DatagramChannel.open();
+    channel.connect(address);
+  }
+
+  public void datagramChannelNotClosedAfterSendBad(InetSocketAddress address) throws IOException {
+    DatagramChannel channel = DatagramChannel.open();
+    ByteBuffer buffer = ByteBuffer.allocate(8);
+    channel.send(buffer, address);
+  }
+
+  public void datagramChannelNotClosedAfterReceiveBad() throws IOException {
+    DatagramChannel channel = DatagramChannel.open();
+    ByteBuffer buffer = ByteBuffer.allocate(8);
+    channel.receive(buffer);
+  }
+
+  public void datagramChannelNotClosedAfterConfigureBlockingBad() throws IOException {
+    DatagramChannel channel = DatagramChannel.open();
+    channel.configureBlocking(false);
+  }
+
+  public void datagramChannelNotClosedOnSendExceptionBad(InetSocketAddress address)
+      throws IOException {
+    DatagramChannel channel = DatagramChannel.open();
+    ByteBuffer buffer = ByteBuffer.allocate(8);
+    channel.send(buffer, address);
+    channel.close();
+  }
+
+  public void datagramChannelClosedAfterSendOk(InetSocketAddress address) throws IOException {
+    DatagramChannel channel = DatagramChannel.open();
+    try {
+      ByteBuffer buffer = ByteBuffer.allocate(8);
+      channel.send(buffer, address);
+    } finally {
+      channel.close();
+    }
+  }
+
+  public void datagramChannelTryWithResourcesOk(InetSocketAddress address) throws IOException {
+    try (DatagramChannel channel = DatagramChannel.open()) {
+      channel.configureBlocking(true);
+      channel.bind(address);
+    }
+  }
+
+  public void datagramChannelBindDisconnectClosedOk(InetSocketAddress address) throws IOException {
+    DatagramChannel channel = DatagramChannel.open();
+    channel.bind(address).disconnect().close();
+  }
+
+  public DatagramChannel datagramChannelReturnedOk() throws IOException {
+    return DatagramChannel.open();
+  }
+
+  // AsynchronousFileChannel.open, AsynchronousSocketChannel.open and
+  // AsynchronousServerSocketChannel.open return a channel that owns a native file descriptor until
+  // close(). Left unknown, Pulse never allocates it, and read/write/connect/accept/bind drop it, so
+  // not closing the channel is missed.
+
+  public void asyncFileChannelOpenNotClosedBad(Path path) throws IOException {
+    AsynchronousFileChannel.open(path);
+  }
+
+  public void asyncFileChannelNotClosedAfterReadBad(Path path) throws IOException {
+    AsynchronousFileChannel channel = AsynchronousFileChannel.open(path);
+    channel.read(ByteBuffer.allocate(8), 0);
+  }
+
+  public void asyncFileChannelNotClosedAfterLockBad(Path path) throws IOException {
+    AsynchronousFileChannel channel = AsynchronousFileChannel.open(path);
+    channel.lock();
+  }
+
+  public void asyncFileChannelNotClosedAfterTruncateBad(Path path) throws IOException {
+    AsynchronousFileChannel channel = AsynchronousFileChannel.open(path);
+    channel.truncate(0).force(true);
+  }
+
+  public void asyncFileChannelNotClosedOnSizeExceptionBad(Path path) throws IOException {
+    AsynchronousFileChannel channel = AsynchronousFileChannel.open(path);
+    channel.size();
+    channel.close();
+  }
+
+  public void asyncFileChannelClosedInFinallyOk(Path path) throws IOException {
+    AsynchronousFileChannel channel = AsynchronousFileChannel.open(path);
+    try {
+      channel.write(ByteBuffer.allocate(8), 0);
+      channel.size();
+    } finally {
+      channel.close();
+    }
+  }
+
+  public void asyncFileChannelTryWithResourcesOk(Path path) throws IOException {
+    try (AsynchronousFileChannel channel = AsynchronousFileChannel.open(path)) {
+      channel.truncate(0).force(false);
+      channel.tryLock();
+    }
+  }
+
+  public AsynchronousFileChannel asyncFileChannelReturnedOk(Path path) throws IOException {
+    AsynchronousFileChannel channel = AsynchronousFileChannel.open(path);
+    channel.isOpen();
+    return channel;
+  }
+
+  public void asyncSocketChannelOpenNotClosedBad() throws IOException {
+    AsynchronousSocketChannel.open();
+  }
+
+  public void asyncSocketChannelNotClosedAfterConnectBad(InetSocketAddress address)
+      throws IOException {
+    AsynchronousSocketChannel channel = AsynchronousSocketChannel.open();
+    channel.connect(address);
+  }
+
+  public void asyncSocketChannelNotClosedAfterWriteBad() throws IOException {
+    AsynchronousSocketChannel channel = AsynchronousSocketChannel.open();
+    channel.write(ByteBuffer.allocate(8));
+  }
+
+  public void asyncSocketChannelNotClosedAfterBindBad(InetSocketAddress address)
+      throws IOException {
+    AsynchronousSocketChannel channel = AsynchronousSocketChannel.open();
+    channel.bind(address).setOption(StandardSocketOptions.TCP_NODELAY, true).shutdownOutput();
+  }
+
+  public void asyncSocketChannelClosedInFinallyOk(InetSocketAddress address) throws IOException {
+    AsynchronousSocketChannel channel = AsynchronousSocketChannel.open();
+    try {
+      channel.connect(address);
+      channel.read(ByteBuffer.allocate(8));
+      channel.getRemoteAddress();
+    } finally {
+      channel.close();
+    }
+  }
+
+  public void asyncSocketChannelTryWithResourcesOk(InetSocketAddress address) throws IOException {
+    try (AsynchronousSocketChannel channel = AsynchronousSocketChannel.open()) {
+      channel.bind(address).setOption(StandardSocketOptions.SO_KEEPALIVE, true);
+      channel.getLocalAddress();
+    }
+  }
+
+  public AsynchronousSocketChannel asyncSocketChannelReturnedOk() throws IOException {
+    return AsynchronousSocketChannel.open();
+  }
+
+  public void asyncServerSocketChannelOpenNotClosedBad() throws IOException {
+    AsynchronousServerSocketChannel.open();
+  }
+
+  public void asyncServerSocketChannelNotClosedAfterAcceptBad(InetSocketAddress address)
+      throws IOException {
+    AsynchronousServerSocketChannel channel = AsynchronousServerSocketChannel.open();
+    channel.bind(address).accept();
+  }
+
+  public void asyncServerSocketChannelNotClosedAfterGetLocalAddressBad() throws IOException {
+    AsynchronousServerSocketChannel channel = AsynchronousServerSocketChannel.open();
+    channel.getLocalAddress();
+  }
+
+  public void asyncServerSocketChannelTryWithResourcesOk(InetSocketAddress address)
+      throws IOException {
+    try (AsynchronousServerSocketChannel channel = AsynchronousServerSocketChannel.open()) {
+      channel.setOption(StandardSocketOptions.SO_REUSEADDR, true).bind(address);
+      channel.accept();
+    }
+  }
+
+  public void asyncServerSocketChannelBindClosedOk(InetSocketAddress address) throws IOException {
+    AsynchronousServerSocketChannel channel = AsynchronousServerSocketChannel.open();
+    channel.bind(address).close();
+  }
+
+  public AsynchronousServerSocketChannel asyncServerSocketChannelReturnedOk() throws IOException {
+    return AsynchronousServerSocketChannel.open();
   }
 
   // HttpURLConnection

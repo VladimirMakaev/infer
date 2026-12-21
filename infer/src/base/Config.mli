@@ -608,6 +608,10 @@ val pulse_balanced_disjuncts_strategy : bool
 
 val pulse_cut_to_one_path_procedures_pattern : Str.regexp option
 
+val pulse_eternal : bool
+
+val pulse_experimental_track_all_unknown_calls : bool
+
 val pulse_final_types_are_exact : bool
 
 val pulse_force_continue : bool
@@ -617,12 +621,6 @@ val pulse_model_abort_if_field_equals : Yojson.Safe.t
 val pulse_model_return_constant : Yojson.Safe.t
 
 val pulse_non_disj_bottom_after_exit : bool
-
-val pulse_eternal : bool
-
-val pulse_experimental_infinite_loop_checker : bool
-
-val pulse_experimental_track_all_unknown_calls : bool
 
 val pulse_havoc_arguments : bool
 

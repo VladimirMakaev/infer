@@ -772,6 +772,24 @@ let eval_const_shallow t =
       Sat t'
 
 
+let get_as_t_plus_const t =
+  match t with
+  | Add (t', Const q) | Add (Const q, t') ->
+      Some (t', q)
+  | Linear l ->
+      LinArith.get_as_var_plus_const l |> Option.map ~f:(fun (v, c) -> (Var v, c))
+  | _ ->
+      None
+
+
+let get_as_t_plus_int t =
+  match get_as_t_plus_const t with
+  | None ->
+      None
+  | Some (t', q) -> (
+    match Q.to_bigint q with Some z -> Some (t', z) | None -> None )
+
+
 (* defend in depth against exceptions and debug *)
 let simplify_shallow t =
   let exception Undefined in
@@ -837,34 +855,24 @@ let simplify_shallow t =
     | Mod (t1, t2) when equal_syntax t1 t2 ->
         (* [t % t = 0] *)
         zero
-    | Mod (t1, (Const m as t2)) | Mod ((Const m as t2), t1) -> (
-        let is_t1_var_plus_const =
-          match t1 with
-          | Add (t, Const q) | Add (Const q, t) ->
-              Some (t, q)
-          | Linear l ->
-              LinArith.get_as_var_plus_const l |> Option.map ~f:(fun (v, c) -> (Var v, c))
-          | _ ->
-              None
+    | Mod (t1, (Const m as t2)) -> (
+        (* [(t + C') % C = (t + (C'%C))%C] and also a special case [(t+N*C)%C = t%C] *)
+        let t1_plus_int =
+          (* a constant part that is not an integer cannot be reduced: abstain instead *)
+          Option.map (get_as_t_plus_const t1) ~f:(fun (t1', q) ->
+              match Q.to_bigint q with
+              | Some z ->
+                  (t1', z)
+              | None ->
+                  raise_notrace LinArith.NotRepresentable )
         in
-        let is_t1_var_plus_int =
-          match is_t1_var_plus_const with
-          | None ->
-              None
-          | Some (t, q) -> (
-            match Q.to_bigint q with
-            | Some z ->
-                Some (t, z)
-            | None ->
-                raise_notrace LinArith.NotRepresentable )
-        in
-        match (is_t1_var_plus_int, Q.to_bigint m) with
-        | Some (t, z), Some m -> (
+        match (t1_plus_int, Q.to_bigint m) with
+        | Some (t1', z), Some m -> (
           match Z.(z mod m) with
           | Some z_simpl when Z.(equal z_simpl zero) ->
-              Mod (t, t2)
+              Mod (t1', t2)
           | Some z_simpl when Z.(not (equal z z_simpl)) ->
-              Mod (Add (t, Const (Q.of_bigint z_simpl)), t2)
+              Mod (Add (t1', Const (Q.of_bigint z_simpl)), t2)
           | Some _ ->
               t
           | None ->
