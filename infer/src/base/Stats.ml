@@ -105,6 +105,76 @@ module PulseSummaryCountMap = struct
     F.fprintf fmt "{ %a }" (F.pp_print_list ~pp_sep pp_binding) bindings
 end
 
+(* JFL measurement (local, uncommitted): cap-event counters keyed by index *)
+module JflCountMap = struct
+  include IInt.Map
+
+  let init = empty
+
+  let merge = merge (fun _ i j -> Some (Option.value ~default:0 i + Option.value ~default:0 j))
+
+  let to_log_entries ~field_name:_ counts =
+    List.map (bindings counts) ~f:(fun (k, n) ->
+        LogEntry.mk_count ~label:(F.sprintf "backend_stats.pulse_jfl_%d" k) ~value:n )
+
+
+  let pp fmt map =
+    let pp_binding fmt (key, value) = F.fprintf fmt "%d: %d" key value in
+    let pp_sep fmt () = F.pp_print_string fmt ", " in
+    F.fprintf fmt "{ %a }" (F.pp_print_list ~pp_sep pp_binding) (bindings map)
+end
+
+let jfl_name = function
+  | 0 ->
+      "cap_events"
+  | 1 ->
+      "cap_events_fatal_kept"
+  | 2 ->
+      "cap_events_fatal_any"
+  | 3 ->
+      "live_lost_fatal_kept"
+  | 4 ->
+      "live_lost_stopped_kept"
+  | 5 ->
+      "live_saved_fatal_first"
+  | 6 ->
+      "live_lost_fatal_kept_instr"
+  | 7 ->
+      "live_lost_fatal_kept_node"
+  | 8 ->
+      "live_lost_fatal_kept_merge"
+  | 9 ->
+      "live_lost_fatal_kept_widen"
+  | 10 ->
+      "live_lost"
+  | 11 ->
+      "live_skipped_fatal_applied_call"
+  | 20 ->
+      "procs_cap_hit"
+  | 21 ->
+      "procs_cap_fatal_kept"
+  | 22 ->
+      "procs_live_lost_fatal_kept"
+  | 23 ->
+      "procs_live_lost_fatal_kept_0_continue"
+  | 24 ->
+      "procs_summary_with_fatal"
+  | 25 ->
+      "procs_summary_0_continue_with_fatal"
+  | 26 ->
+      "procs_summarised"
+  | 27 ->
+      "procs_live_lost"
+  | 28 ->
+      "procs_summary_at_cap_with_fatal"
+  | 29 ->
+      "procs_summary_at_cap"
+  | 30 ->
+      "procs_live_skipped_fatal_applied_call"
+  | n ->
+      F.sprintf "unnamed_%d" n
+
+
 module DurationItem = struct
   type t = {duration_us: int; file: string; pname: string} [@@deriving equal]
 
@@ -257,6 +327,7 @@ type t =
   ; pulse_summaries_count: IntCounter.t PulseSummaryCountMap.t Atomic.t
   ; pulse_summaries_count_0_continue_program: IntCounter.t Atomic.t
   ; pulse_summaries_count_0_percent: IntCounter.t Atomic.t
+  ; pulse_jfl_counts: IntCounter.t JflCountMap.t Atomic.t
   ; timeouts: IntCounter.t Atomic.t
   ; timings: TimingsStat.t Atomic.t
   ; longest_proc_duration_heap: LongestProcDurationHeap.t Atomic.t
@@ -327,6 +398,9 @@ let pp fmt stats =
     ~pulse_summaries_count:(pp_pulse_summaries_count fmt)
     ~pulse_summaries_count_0_continue_program:(pp_int_field fmt)
     ~pulse_summaries_count_0_percent:(pp_int_field fmt)
+    ~pulse_jfl_counts:(fun field ->
+      F.fprintf fmt "%s= %a@;" (Field.name field) JflCountMap.pp
+        (Atomic.get (Field.get field stats)) )
     ~pulse_summaries_unsat_for_caller:(pp_int_field fmt)
     ~pulse_summaries_unsat_for_caller_percent:(pp_int_field fmt)
     ~pulse_summaries_with_some_unreachable_nodes:(pp_int_field fmt)
@@ -361,7 +435,8 @@ let log_to_file
     ; pulse_summaries_with_some_unreachable_returns_percent
     ; pulse_summaries_count
     ; pulse_summaries_count_0_continue_program
-    ; pulse_summaries_count_0_percent } =
+    ; pulse_summaries_count_0_percent
+    ; pulse_jfl_counts } =
   let filename = Filename.concat Config.results_dir "stats/stats.txt" in
   let out_channel = Out_channel.create filename in
   let fmt = Format.formatter_of_out_channel out_channel in
@@ -391,6 +466,9 @@ let log_to_file
     (Atomic.get pulse_summaries_count_0_continue_program) ;
   F.fprintf fmt "pulse_summaries_count: %a@\n" PulseSummaryCountMap.pp
     (Atomic.get pulse_summaries_count) ;
+  JflCountMap.iter
+    (fun k n -> F.fprintf fmt "pulse_jfl_%s: %d@\n" (jfl_name k) n)
+    (Atomic.get pulse_jfl_counts) ;
   F.fprintf fmt "=== percents per function and specialization ===@\n" ;
   F.fprintf fmt "percent of functions where a callee never returns: %d%%@\n"
     (Atomic.get pulse_summaries_unsat_for_caller_percent) ;
@@ -527,6 +605,11 @@ let incr_pulse_summaries_with_some_unreachable_returns () =
 
 let incr_pulse_summaries_count_0_continue_program () =
   incr Fields.pulse_summaries_count_0_continue_program
+
+
+let add_pulse_jfl k n =
+  update_with Fields.pulse_jfl_counts ~f:(fun counters ->
+      JflCountMap.update k (fun i -> Some (n + Option.value ~default:0 i)) counters )
 
 
 let add_pulse_summaries_count n =

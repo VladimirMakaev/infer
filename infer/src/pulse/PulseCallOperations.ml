@@ -1152,14 +1152,35 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
+  (* JFL measurement (local, uncommitted) *)
+  let jfl_post_is_fatal (post : (_, _) PulseResult.t) =
+    match post with
+    | Ok exec | Recoverable (exec, _) ->
+        ExecutionDomain.is_fatal_exit exec
+    | FatalError _ ->
+        false
+  in
+  let jfl_count posts =
+    if Int.equal (Lazy.force AbstractInterpreter.jfl_mode) 0 then List.length posts
+    else List.count posts ~f:(fun p -> not (jfl_post_is_fatal p))
+  in
+  let jfl_skipped_live = ref 0 in
   let posts, contradiction =
     List.fold ~init:([], None) exec_states_callee
       ~f:(fun (posts, contradiction) callee_exec_state ->
+        let jfl_at_limit =
+          Option.exists disjunct_limit ~f:(fun limit -> jfl_count posts >= limit)
+        in
         if
           (not path.PathContext.is_non_disj)
-          && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
-             || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
+          && (jfl_at_limit || (should_keep_at_most_one_disjunct && not (List.is_empty posts)))
         then (
+          ( if jfl_at_limit then
+              match callee_exec_state with
+              | ContinueProgram _ | ExceptionRaised _ ->
+                  incr jfl_skipped_live
+              | Stopped _ ->
+                  () ) ;
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
           (posts, contradiction) )
         else (
@@ -1178,6 +1199,8 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           | Sat post, new_contradiction ->
               (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
   in
+  if !jfl_skipped_live > 0 && List.exists posts ~f:jfl_post_is_fatal then
+    AbstractInterpreter.DisjunctiveMetadata.bump_cap 11 1 ;
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result
      directly into the non-disjunctive part of the state, which will be joined with the results from

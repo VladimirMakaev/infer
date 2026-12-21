@@ -82,7 +82,16 @@ module DisjunctiveMetadata : sig
   val dropped_disjuncts : t -> int
 
   val interrupted_loops : t -> int
+
+  val bump_cap : int -> int -> unit
+  (** JFL measurement (local, uncommitted) *)
+
+  val get_cap_counters : unit -> int array
+  (** JFL measurement (local, uncommitted) *)
 end
+
+val jfl_mode : int lazy_t
+(** JFL measurement (local, uncommitted) *)
 
 (** In the disjunctive interpreter, the domain is a set of abstract states representing a
     disjunction between these states. The transfer functions are executed on each state in the

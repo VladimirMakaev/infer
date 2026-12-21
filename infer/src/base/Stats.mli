@@ -69,6 +69,9 @@ val incr_pulse_summaries_count_0_continue_program : unit -> unit
 
 val add_pulse_summaries_count : int -> unit
 
+val add_pulse_jfl : int -> int -> unit
+(** JFL measurement (local, uncommitted) *)
+
 val add_proc_duration_us : string -> string -> int -> unit
 
 val incr_timeouts : unit -> unit

@@ -208,7 +208,27 @@ module DisjunctiveMetadata = struct
     Stats.add_pulse_disjuncts_dropped dropped_disjuncts ;
     Stats.add_pulse_interrupted_loops interrupted_loops ;
     ()
+
+
+  (* JFL measurement (local, uncommitted): per-procedure cap-event counters *)
+  let n_cap_counters = 12
+
+  let cap_counters =
+    AnalysisGlobalState.make_dls ~init:(fun () -> Array.create ~len:n_cap_counters 0)
+
+
+  let bump_cap i n =
+    let a = DLS.get cap_counters in
+    a.(i) <- a.(i) + n
+
+
+  let get_cap_counters () = Array.copy (DLS.get cap_counters)
 end
+
+(* JFL measurement (local, uncommitted): 0 = engine unchanged, 1 = option A (Fatal exits do not
+   count toward the cap; they get their own cap), 2 = option B (live disjuncts first: Fatal exits
+   only fill the room the live ones leave) *)
+let jfl_mode = lazy (match Sys.getenv "JFLMODE" with Some "A" -> 1 | Some "B" -> 2 | _ -> 0)
 
 (** build a disjunctive domain and transfer functions *)
 module MakeDisjunctiveTransferFunctions
@@ -231,6 +251,38 @@ struct
     DisjunctiveMetadata.add_dropped_disjuncts (List.length dropped) ;
     T.remember_dropped_disjuncts dropped non_disj
 
+
+  (* JFL measurement: one cap event = one place where disjuncts were dropped to fit the cap.
+     site: 0 instruction, 1 node post, 2 merge join, 3 widening *)
+  let jfl_is_fatal = T.DisjDomain.is_fatal_exit
+
+  let jfl_record_cap site ~kept ~dropped =
+    if not (List.is_empty dropped) then (
+      let f_k = List.count kept ~f:jfl_is_fatal in
+      let f_d = List.count dropped ~f:jfl_is_fatal in
+      let s_k = List.count kept ~f:(fun d -> not (T.DisjDomain.is_executable d)) in
+      let e_d = List.count dropped ~f:T.DisjDomain.is_executable in
+      let bump = DisjunctiveMetadata.bump_cap in
+      bump 0 1 ;
+      if f_k > 0 then bump 1 1 ;
+      if f_k + f_d > 0 then bump 2 1 ;
+      if e_d > 0 then bump 10 1 ;
+      if e_d > 0 && f_k > 0 then (
+        bump 3 1 ;
+        bump (6 + site) 1 ;
+        bump 5 (min e_d f_k) ) ;
+      if e_d > 0 && s_k > 0 then bump 4 1 )
+
+
+  (* the disjuncts of [rhs] that a join silently discards when [lhs] is already full: the base
+     join returns early without listing them as dropped *)
+  let jfl_silently_dropped ~limit ~lhs ~rhs =
+    if (not (phys_equal lhs rhs)) && List.length lhs >= limit then
+      List.filter rhs ~f:(fun d -> not (List.mem lhs d ~equal:phys_equal))
+    else []
+
+
+  let jfl_count_live l = List.count l ~f:(fun d -> not (jfl_is_fatal d))
 
   module Domain = struct
     (** a list [[x1; x2; ...; xN]] represents a disjunction [x1 ∨ x2 ∨ ... ∨ xN] *)
@@ -288,8 +340,33 @@ struct
         (kept, kept_length, dropped_from_lhs @ dropped)
 
 
-    let join_up_to ~limit ~into:lhs rhs =
-      join_up_to_with_leq ~limit (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs) ~into:lhs rhs
+    (* JFL: [join_up_to_with_leq] plus the full list of what it dropped (silent drops included),
+       for the counters only; the third component is what the engine is told, as before *)
+    let jfl_join ~limit leq ~into rhs =
+      let kept, n, dropped = join_up_to_with_leq ~limit leq ~into rhs in
+      (kept, n, dropped, dropped @ jfl_silently_dropped ~limit ~lhs:into ~rhs)
+
+
+    (* JFL: mode 0 = the engine's join. Modes A/B join the live part (everything but Fatal exits)
+       under [limit] exactly as before, then the Fatal exits under their own limit: [disjunct_limit]
+       (A) or the room the live part leaves (B). The count returned is the LIVE count, so the
+       greedy loop of [exec_instr] spends its budget on live disjuncts only. Evicted Fatal exits
+       are not reported as dropped: they are stopped paths, and dropping one abandons no state. *)
+    let join_up_to_with_leq_mode ~limit leq ~into:lhs rhs =
+      match Lazy.force jfl_mode with
+      | 0 ->
+          jfl_join ~limit leq ~into:lhs rhs
+      | mode ->
+          let fatal_l, live_l = List.partition_tf lhs ~f:jfl_is_fatal in
+          let fatal_r, live_r = List.partition_tf rhs ~f:jfl_is_fatal in
+          let live, n_live, dropped_live, all_live = jfl_join ~limit leq ~into:live_l live_r in
+          let fatal_limit = if Int.equal mode 1 then disjunct_limit else max 0 (limit - n_live) in
+          let fatal, _, _, all_fatal = jfl_join ~limit:fatal_limit leq ~into:fatal_l fatal_r in
+          (fatal @ live, n_live, dropped_live, all_live @ all_fatal)
+
+
+    let join_up_to_mode ~limit ~into rhs =
+      join_up_to_with_leq_mode ~limit (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs) ~into rhs
 
 
     (* [join_all] is used instead of [join] but the API requires this function to be present *)
@@ -337,9 +414,10 @@ struct
         prev )
       else
         let into = fst prev in
-        let post_disj, _, dropped =
-          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
+        let post_disj, _, dropped, dropped_all =
+          join_up_to_with_leq_mode ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
         in
+        jfl_record_cap 3 ~kept:post_disj ~dropped:dropped_all ;
         let next_non_disj = T.NonDisjDomain.widen ~prev:(snd prev) ~next:(snd next) ~num_iters in
         let res =
           if leq ~lhs:(post_disj, next_non_disj) ~rhs:prev then prev
@@ -368,20 +446,27 @@ struct
 
   let pp_domain = Domain.pp_
 
-  let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
+  (* JFL: the engine's merge join with the limit as a parameter, also returning what it dropped;
+     [~engine_drop:false] does not tell the engine about the drops (evicted Fatal exits) *)
+  let join_all_disj_astates_lim ~engine_drop ~limit ~into:(disjs_into, nd_into) astates =
     let leq ~lhs ~rhs = T.DisjDomain.equal_fast lhs rhs in
     let rec join_hd res nd res_n to_join =
-      if res_n >= disjunct_limit then
-        let nd =
-          Fqueue.fold to_join ~init:nd ~f:(fun nd disjuncts ->
-              DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
-              T.remember_dropped_disjuncts disjuncts nd )
+      if res_n >= limit then
+        let nd, dropped =
+          Fqueue.fold to_join ~init:(nd, []) ~f:(fun (nd, dropped) disjuncts ->
+              let nd =
+                if engine_drop then (
+                  DisjunctiveMetadata.add_dropped_disjuncts (List.length disjuncts) ;
+                  T.remember_dropped_disjuncts disjuncts nd )
+                else nd
+              in
+              (nd, disjuncts @ dropped) )
         in
-        (res, nd)
+        (res, nd, dropped)
       else
         match Fqueue.dequeue to_join with
         | None ->
-            (res, nd)
+            (res, nd, [])
         | Some ([], to_join) ->
             join_hd res nd res_n to_join
         | Some (hd :: tl, to_join) ->
@@ -394,6 +479,36 @@ struct
       List.map astates ~f:(fun (disjuncts, _) -> List.rev disjuncts) |> Fqueue.of_list
     in
     join_hd disjs_into nd_into (List.length disjs_into) to_join
+
+
+  let join_all_disj_astates ~into:(disjs_into, nd_into) astates =
+    match Lazy.force jfl_mode with
+    | 0 ->
+        let res, nd, dropped =
+          join_all_disj_astates_lim ~engine_drop:true ~limit:disjunct_limit
+            ~into:(disjs_into, nd_into) astates
+        in
+        jfl_record_cap 2 ~kept:res ~dropped ;
+        (res, nd)
+    | mode ->
+        let part f = List.map astates ~f:(fun (l, nd) -> (List.filter l ~f, nd)) in
+        let is_live d = not (jfl_is_fatal d) in
+        let live, nd, dropped_live =
+          join_all_disj_astates_lim ~engine_drop:true ~limit:disjunct_limit
+            ~into:(List.filter disjs_into ~f:is_live, nd_into)
+            (part is_live)
+        in
+        let fatal_limit =
+          if Int.equal mode 1 then disjunct_limit else max 0 (disjunct_limit - List.length live)
+        in
+        let fatal, nd, dropped_fatal =
+          join_all_disj_astates_lim ~engine_drop:false ~limit:fatal_limit
+            ~into:(List.filter disjs_into ~f:jfl_is_fatal, nd)
+            (part jfl_is_fatal)
+        in
+        let res = fatal @ live in
+        jfl_record_cap 2 ~kept:res ~dropped:(dropped_live @ dropped_fatal) ;
+        (res, nd)
 
 
   let join_all astates ~into =
@@ -447,18 +562,23 @@ struct
        already recorded in the post of a node (and therefore that will stay there).  It is always
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
+    let jfl_live_mode = not (Int.equal (Lazy.force jfl_mode) 0) in
     let nb_pre = List.length pre_disjuncts in
-    let (disjuncts, non_disj_astates), dropped, _, _ =
+    let (disjuncts, non_disj_astates), dropped, dropped_all, _, _ =
       List.foldi (List.rev pre_disjuncts)
-        ~init:(([], []), [], 0, 0)
+        ~init:(([], []), [], [], 0, 0)
         ~f:(fun
             i
-            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra)
+            (((post, non_disj_astates) as post_astate), dropped, dropped_all, n_disjuncts, extra)
             pre_disjunct
           ->
-          if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
+          if
+            n_disjuncts >= global_limit
+            && (not (use_balanced_disjunct_strategy ()))
+            && not (jfl_live_mode && jfl_is_fatal pre_disjunct)
+          then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
-            (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
+            (post_astate, pre_disjunct :: dropped, pre_disjunct :: dropped_all, n_disjuncts, 0) )
           else
             let limit =
               if use_balanced_disjunct_strategy () then
@@ -479,9 +599,16 @@ struct
                 let limit =
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
-                let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                let post_disj', n, new_dropped, new_dropped_all =
+                  Domain.join_up_to_mode ~limit ~into:post disjuncts'
+                in
+                ( (post_disj', non_disj' :: non_disj_astates)
+                , new_dropped @ dropped
+                , new_dropped_all @ dropped_all
+                , n
+                , limit - n ) ) )
     in
+    jfl_record_cap 0 ~kept:disjuncts ~dropped:dropped_all ;
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =
       if no_disjunct_carries_on disjuncts then post_non_disj
@@ -509,14 +636,18 @@ struct
       | Some {State.post= post_disjuncts, post_non_disjunct; _} ->
           (post_disjuncts, post_non_disjunct)
     in
-    let limit = disjunct_limit - List.length (fst current_post) in
+    let limit =
+      if Int.equal (Lazy.force jfl_mode) 0 then disjunct_limit - List.length (fst current_post)
+      else disjunct_limit - jfl_count_live (fst current_post)
+    in
     AnalysisState.set_remaining_disjuncts limit ;
     let disjuncts, non_disj_astates =
       Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
     in
-    let disjuncts, _, dropped =
-      Domain.join_up_to ~limit:disjunct_limit ~into:(fst current_post) disjuncts
+    let disjuncts, _, dropped, dropped_all =
+      Domain.join_up_to_mode ~limit:disjunct_limit ~into:(fst current_post) disjuncts
     in
+    jfl_record_cap 1 ~kept:disjuncts ~dropped:dropped_all ;
     let non_disj_astates = add_dropped_disjuncts dropped non_disj_astates in
     let non_disj_astates = T.NonDisjDomain.join (snd current_post) non_disj_astates in
     let non_disjunct =

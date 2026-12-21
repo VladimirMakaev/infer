@@ -611,6 +611,58 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
+(* JFL measurement (local, uncommitted): fold this procedure's cap-event counters into Stats, and
+   append one line per procedure that hit the cap to a per-process side file (the corpus runner
+   deletes infer-out, so the side file is the only per-unit record) *)
+let jfl_flush proc_desc (pre_post_list : ExecutionDomain.summary list) =
+  let c = AbstractInterpreter.DisjunctiveMetadata.get_cap_counters () in
+  Array.iteri c ~f:(fun i n -> if n > 0 then Stats.add_pulse_jfl i n) ;
+  let n_cont =
+    List.count pre_post_list ~f:(function ExecutionDomain.ContinueProgram _ -> true | _ -> false)
+  in
+  let n_fatal =
+    List.count pre_post_list ~f:(function
+      | ExecutionDomain.Stopped (ExitProgram {exit= {kind= Fatal}}) ->
+          true
+      | _ ->
+          false )
+  in
+  let n_all = List.length pre_post_list in
+  let at_cap = n_all >= Config.pulse_max_disjuncts in
+  let p i = Stats.add_pulse_jfl i 1 in
+  p 26 ;
+  if c.(0) > 0 then p 20 ;
+  if c.(1) > 0 then p 21 ;
+  if c.(3) > 0 then p 22 ;
+  if c.(3) > 0 && Int.equal n_cont 0 then p 23 ;
+  if n_fatal > 0 then p 24 ;
+  if n_fatal > 0 && Int.equal n_cont 0 then p 25 ;
+  if c.(10) > 0 then p 27 ;
+  if at_cap && n_fatal > 0 then p 28 ;
+  if at_cap then p 29 ;
+  if c.(11) > 0 then p 30 ;
+  if c.(0) > 0 || c.(11) > 0 || n_fatal > 0 then
+    try
+      let file =
+        Printf.sprintf "%s/%d.tsv"
+          (Option.value_exn (Sys.getenv "JFL_COUNTER_DIR"))
+          (Pid.to_int (IUnix.getpid ()))
+      in
+      let loc = Procdesc.get_loc proc_desc in
+      let fields =
+        [ Config.results_dir
+        ; Procname.to_unique_id (Procdesc.get_proc_name proc_desc)
+        ; SourceFile.to_string loc.Location.file
+        ; Int.to_string n_cont
+        ; Int.to_string n_fatal
+        ; Int.to_string n_all ]
+        @ List.map (Array.to_list c) ~f:Int.to_string
+      in
+      Out_channel.with_file ~append:true file ~f:(fun oc ->
+          Out_channel.output_string oc (String.concat ~sep:"\t" fields ^ "\n") )
+    with _ -> ()
+
+
 let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored
     ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
@@ -3415,6 +3467,7 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
       log_summary_count proc_name summary.PulseSummary.pre_post_list ;
     (* needed to record the stats corresponding to the metadata *)
     let metadata = DisjunctiveAnalyzer.get_cfg_metadata () in
+    jfl_flush proc_desc summary.PulseSummary.pre_post_list ;
     ( if Config.pulse_test_observability then
         let outcome = function
           | ContinueProgram _ ->
