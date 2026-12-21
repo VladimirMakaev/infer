@@ -113,6 +113,46 @@ int shared_ptr_move_null_deref_bad() {
   return *p1;
 }
 
+// assigning a pointer to itself leaves it as it was: still null here
+int shared_ptr_self_copy_assign_null_deref_bad() {
+  std::shared_ptr<int> p;
+  p = p;
+  return *p;
+}
+
+int shared_ptr_self_move_assign_null_deref_bad() {
+  std::shared_ptr<int> p;
+  p = std::move(p);
+  return *p;
+}
+
+int shared_ptr_self_copy_assign_then_reset_null_deref_bad() {
+  std::shared_ptr<int> p(new int);
+  p = p;
+  p.reset();
+  return *p;
+}
+
+int shared_ptr_self_copy_assign_deref_ok() {
+  std::shared_ptr<int> p(new int);
+  p = p;
+  return *p;
+}
+
+int shared_ptr_self_move_assign_deref_ok() {
+  std::shared_ptr<int> p(new int);
+  p = std::move(p);
+  return *p;
+}
+
+// whether or not [a] and [b] are one object, [a] is null after the assignment
+int shared_ptr_assign_maybe_self_null_deref_bad(std::shared_ptr<int>& a,
+                                                std::shared_ptr<int>& b) {
+  b.reset();
+  a = b;
+  return *a;
+}
+
 int ERROR_shared_ptr_check_null_ok() {
   std::shared_ptr<int> p;
   if (p == nullptr)

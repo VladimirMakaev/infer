@@ -782,16 +782,20 @@ module SharedPtr = struct
       else
         PulseArithmetic.and_equal op1 op2 astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
     in
-    let<**> astate_not_equals = PulseArithmetic.and_not_equal op1 op2 astate in
-    let astate_not_equals, non_disj = destructor arg ~desc model_data astate_not_equals non_disj in
-    let astate_not_equals =
-      List.concat_map astate_not_equals ~f:(fun exec_state_result ->
-          let<*> exec_state = exec_state_result in
-          match exec_state with
-          | ContinueProgram astate_not_equals ->
-              copy_constructor arg other ~desc model_data astate_not_equals
-          | _ ->
-              [Ok exec_state] )
+    (* when the two are known to be the same object, only the self-assignment is left *)
+    let astate_not_equals, non_disj =
+      let<**> astate_not_equals = PulseArithmetic.and_not_equal op1 op2 astate in
+      let astate_not_equals, non_disj =
+        destructor arg ~desc model_data astate_not_equals non_disj
+      in
+      ( List.concat_map astate_not_equals ~f:(fun exec_state_result ->
+            let<*> exec_state = exec_state_result in
+            match exec_state with
+            | ContinueProgram astate_not_equals ->
+                copy_constructor arg other ~desc model_data astate_not_equals
+            | _ ->
+                [Ok exec_state] )
+      , non_disj )
     in
     (astate_equals @ astate_not_equals, non_disj)
 
@@ -817,17 +821,20 @@ module SharedPtr = struct
       else
         PulseArithmetic.and_equal lhs rhs astate >>|| ExecutionDomain.continue |> SatUnsat.to_list
     in
-    let<**> astate = PulseArithmetic.and_not_equal lhs rhs astate in
-    let outcomes, non_disj = destructor arg ~desc model_data astate non_disj in
-    ( self
-      @ List.concat_map outcomes ~f:(fun result ->
-          let<*> state = result in
-          match state with
-          | ContinueProgram astate ->
-              move_constructor this other ~desc model_data astate
-          | _ ->
-              [Ok state] )
-    , non_disj )
+    (* when the two are known to be the same object, only the self-assignment is left *)
+    let moved, non_disj =
+      let<**> astate = PulseArithmetic.and_not_equal lhs rhs astate in
+      let outcomes, non_disj = destructor arg ~desc model_data astate non_disj in
+      ( List.concat_map outcomes ~f:(fun result ->
+            let<*> state = result in
+            match state with
+            | ContinueProgram astate ->
+                move_constructor this other ~desc model_data astate
+            | _ ->
+                [Ok state] )
+      , non_disj )
+    in
+    (self @ moved, non_disj)
 
 
   let reset (FuncArg.{arg_payload= this} as arg) value ~desc : model =
