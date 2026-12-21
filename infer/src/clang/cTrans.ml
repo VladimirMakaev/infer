@@ -4409,9 +4409,13 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
          so translating it where the declaration appears gives the variable its value without
          claiming anything false about when it was assigned.  Without it the fields of a local
          [static constexpr] table read as unknown, while the same table at namespace scope is
-         known through its initializer procedure. *)
+         known through its initializer procedure. The plugin always reports
+         [is_init_expr_cxx11_constant] false, so a [const] scalar is recognised by its integer
+         constant initializer, as for globals. *)
       let is_constant_initialized =
-        vdi.vdi_is_constexpr || (Typ.is_const typ.Typ.quals && vdi.vdi_is_init_expr_cxx11_constant)
+        vdi.vdi_is_constexpr
+        || Typ.is_const typ.Typ.quals
+           && (vdi.vdi_is_init_expr_cxx11_constant || vdi.vdi_is_init_ice)
       in
       (* The initialiser is not translated, but it does read the locals its expression names, on
          whichever pass runs it. Record those reads, or a local a static local's initialiser is the
