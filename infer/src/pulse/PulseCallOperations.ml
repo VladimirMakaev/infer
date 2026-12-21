@@ -1109,6 +1109,58 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
+(* ASSM measurement (local, uncommitted; no behaviour change): how often an alias specialization
+   is skipped because another disjunct of the callee applied. [call_aux] records, for the summary it
+   has just applied, how many of its pre/posts failed on an aliasing contradiction and what they
+   were; [iter_call] reads the record back right after the call. *)
+module AliasSkipMeasure = struct
+  type t =
+    { n_posts: int  (** callee pre/posts in the applied summary *)
+    ; n_found: int  (** pre/posts that failed with [AliasingWithAllAliases] *)
+    ; n_aliasing: int  (** pre/posts that failed with [Aliasing] (unsupported heap path) *)
+    ; failed: string list  (** one tag per failed pre/post: its kind, then m(anifest)/l(atent) *) }
+
+  let empty = {n_posts= 0; n_found= 0; n_aliasing= 0; failed= []}
+
+  let global = AnalysisGlobalState.make_dls ~init:(fun () -> empty)
+
+  let set m = Utils.with_dls global ~f:(fun _ -> m)
+
+  let get () = DLS.get global
+
+  let tag_of_failed (exec : AbductiveDomain.Summary.t ExecutionDomain.base_t) =
+    let kind, summary =
+      match exec with
+      | ContinueProgram s ->
+          ("C", s)
+      | ExceptionRaised s ->
+          ("E", s)
+      | Stopped ((ExitProgram _ | AbortProgram _) as stopped) ->
+          ("X", ExecutionDomain.summary_of_stopped_execution stopped)
+      | Stopped (ConditionalManifestIssue _ as stopped) ->
+          ("M", ExecutionDomain.summary_of_stopped_execution stopped)
+      | Stopped stopped ->
+          ("L", ExecutionDomain.summary_of_stopped_execution stopped)
+    in
+    kind ^ if PulseArithmetic.is_manifest summary then "m" else "l"
+
+
+  let side_dir = lazy (Sys.getenv "ASSM_SIDE_DIR")
+
+  (** one line per event, appended to a per-process file under [$ASSM_SIDE_DIR] when it is set *)
+  let side_line fields =
+    match Lazy.force side_dir with
+    | None ->
+        ()
+    | Some dir -> (
+      try
+        let file = Filename.concat dir (Printf.sprintf "%d.tsv" (Pid.to_int (IUnix.getpid ()))) in
+        let clean s = String.map s ~f:(function '\t' | '\n' | '\r' -> ' ' | c -> c) in
+        Out_channel.with_file ~append:true file ~f:(fun oc ->
+            Out_channel.output_string oc (String.concat ~sep:"\t" (List.map fields ~f:clean) ^ "\n") )
+      with _ -> () )
+end
+
 let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
     callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
@@ -1152,6 +1204,8 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
+  (* ASSM measurement (local, uncommitted) *)
+  let assm = ref {AliasSkipMeasure.empty with n_posts= List.length exec_states_callee} in
   let posts, contradiction =
     List.fold ~init:([], None) exec_states_callee
       ~f:(fun (posts, contradiction) callee_exec_state ->
@@ -1173,6 +1227,21 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           with
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
+              ( match new_contradiction with
+              | Some (PulseInterproc.AliasingWithAllAliases _) ->
+                  let m = !assm in
+                  assm :=
+                    { m with
+                      n_found= m.n_found + 1
+                    ; failed= AliasSkipMeasure.tag_of_failed callee_exec_state :: m.failed }
+              | Some (PulseInterproc.Aliasing _) ->
+                  let m = !assm in
+                  assm :=
+                    { m with
+                      n_aliasing= m.n_aliasing + 1
+                    ; failed= AliasSkipMeasure.tag_of_failed callee_exec_state :: m.failed }
+              | _ ->
+                  () ) ;
               (* couldn't apply pre/post pair *)
               (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
           | Sat post, new_contradiction ->
@@ -1214,6 +1283,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
     | _ ->
         contradiction
   in
+  AliasSkipMeasure.set !assm ;
   (posts, (non_disj, contradiction))
 
 
@@ -1662,12 +1732,90 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         L.d_printfln "no normal post of the constant-evaluated call applies, applying them all" ;
         call_whole_summary () )
   in
+  (* ASSM measurement (local, uncommitted; no behaviour change): classify one application of the
+     callee's summary by the aliasing contradiction it met, count it in Stats and, when
+     $ASSM_SIDE_DIR is set, write one line for it. Kinds: pf = some pre/post applied and the merged
+     contradiction is [AliasingWithAllAliases] (the alias specialization is skipped), pa = the same
+     with [Aliasing] (unsupported path, e.g. an array index), af / aa = nothing applied (today's
+     specialization request / impossible case). *)
+  let assm_specialized = ref Specialization.Pulse.Map.empty in
+  let assm_record ~nth_iteration ~is_pulse_specialization_limit_reached ~specialization
+      already_given res contradiction =
+    let kind, found_aliases =
+      match (res, contradiction) with
+      | _ :: _, Some (PulseInterproc.AliasingWithAllAliases aliases) ->
+          (Some ("pf", 0), Some aliases)
+      | _ :: _, Some (PulseInterproc.Aliasing _) ->
+          (Some ("pa", 1), None)
+      | [], Some (PulseInterproc.AliasingWithAllAliases aliases) ->
+          (Some ("af", 2), Some aliases)
+      | [], Some (PulseInterproc.Aliasing _) ->
+          (Some ("aa", 3), None)
+      | _ ->
+          (None, None)
+    in
+    Option.iter kind ~f:(fun (tag, idx) ->
+        let m = AliasSkipMeasure.get () in
+        Stats.add_pulse_alias_spec_skip idx 1 ;
+        if idx < 2 then (
+          Stats.add_pulse_alias_spec_skip 4 m.n_found ;
+          Stats.add_pulse_alias_spec_skip 5 m.n_aliasing ;
+          if Int.equal idx 1 && m.n_found > 0 then Stats.add_pulse_alias_spec_skip 6 1 ;
+          if is_pulse_specialization_limit_reached then Stats.add_pulse_alias_spec_skip 7 1 ;
+          L.d_printfln
+            "[ASSM] alias specialization skipped: %d pre/post(s) applied, %d failed on found \
+             aliases, %d on unsupported aliasing"
+            (List.length res) m.n_found m.n_aliasing ) ;
+        let f1_key =
+          Option.map found_aliases ~f:(fun found ->
+              let aliases =
+                Option.value_map specialization.Specialization.Pulse.aliases ~default:found
+                  ~f:(fun already -> Specialization.Pulse.Aliases.merge already found )
+              in
+              {specialization with Specialization.Pulse.aliases= Some aliases} )
+        in
+        let b2s b = if b then "1" else "0" in
+        let n_continue =
+          List.count res ~f:(function
+            | Ok (ContinueProgram _) | Recoverable (ContinueProgram _, _) ->
+                true
+            | _ ->
+                false )
+        in
+        let caller = Procdesc.get_proc_name analysis_data.InterproceduralAnalysis.proc_desc in
+        AliasSkipMeasure.side_line
+          [ tag
+          ; Config.results_dir
+          ; Procname.to_unique_id caller
+          ; SourceFile.to_string call_loc.Location.file
+          ; Int.to_string call_loc.Location.line
+          ; Procname.to_unique_id callee_pname
+          ; Int.to_string nth_iteration
+          ; Int.to_string (List.length res)
+          ; Int.to_string n_continue
+          ; Int.to_string m.n_posts
+          ; Int.to_string m.n_found
+          ; Int.to_string m.n_aliasing
+          ; String.concat ~sep:"," (List.rev m.failed)
+          ; b2s is_pulse_specialization_limit_reached
+          ; Int.to_string (Specialization.Pulse.Map.cardinal !assm_specialized)
+          ; Option.value_map f1_key ~default:"-" ~f:(fun k ->
+                b2s (Specialization.Pulse.Map.mem k !assm_specialized) )
+          ; Option.value_map f1_key ~default:"-" ~f:(fun k ->
+                b2s (Specialization.Pulse.Set.mem k already_given) )
+          ; b2s path.PathContext.is_non_disj
+          ; Option.value_map disjunct_limit ~default:"-" ~f:Int.to_string
+          ; Option.value_map f1_key ~default:"-" ~f:(F.asprintf "%a" Specialization.Pulse.pp) ] )
+  in
   let rec iter_call ~max_iteration ~nth_iteration ~is_pulse_specialization_limit_reached
       ?(specialization = Specialization.Pulse.bottom) already_given summary astate =
     L.d_printfln ~color:Orange "iter_call %d" nth_iteration ;
+    AliasSkipMeasure.set AliasSkipMeasure.empty ;
     let summary, (res, non_disj, contradiction) =
       call_keeping_normal_returns specialization summary astate
     in
+    assm_record ~nth_iteration ~is_pulse_specialization_limit_reached ~specialization already_given
+      res contradiction ;
     let needs_aliasing_specialization =
       match (res, contradiction) with
       | [], Some (Aliasing _) ->
@@ -1869,6 +2017,7 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       in
       let max_iteration = Config.pulse_specialization_iteration_limit in
       let already_given = Specialization.Pulse.Set.empty in
+      assm_specialized := summary.PulseSummary.specialized ;
       let res, summary_used, non_disj, contradiction, resolution_status =
         iter_call ~max_iteration ~nth_iteration:0 ~is_pulse_specialization_limit_reached
           already_given summary.PulseSummary.main astate
