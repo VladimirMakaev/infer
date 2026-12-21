@@ -607,9 +607,9 @@ module CFrontend_decl_funct (T : CModule_type.CTranslation) : CModule_type.CFron
             ~f:(fun () -> ignore (CType_decl.add_types_from_decl_to_tenv tenv dec))
             ~recover:(fun () -> ())
             ~pp_context:(fun fmt () ->
-              F.fprintf fmt "Error adding types from decl '%a'"
+              F.fprintf fmt "Error adding types from decl '%a' in file '%a'"
                 (Pp.of_string ~f:Clang_ast_j.string_of_decl)
-                dec ) ;
+                dec SourceFile.pp trans_unit_ctx.CFrontend_config.source_file ) ;
           List.iter ~f:translate method_decls
       | _ ->
           ()

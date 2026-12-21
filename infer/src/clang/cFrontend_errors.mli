@@ -43,4 +43,14 @@ val protect :
   -> pp_context:(Format.formatter -> unit -> unit)
   -> unit
 (** Catch frontend errors in [f] to avoid crashing due to bugs in the frontend. Upon error [recover]
-    is run and [pp_context] is used to provide more info to the user. *)
+    is run and [pp_context] is used to provide more info to the user. Other exceptions are raised
+    again unless [--keep-going]; then the first one of the translation unit, with its context and
+    the backtrace of the raise, is kept in [CFrontend_config.recovered_exception]. *)
+
+val protect_with :
+     keep_going:bool
+  -> f:(unit -> unit)
+  -> recover:(unit -> unit)
+  -> pp_context:(Format.formatter -> unit -> unit)
+  -> unit
+(** [protect] with the given value of [--keep-going], for tests *)

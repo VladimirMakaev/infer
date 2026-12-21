@@ -304,7 +304,13 @@ let capture ~changed_files mode =
   StatsLogging.execute_with_time_logging "capture"
   @@ fun () ->
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"capture" ())) ;
+  let captures =
+    Config.is_originator
+    && ((not (List.is_empty Config.merge_capture)) || match mode with Analyze -> false | _ -> true)
+  in
+  if captures then CaptureErrors.reset () ;
   capture ~changed_files mode ;
+  if captures then CaptureErrors.warn_if_any () ;
   log_db_size_mb CaptureDatabase CaptureDB Capture "capture_db_size_mb" ;
   PerfEvent.(log (fun logger -> log_end_event logger ()))
 

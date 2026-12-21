@@ -143,6 +143,8 @@ let merge_captured_targets ~root =
   TenvMerger.wait tenv_merger_child ;
   (* wait until forked process is done to avoid racing on the stats file *)
   merge_captured_stats infer_deps_file ;
+  Utils.fold_infer_deps infer_deps_file ~root:Config.project_root ~init:() ~f:(fun () results_dir ->
+      CaptureErrors.merge ~from_results_dir:results_dir ) ;
   let targets_num =
     let counter = ref 0 in
     let incr_counter _line = incr counter in

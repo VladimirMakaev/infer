@@ -35,7 +35,9 @@ let setup () =
              )
       then (
         AnalysisDependencyGraph.store_previous_schedule_if_needed () ;
-        ResultsDir.remove_results_dir () ) ;
+        ResultsDir.remove_results_dir () ;
+        (* left by [remove_results_dir], e.g. for cached captures; never raises *)
+        CaptureErrors.reset () ) ;
       ResultsDir.create_results_dir () ;
       if
         Config.is_originator && (not Config.continue_capture)

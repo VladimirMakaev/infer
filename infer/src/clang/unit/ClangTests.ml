@@ -40,6 +40,61 @@ let truncated_large_token _ =
       OUnit2.assert_raises Bi_inbuf.End_of_input (fun () -> ignore (Bi_inbuf.read input 70001)) )
 
 
+(* the frontend sets the stack limit to 1 GiB, unless the parameters of the OCaml runtime set it *)
+let stack_limit _ =
+  let control = Gc.get () in
+  let get () = (Gc.get ()).stack_limit in
+  let lower () = Gc.set {(Gc.get ()) with stack_limit= Capture.stack_limit_words / 2} in
+  let assert_limit ~msg expected =
+    OUnit2.assert_equal ~msg ~printer:Int.to_string expected (get ())
+  in
+  Exn.protect
+    ~finally:(fun () -> Gc.set control)
+    ~f:(fun () ->
+      OUnit2.assert_equal ~printer:Int.to_string (1 lsl 30)
+        (Capture.stack_limit_words * Sys.word_size_in_bits / 8) ;
+      List.iter [None; Some ""; Some "b"; Some "s=4M,b=1"; Some "b,v=0x400"]
+        ~f:(fun runtime_param ->
+          lower () ;
+          Capture.set_stack_limit ~runtime_param ;
+          assert_limit ~msg:(Option.value runtime_param ~default:"unset") Capture.stack_limit_words ) ;
+      List.iter ["l=8M"; "b,l=8M"; "s=4M,l=8M,b"] ~f:(fun param ->
+          lower () ;
+          Capture.set_stack_limit ~runtime_param:(Some param) ;
+          assert_limit ~msg:param (Capture.stack_limit_words / 2) ) )
+
+
+(* raises itself, so that the raise is a frame of this function even after a tail call *)
+let[@inline never] translate_and_raise () = raise (Failure "controlled raise")
+
+(* a controlled raise in a protected translation: with keep-going the failure is recovered and kept
+   with its context and the frame of the raise; without, the exception goes through *)
+let protect_recovers _ =
+  Stdlib.Printexc.record_backtrace true ;
+  CFrontend_config.reset_global_state () ;
+  let recovered = ref false in
+  let protect ~keep_going =
+    CFrontend_errors.protect_with ~keep_going ~f:translate_and_raise
+      ~recover:(fun () -> recovered := true)
+      ~pp_context:(fun fmt () -> Format.pp_print_string fmt "translating f in file a.c")
+  in
+  protect ~keep_going:true ;
+  OUnit2.assert_bool "recovered with keep-going" !recovered ;
+  ( match !CFrontend_config.recovered_exception with
+  | None ->
+      OUnit2.assert_failure "the recovered exception was not kept"
+  | Some failure ->
+      List.iter ["translating f in file a.c"; "controlled raise"; "translate_and_raise"]
+        ~f:(fun expected ->
+          OUnit2.assert_bool
+            (Printf.sprintf "%S does not contain %S" failure expected)
+            (String.is_substring failure ~substring:expected) ) ) ;
+  recovered := false ;
+  OUnit2.assert_raises (Failure "controlled raise") (fun () -> protect ~keep_going:false) ;
+  OUnit2.assert_bool "recovered without keep-going" (not !recovered) ;
+  CFrontend_config.reset_global_state ()
+
+
 let with_argfile args f =
   let filename = Stdlib.Filename.temp_file "clang_arguments" ".rsp" in
   Exn.protect
@@ -442,6 +497,8 @@ let tests =
   ; "biniou_input"
     >::: [ "growth_preserves_bytes" >:: buffer_growth
          ; "truncated_large_token" >:: truncated_large_token ]
+  ; "frontend_stack_limit" >::: ["set_unless_runtime_param" >:: stack_limit]
+  ; "frontend_errors" >::: ["protect_recovers" >:: protect_recovers]
   ; "clang_command_args"
     >::: [ "direct_pair" >:: direct_pair
          ; "contained_pair" >:: contained_pair

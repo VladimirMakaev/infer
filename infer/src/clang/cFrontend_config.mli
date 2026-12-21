@@ -120,4 +120,8 @@ val procedures_attempted : int ref
 
 val procedures_failed : int ref
 
+val recovered_exception : string option ref
+(** the first exception other than the known limitations of the frontend that [--keep-going]
+    recovered from in the current translation unit, with its context and backtrace *)
+
 val reset_global_state : unit -> unit

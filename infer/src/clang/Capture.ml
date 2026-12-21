@@ -48,7 +48,26 @@ let init_global_state_for_capture_and_linters source_file =
   CFrontend_config.reset_global_state ()
 
 
+(* 1 GiB, the default of OCaml 5 *)
+let stack_limit_words = (1 lsl 30) / (Sys.word_size_in_bits / 8)
+
+let set_stack_limit ~runtime_param =
+  (* the runtime reads [l] at the start of any of the comma-separated parameters *)
+  let sets_stack_limit param =
+    String.split param ~on:',' |> List.exists ~f:(String.is_prefix ~prefix:"l")
+  in
+  if not (Option.exists runtime_param ~f:sets_stack_limit) then
+    let control = Gc.get () in
+    if control.stack_limit <> stack_limit_words then
+      Gc.set {control with stack_limit= stack_limit_words}
+
+
 let run_clang_frontend ?target ast_source =
+  (* the AST reader and the translation of statements recurse once per level of nesting in the code:
+     do not depend on the stack limit Infer was built with *)
+  set_stack_limit
+    ~runtime_param:
+      (match Sys.getenv "OCAMLRUNPARAM" with Some _ as p -> p | None -> Sys.getenv "CAMLRUNPARAM") ;
   let init_time = Mtime_clock.counter () in
   let print_elapsed () =
     L.(debug Capture Quiet) "Elapsed: %a.@\n" Mtime.Span.pp (Mtime_clock.count init_time)
@@ -102,7 +121,12 @@ let run_clang_frontend ?target ast_source =
   L.(debug Capture Medium)
     "Start %s the AST of %a@\n" Config.clang_frontend_action_string pp_ast_filename ast_source ;
   (* run callbacks *)
-  if Config.capture then CFrontend.do_source_file trans_unit_ctx ast_decl ;
+  if Config.capture then (
+    CFrontend.do_source_file trans_unit_ctx ast_decl ;
+    (* with --keep-going, the translation drops the code that raised and goes on *)
+    Option.iter
+      !CFrontend_config.recovered_exception
+      ~f:(CaptureErrors.record trans_unit_ctx.CFrontend_config.source_file) ) ;
   L.(debug Capture Medium)
     "End %s the AST of file %a... OK!@\n" Config.clang_frontend_action_string pp_ast_filename
     ast_source ;
@@ -117,15 +141,26 @@ let run_clang_frontend ?target ast_source =
   PerfEvent.(log (fun logger -> PerfEvent.log_end_event logger ()))
 
 
-let handle_capture_exception exc backtrace =
+(** [backtrace] is the one of the raise, which names the code that failed *)
+let handle_capture_exception ~source exc backtrace =
   if not Config.keep_going then Stdlib.Printexc.raise_with_backtrace exc backtrace ;
-  L.internal_error "ERROR RUNNING CAPTURE: %a@\n%s@\n" Exn.pp exc
-    (Stdlib.Printexc.raw_backtrace_to_string backtrace)
+  let failure =
+    Format.asprintf "%a@\n%s" Exn.pp exc (Stdlib.Printexc.raw_backtrace_to_string backtrace)
+  in
+  L.internal_error "ERROR RUNNING CAPTURE of %a: %s@\n" SourceFile.pp source failure ;
+  CaptureErrors.record source failure
 
 
-let run_and_validate_clang_frontend ast_source =
-  try run_clang_frontend ast_source
-  with exc -> handle_capture_exception exc (Stdlib.Printexc.get_raw_backtrace ())
+let run_and_validate_clang_frontend ast_file =
+  try run_clang_frontend (`File ast_file)
+  with exc ->
+    let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+    let source =
+      match ast_file with
+      | `Biniou path | `Yojson path ->
+          SourceFile.create ~check_abs_path:false path
+    in
+    handle_capture_exception ~source exc backtrace
 
 
 let run_clang_read_result clang_command read =
@@ -212,7 +247,7 @@ let cc1_capture clang_cmd =
   else
     match Config.clang_ast_file with
     | Some fname ->
-        run_and_validate_clang_frontend (`File fname)
+        run_and_validate_clang_frontend fname
     | None -> (
         (* the unit's target as Infer's clang sees it, for the summary export, probed only with
            --summary-export-target; when it is not probed or cannot be read the unit is captured all
@@ -228,7 +263,8 @@ let cc1_capture clang_cmd =
         | Ok () ->
             ()
         | Error (exc, backtrace) ->
-            handle_capture_exception exc backtrace )
+            let source = SourceFile.from_abs_path ~warn_on_error:false source_path in
+            handle_capture_exception ~source exc backtrace )
 
 
 let capture clang_cmd =

@@ -13,5 +13,10 @@
       "command" : "clang -c syntax_error.c",
       "directory" : "%pwd%/../codetoanalyze/clang_compilation_db_failures",
       "file" : "syntax_error.c"
+   },
+   {
+      "command" : "clang -c deep_nesting.c",
+      "directory" : "%pwd%/../codetoanalyze/clang_compilation_db_failures",
+      "file" : "deep_nesting.c"
    }
 ]

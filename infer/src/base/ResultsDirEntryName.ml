@@ -22,6 +22,7 @@ type id =
   | CaptureDBShm
   | CaptureDBWal
   | CaptureDependencies
+  | CaptureErrors
   | ChangedFunctions
   | DBLock
   | Debug
@@ -113,6 +114,11 @@ let of_id = function
       file "capture.db-wal" ~keep_before_incremental_analysis:()
   | CaptureDependencies ->
       file infer_deps_file_name ~keep_before_incremental_analysis:()
+  | CaptureErrors ->
+      (* kept before a new capture too, which resets it with [CaptureErrors.reset] instead: a
+         failure to remove it must not stop the capture *)
+      directory "capture_errors" ~keep_before_incremental_analysis:()
+        ~keep_before_caching_capture:() ~keep_before_new_capture:()
   | ChangedFunctions ->
       file "changed_functions.json" ~keep_before_caching_capture:()
   | DBLock ->

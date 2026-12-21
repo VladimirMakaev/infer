@@ -123,10 +123,13 @@ let procedures_attempted = ref 0
 
 let procedures_failed = ref 0
 
+let recovered_exception = ref None
+
 let reset_global_state () =
   enum_map := ClangPointers.Map.empty ;
   global_translation_unit_decls := [] ;
   log_out := Format.std_formatter ;
   sil_types_map := Clang_ast_extend.TypePointerMap.empty ;
   procedures_attempted := 0 ;
-  procedures_failed := 0
+  procedures_failed := 0 ;
+  recovered_exception := None
