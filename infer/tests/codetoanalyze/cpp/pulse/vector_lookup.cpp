@@ -412,3 +412,18 @@ void foreign_allocator_changes_string_bad() {
   }
 }
 }  // namespace vector_lookup
+
+#if __cplusplus >= 201703L
+#include <optional>
+
+namespace vector_lookup {
+// std::optional<short> is trivially copyable: deleting it runs the model of its trivial
+// destructor, and no code of the program, so the registration is still known
+void registered_then_delete_trivial_optional_ok(std::optional<short>* o) {
+  Registry r;
+  r.add("first");
+  delete o;
+  r.find("first")->value = 1;
+}
+}  // namespace vector_lookup
+#endif

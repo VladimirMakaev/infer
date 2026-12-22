@@ -188,6 +188,7 @@ let call ?(optional_value_caught = false) ~object_name ~method_name ~parameters 
         { analysis_data
         ; dispatch_call_eval_args= unsupported_call
         ; has_model= (fun _ _ _ -> false)
+        ; trivial_destructor_model= (fun _ _ -> None)
         ; path= Path.initial
         ; callee_procname= callee
         ; location
@@ -337,6 +338,7 @@ let operation json state =
       { analysis_data
       ; dispatch_call_eval_args= unsupported_call
       ; has_model= (fun _ _ _ -> false)
+      ; trivial_destructor_model= (fun _ _ -> None)
       ; path= Path.initial
       ; callee_procname= Procname.from_string_c_fun "__delete"
       ; location

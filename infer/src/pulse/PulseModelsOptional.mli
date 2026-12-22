@@ -6,6 +6,11 @@
  *)
 
 open! IStd
+open PulseBasicInterface
 open PulseModelsImport
 
 val matchers : matcher list
+
+val trivial_destructor : Typ.Name.t -> ValueOrigin.t FuncArg.t -> model option
+(** the model of the trivial destructor of [std::optional<T>] for a value type [T], which ends the
+    lifetime of the contained object *)

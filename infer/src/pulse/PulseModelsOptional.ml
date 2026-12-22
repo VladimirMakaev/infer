@@ -538,6 +538,82 @@ let destruct FuncArg.{arg_payload= this; typ} ~desc : model =
       (Basic.ok_continue astate, non_disj)
 
 
+let std_optional = QualifiedCppName.Match.of_fuzzy_qual_names ["std::optional"]
+
+(* the type of the contained object of a [std::optional] of a value type; a reference [T] binds an
+   object outside the optional, and [std::optional] accepts no reference before C++26 *)
+let std_optional_value_type (typ : Typ.t) =
+  match typ.desc with
+  | Tstruct (CppClass {name; template_spec_info= Template {args= [TType contained]}})
+    when QualifiedCppName.Match.match_qualifiers std_optional name
+         && not (Typ.is_reference contained) ->
+      Some contained
+  | _ ->
+      None
+
+
+(* The subobjects of an object are its fields and array elements. The fields that models add to an
+   object to keep its state may lead to memory shared with other objects instead: the copies of an
+   iterator of a vector share the cell holding its position. *)
+let is_subobject_access : Access.t -> bool = function
+  | FieldAccess field ->
+      not (Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class)
+  | ArrayAccess _ ->
+      true
+  | Dereference ->
+      false
+
+
+(* The contained object lives in the storage of the optional and its lifetime ends with it, as
+   does that of the contained object of a contained optional. This only invalidates that storage,
+   the contained object and its subobjects: it reads nothing, so that it neither reports nor
+   requires in a summary that these objects are live. The program may have ended their lifetime
+   already, which the trivial destructor does not repeat; the invalidation recorded then stays, as
+   the first one recorded on an address is kept.
+
+   This is only done when the optional is known to be engaged: the value of an empty optional may be
+   that of another optional, as an empty copy shares the value of its source (see
+   [copy_assignment]). The fields of the optional are not materialised either, so that a procedure
+   that does not know whether the optional is engaged, such as a function deleting its parameter,
+   neither changes nor requires anything of it in its summary. *)
+let rec end_contained_lifetime path location ~desc optional contained astate =
+  match post_fields optional astate with
+  | Some ((value, value_hist), (flag, _)) when is_known_engaged flag astate -> (
+      let hist = Hist.add_call path location desc value_hist in
+      let storage =
+        AbductiveDomain.reachable_addresses_from ~edge_filter:is_subobject_access (Seq.return value)
+          astate `Post
+      in
+      let astate =
+        AbstractValue.Set.fold
+          (fun addr astate ->
+            PulseOperations.invalidate path UntraceableAccess location CppDelete (addr, hist) astate )
+          storage astate
+      in
+      match std_optional_value_type contained with
+      | Some inner ->
+          end_contained_lifetime path location ~desc (value, hist) inner astate
+      | None ->
+          astate )
+  | _ ->
+      astate
+
+
+(* The destructor of [std::optional<T>] is trivial when [T] is trivially destructible, as it is when
+   the optional is trivially copyable, the only case where [Basic.call_destructor] asks for this
+   model. It runs no code but ends the lifetime of the contained object. *)
+let trivial_destructor class_name FuncArg.{arg_payload= this} =
+  Option.map
+    (std_optional_value_type (Typ.mk_struct class_name))
+    ~f:(fun contained : model ->
+      fun {path; location} astate non_disj ->
+       let astate =
+         end_contained_lifetime path location ~desc:"std::optional::~optional()"
+           (ValueOrigin.addr_hist this) contained astate
+       in
+       (Basic.ok_continue astate, non_disj) )
+
+
 let forwarded_types ~in_place callee args =
   let formals =
     IRAttributes.load_formal_types callee |> fun xs -> List.drop xs (if in_place then 2 else 1)

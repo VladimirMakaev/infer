@@ -27,19 +27,20 @@ type model_data =
       -> Procname.t option
       -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
   ; has_model: Tenv.t -> Procname.t -> ValueOrigin.t FuncArg.t list -> bool
+  ; trivial_destructor_model: Typ.Name.t -> ValueOrigin.t FuncArg.t -> model option
   ; path: PathContext.t
   ; callee_procname: Procname.t
   ; location: Location.t
   ; ret: Ident.t * Typ.t
   ; call_flags: CallFlags.t }
 
-type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
-
-type model =
+and model =
      model_data
   -> AbductiveDomain.t
   -> NonDisjDomain.t
   -> ExecutionDomain.t AccessResult.t list * NonDisjDomain.t
+
+type model_no_non_disj = model_data -> AbductiveDomain.t -> ExecutionDomain.t AccessResult.t list
 
 type matcher = (Tenv.t * Procname.t, model, ValueOrigin.t) ProcnameDispatcher.Call.matcher
 
@@ -314,19 +315,31 @@ module Basic = struct
 
 
   let call_destructor ({FuncArg.arg_payload= _; exp; typ} as deleted_arg) : model =
-   fun ({analysis_data; dispatch_call_eval_args; path; location; ret} : model_data) astate
-       non_disj ->
+   fun ( {analysis_data; dispatch_call_eval_args; trivial_destructor_model; path; location; ret} as
+         model_data ) astate non_disj ->
     (* TODO: lookup dynamic type; currently not set in C++, should update model of [new] *)
     match typ.Typ.desc with
     | Typ.Tptr (({desc= Tstruct class_name} as class_typ), _)
-      when Tenv.is_trivially_copyable analysis_data.tenv class_typ ->
-        (* a trivially copyable class has a trivial destructor, which does nothing. The type
-           environment still lists it, but the frontend translates no body for it, so dispatching
-           it would be an unknown call: its havoc would release what the object points to (e.g.
-           the [FILE] of a [std::unique_ptr<FILE>] or the members of a plain struct) and hide
-           their leaks *)
-        Logging.d_printfln "Trivial destructor for class %a, not called@\n" Typ.Name.pp class_name ;
-        (ok_continue astate, non_disj)
+      when Tenv.is_trivially_copyable analysis_data.tenv class_typ -> (
+      (* a trivially copyable class has a trivial destructor, which does nothing. The type
+         environment still lists it, but the frontend translates no body for it, so dispatching it
+         would be an unknown call: its havoc would release what the object points to (e.g. the
+         [FILE] of a [std::unique_ptr<FILE>] or the members of a plain struct) and hide their
+         leaks. Only a model of the class can stand for it, and it is run here and nothing else:
+         the models that the configuration adds for the functions of the program, such as
+         [--pulse-model-free-pattern], do not apply to code that does not exist. *)
+      match trivial_destructor_model class_name deleted_arg with
+      | None ->
+          Logging.d_printfln "Trivial destructor for class %a, not called@\n" Typ.Name.pp class_name ;
+          (ok_continue astate, non_disj)
+      | Some model ->
+          Logging.d_printfln "Trivial destructor for class %a, modelled@\n" Typ.Name.pp class_name ;
+          if Config.pulse_test_observability then
+            PulseTestObservability.call
+              ~caller:(Procdesc.get_proc_name analysis_data.proc_desc)
+              ~callee:(Tenv.find_cpp_destructor analysis_data.tenv class_name)
+              ~loc:location ~route:"model" ~reason:"selected_model" ;
+          model model_data astate non_disj )
     | Typ.Tptr ({desc= Tstruct class_name}, _) -> (
       match Tenv.find_cpp_destructor analysis_data.tenv class_name with
       | None ->
