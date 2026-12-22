@@ -1209,8 +1209,8 @@ end = struct
                         (* [v1 = v1'] should always be true since we found [l1=v1'+c1'] is the
                            occurrences of [v1] but sanity check *)
                         if Var.equal v1' v1 then
-                          (* doesn't matter to the modulo if we take [z1'] or [-z1'] *)
-                          Some (Term.Linear l1, z1')
+                          (* [l1 = v1 + z1'] so [t1 = v1 = l1 + (-z1')] *)
+                          Some (Term.Linear l1, Z.neg z1')
                         else None )
                 | None ->
                     Seq.empty )
@@ -1226,17 +1226,33 @@ end = struct
               | Some v2' -> (
                 match get_var_as_int phi v2' with
                 | Some z'' ->
-                    (* [(t'+z') mod z2 = z] and [t' mod z2 = z''] so [(z'' + z') mod z2 = z]; if not
-                       then we found a contradiction *)
-                    Debug.p "found %a->%a@\n" (Term.pp Var.pp) simpler_modulo_t Z.pp_print z ;
-                    if Z.(equal ((z' + z'') mod z2) z) then Sat true
+                    (* [t1 = t'+z'] and [t' mod z2 = z''], and we are adding [t1 mod z2 = z].
+                       [mod] is the truncated remainder (it takes the sign of the dividend), so
+                       [t1] is congruent to [z''+z'] but its remainder need not be
+                       [(z''+z') mod z2]: if [t' mod 3 = 2] then [(t'-4) mod 3] is [-2] for [t'=2]
+                       and [1] for [t'=8]. It is the non-negative representative of the class when
+                       [t1>=0] is known ([z''>0] gives [t'>=z''], so [z''+z'>=0] suffices), the
+                       non-positive one when [t1<=0] is known, and either one otherwise. *)
+                    Debug.p "found %a->%a@\n" (Term.pp Var.pp) simpler_modulo_t Z.pp_print z'' ;
+                    let a = Z.(z'' + z') in
+                    let non_neg = Z.(erem a (abs z2)) in
+                    let non_pos = if Z.(equal non_neg zero) then Z.zero else Z.(non_neg - abs z2) in
+                    let possible =
+                      if Z.(gt z'' zero && geq a zero) then [non_neg]
+                      else if Z.(lt z'' zero && leq a zero) then [non_pos]
+                      else [non_neg; non_pos]
+                    in
+                    if List.mem possible z ~equal:Z.equal then
+                      (* a tautology only if [z] is the one possible remainder *)
+                      Sat (List.for_all possible ~f:(Z.equal z))
                     else
                       Unsat
                         { reason=
                             (fun () ->
-                              F.asprintf "adding %a=%a when we knew %a=%a and (%a+%a) mod %a ≠ %a"
-                                (Term.pp Var.pp) t Z.pp_print z (Term.pp Var.pp) t' Z.pp_print z
-                                Z.pp_print z' Z.pp_print z'' Z.pp_print z2 Z.pp_print z )
+                              F.asprintf "adding %a=%a when we knew %a=%a: %a mod %a is one of %a"
+                                (Term.pp Var.pp) t Z.pp_print z (Term.pp Var.pp) simpler_modulo_t
+                                Z.pp_print z'' (Term.pp Var.pp) t1 Z.pp_print z2
+                                (Pp.seq ~sep:"," Z.pp_print) possible )
                         ; source= __POS__ }
                 | None ->
                     Debug.p "found %a->%a but not an int@\n" (Term.pp Var.pp) simpler_modulo_t

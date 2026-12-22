@@ -992,6 +992,63 @@ let%test_module "modulo" =
     let%expect_test _ =
       test (y = (x - i 3) mod i 3 && x mod i 3 <> y) ;
       [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* [mod] is truncated remainder: [x=3] satisfies this one, [x=0] gives [-1] instead of [2] *)
+    let%expect_test _ =
+      test (x mod i 3 = i 0 && (x - i 1) mod i 3 = i 2) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = v7+1 ∧ v6 = 0 ∧ v8 = 2
+             && term_eqs: 0=v6∧2=v8∧[v7+1]=x∧(v7 mod 3)=v8∧([v7+1] mod 3)=v6
+             && intervals: v6=0 ∧ v8=2
+        |}]
+
+
+    (* [x-1] is congruent to [2] modulo [3] whatever its sign *)
+    let%expect_test _ =
+      test (x mod i 3 = i 0 && (x - i 1) mod i 3 = i 1) ;
+      [%expect
+        {| UNSAT: adding (v7 mod 3)=1 when we knew ([v7+1] mod 3)=0: v7 mod 3 is one of 2,-1 |}]
+
+
+    (* [x mod 5 = 4] implies [x>=4] so [x-3] is positive and its remainder is [1], never [-4] *)
+    let%expect_test _ =
+      test (x mod i 5 = i 4 && (x - i 3) mod i 5 = i (-4)) ;
+      [%expect
+        {| UNSAT: adding (v7 mod 5)=-4 when we knew ([v7+3] mod 5)=4: v7 mod 5 is one of 1 |}]
+
+
+    (* [x=4] *)
+    let%expect_test _ =
+      test (x mod i 5 = i 4 && (x - i 3) mod i 5 = i 1) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = v7+3 ∧ v6 = 4 ∧ v8 = 1
+             && term_eqs: 1=v8∧4=v6∧[v7+3]=x∧(v7 mod 5)=v8∧([v7+3] mod 5)=v6
+             && intervals: v6=4 ∧ v8=1
+        |}]
+
+
+    (* the other way round: [x=-2] satisfies this one, [x=1] gives [1] instead of [-2] *)
+    let%expect_test _ =
+      test ((x - i 1) mod i 3 = i 0 && x mod i 3 = i (-2)) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = v6+1 ∧ v7 = 0 ∧ v8 = -2
+             && term_eqs: (-2)=v8∧0=v7∧[v6+1]=x∧(v6 mod 3)=v7∧([v6+1] mod 3)=v8
+             && intervals: v7=0 ∧ v8=-2
+        |}]
+
+
+    (* [(x-1) mod 3 = 2] implies [x>=3] so [x mod 3] is [0] *)
+    let%expect_test _ =
+      test ((x - i 1) mod i 3 = i 2 && x mod i 3 = i 1) ;
+      [%expect
+        {| UNSAT: adding ([v6+1] mod 3)=1 when we knew (v6 mod 3)=2: [v6+1] mod 3 is one of 0 |}]
   end )
 
 
