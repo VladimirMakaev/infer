@@ -4993,6 +4993,67 @@ let folly_co_yield_co_error : model =
   start_named_model "folly::coro::detail::*::yield_value(folly::coro::co_error)" @@ fun () -> throw
 
 
+(* folly's executor keep-alive token keeps the executor pointer and two flag bits in one word,
+   [storage_], and [get()] masks the flags off: [storage_ & kExecutorMask]. A token gets an
+   executor only from the private constructor [ExecutorKeepAlive(executor, flags)], which stores
+   [executor | flags]. Its callers pass flags with no pointer bits (0, the dummy flag, or another
+   token's word masked with [kFlagMask]), and an executor is polymorphic, so its address has its
+   two low bits clear. Hence [get()] is exactly [executor]. Pulse cannot derive that, since it
+   knows no bit identity between [|] and [&], so a token made from a checked executor could still
+   have a null [get()]. [copy()], which returns an empty token for a null [get()], was then
+   reported as handing back a token that is dereferenced.
+
+   The model stores the same word and records [storage_ & kExecutorMask == executor]. The mask is
+   the constant the frontend produces for [kExecutorMask]. Whether [executor] is null is decided
+   as the constructor's own code decides it. Its [assert(executor)] stops a null executor only
+   when assertions are compiled in. In release builds it compiles out, and folly's converting move
+   hands the constructor the null [get()] of an empty token. Otherwise nullness comes from the
+   callers' checks, such as the one at the start of [getKeepAliveToken]. [operator bool] still
+   tests the whole word, so an alias of an empty token, whose word [get_alias()] sets to 2, is
+   true while [get()] is null. A token whose origin Pulse does not see can be such an alias, so
+   its copy may be empty. *)
+module ExecutorKeepAlive = struct
+  let executor_mask = IntLit.lognot (IntLit.of_int 3)
+
+  (* Whether the constructor's body has its assertions compiled in. The frontend turns a failing
+     glibc or Darwin assertion into an infeasible branch, [PRUNE(0, true)], or into a call to
+     [__infer_fail] when it reports custom errors. Other C libraries call a function declared not
+     to return. [NDEBUG] holds for a whole translation unit, so then [assert(executor)] is there
+     too. Without the body, nothing is assumed, as for an unknown call. *)
+  let constructor_asserts callee_procname =
+    let fails (instr : Sil.instr) =
+      match instr with
+      | Prune (Const (Cint zero), _, true, Ik_land_lor) ->
+          IntLit.iszero zero
+      | Call (_, Const (Cfun callee), _, _, _) ->
+          Procname.equal callee BuiltinDecl.__infer_fail
+          || Option.exists (IRAttributes.load callee) ~f:(fun (attrs : ProcAttributes.t) ->
+              attrs.is_no_return )
+      | _ ->
+          false
+    in
+    Option.exists (Procdesc.load callee_procname) ~f:(fun proc_desc ->
+        Procdesc.fold_instrs proc_desc ~init:false ~f:(fun found _node instr ->
+            found || fails instr ) )
+
+
+  let constructor_with_flags this executor flags : model =
+    let open PulseModelsDSL.Syntax in
+    start_named_model "folly::ExecutorKeepAlive::ExecutorKeepAlive(executor, flags)"
+    @@ fun () ->
+    let* {callee_procname} = get_data in
+    match Procname.get_class_type_name callee_procname with
+    | None ->
+        (* a constructor always has a class *)
+        ret ()
+    | Some class_name ->
+        let* () = if constructor_asserts callee_procname then prune_ne_zero executor else ret () in
+        let* storage = binop BOr executor flags in
+        let* () = store_field ~ref:this (Fieldname.make class_name "storage_") storage in
+        let* pointer = binop_int BAnd storage executor_mask in
+        and_eq pointer executor
+end
+
 (* Whether some disjunct of the callee's own summary can return null.
 
    The list says a function MAY return null; a callee Pulse could analyse has already answered
@@ -6225,6 +6286,9 @@ let simple_matchers =
     ; -"folly" &:: "detail" &:: "TryBase" &:: "TryBase"
       &++> Basic.unknown_call "folly::detail::TryBase::TryBase"
       |> with_non_disj
+    ; (* the private constructor is the only one with three arguments: this, executor, flags *)
+      -"folly" &:: "ExecutorKeepAlive" &:: "ExecutorKeepAlive" <>$ capt_arg_payload
+      $+ capt_arg_payload $+ capt_arg_payload $--> ExecutorKeepAlive.constructor_with_flags
     ; -"folly" &:: "Expected" &:: "hasValue"
       &--> Basic.nondet ~desc:"folly::Expected::hasValue()"
       |> with_non_disj
