@@ -10,6 +10,12 @@ open! IStd
 val is_stack_exp : Exp.t -> BufferOverrunDomain.Mem.t -> bool
 (** Check if an expression is a stack variable such as [n$0] or local variable for C array *)
 
+val is_row_of_array_with_decayed_type : typ:Typ.t -> Exp.t -> BufferOverrunDomain.Mem.t -> bool
+(** Whether [exp] is a row [a[i]...[j]] of a global or local array [a] and [typ], its type, is the
+    type the row decays to, a pointer to its first element, or a reference to the row. The frontend
+    writes [&a[i]] as [a[i]] too, but with the type of [&a[i]], converted to [void*], or under a
+    cast. *)
+
 val eval :
   ?typ:Typ.t -> IntegerWidths.t -> Exp.t -> BufferOverrunDomain.Mem.t -> BufferOverrunDomain.Val.t
 (** Evalute an expression, of type [typ] if known *)

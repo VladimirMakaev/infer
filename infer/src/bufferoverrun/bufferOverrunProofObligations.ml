@@ -217,6 +217,15 @@ module ArrayAccessCondition = struct
       (ItvPure.make_non_negative c.size)
 
 
+  (* A row index has words of its own: the error log keeps one report per description and location,
+     and a call may also access the row it is given, as [strcpy] writes into it. *)
+  let pp_row_description : markup:bool -> F.formatter -> t -> unit =
+   fun ~markup fmt c ->
+    F.fprintf fmt "Row index: %a Rows: %a" (ItvPure.pp_mark ~markup) (ItvPure.plus c.offset c.idx)
+      (ItvPure.pp_mark ~markup)
+      (ItvPure.make_non_negative c.size)
+
+
   let make : offset:ItvPure.t -> idx:ItvPure.t -> size:ItvPure.t -> last_included:bool -> t option =
    fun ~offset ~idx ~size ~last_included ->
     if ItvPure.is_invalid offset || ItvPure.is_invalid idx || ItvPure.is_invalid size then None
@@ -572,12 +581,22 @@ module Condition = struct
     | AllocSize of AllocSizeCondition.t
     | ArrayAccess of ArrayAccessCondition.t
     | BinaryOperation of BinaryOperationCondition.t
+    | RowIndex of ArrayAccessCondition.t
+        (** the index of a row of a global or local array that decays to a pointer as it is passed
+            to a function (see [BufferOverrunChecker]); kept apart from [ArrayAccess] so that a row
+            index and an access, maybe of another array, are never merged, and described in words of
+            its own so that their reports are not merged either *)
   [@@deriving compare, equal]
 
   type view =
     | VAllocSize of {length: ItvPure.t; can_be_zero: bool}
     | VArrayAccess of
-        {offset: ItvPure.t; idx: ItvPure.t; size: ItvPure.t; last_included: bool; void_ptr: bool}
+        { offset: ItvPure.t
+        ; idx: ItvPure.t
+        ; size: ItvPure.t
+        ; last_included: bool
+        ; void_ptr: bool
+        ; row: bool }
     | VBinaryOperation of
         {binop: [`Plus | `Minus | `Mult]; typ: Typ.ikind; lhs: ItvPure.t; rhs: ItvPure.t}
 
@@ -585,7 +604,9 @@ module Condition = struct
     | AllocSize {AllocSizeCondition.length; can_be_zero} ->
         VAllocSize {length; can_be_zero}
     | ArrayAccess {ArrayAccessCondition.offset; idx; size; last_included; void_ptr} ->
-        VArrayAccess {offset; idx; size; last_included; void_ptr}
+        VArrayAccess {offset; idx; size; last_included; void_ptr; row= false}
+    | RowIndex {ArrayAccessCondition.offset; idx; size; last_included; void_ptr} ->
+        VArrayAccess {offset; idx; size; last_included; void_ptr; row= true}
     | BinaryOperation {BinaryOperationCondition.binop; typ; lhs; rhs} ->
         let binop =
           match binop with
@@ -605,10 +626,12 @@ module Condition = struct
 
   let make_binary_operation = Option.map ~f:(fun c -> BinaryOperation c)
 
+  let make_row_index = Option.map ~f:(fun c -> RowIndex c)
+
   let get_symbols = function
     | AllocSize c ->
         AllocSizeCondition.get_symbols c
-    | ArrayAccess c ->
+    | ArrayAccess c | RowIndex c ->
         ArrayAccessCondition.get_symbols c
     | BinaryOperation c ->
         BinaryOperationCondition.get_symbols c
@@ -621,13 +644,15 @@ module Condition = struct
         ArrayAccessCondition.subst eval_sym c |> make_array_access
     | BinaryOperation c ->
         BinaryOperationCondition.subst eval_sym c |> make_binary_operation
+    | RowIndex c ->
+        ArrayAccessCondition.subst eval_sym c |> make_row_index
 
 
   let have_similar_bounds c1 c2 =
     match (c1, c2) with
     | AllocSize c1, AllocSize c2 ->
         AllocSizeCondition.have_similar_bounds c1 c2
-    | ArrayAccess c1, ArrayAccess c2 ->
+    | ArrayAccess c1, ArrayAccess c2 | RowIndex c1, RowIndex c2 ->
         ArrayAccessCondition.have_similar_bounds c1 c2
     | BinaryOperation c1, BinaryOperation c2 ->
         BinaryOperationCondition.have_similar_bounds c1 c2
@@ -636,7 +661,7 @@ module Condition = struct
 
 
   let has_infty = function
-    | ArrayAccess c ->
+    | ArrayAccess c | RowIndex c ->
         ArrayAccessCondition.has_infty c
     | BinaryOperation c ->
         BinaryOperationCondition.has_infty c
@@ -648,7 +673,7 @@ module Condition = struct
     match (lhs, rhs) with
     | AllocSize lhs, AllocSize rhs ->
         AllocSizeCondition.xcompare ~lhs ~rhs
-    | ArrayAccess lhs, ArrayAccess rhs ->
+    | ArrayAccess lhs, ArrayAccess rhs | RowIndex lhs, RowIndex rhs ->
         ArrayAccessCondition.xcompare ~lhs ~rhs
     | BinaryOperation lhs, BinaryOperation rhs ->
         BinaryOperationCondition.xcompare ~lhs ~rhs
@@ -659,7 +684,7 @@ module Condition = struct
   let pp fmt = function
     | AllocSize c ->
         AllocSizeCondition.pp fmt c
-    | ArrayAccess c ->
+    | ArrayAccess c | RowIndex c ->
         ArrayAccessCondition.pp fmt c
     | BinaryOperation c ->
         BinaryOperationCondition.pp fmt c
@@ -670,8 +695,22 @@ module Condition = struct
         AllocSizeCondition.pp_description ~markup fmt c
     | ArrayAccess c ->
         ArrayAccessCondition.pp_description ~markup fmt c
+    | RowIndex c ->
+        ArrayAccessCondition.pp_row_description ~markup fmt c
     | BinaryOperation c ->
         BinaryOperationCondition.pp_description ~markup fmt c
+
+
+  (* A row index is reported only when it is out of range on every path: an interval that merely
+     reaches past the rows may come from paths joined under a guard that excludes the last ones,
+     which the intervals cannot express, and nothing accesses the row here to confirm it. *)
+  let check_row_index c =
+    let checked = ArrayAccessCondition.check c in
+    match checked.report_issue_type with
+    | Issue issue_type when not (IssueType.equal issue_type IssueType.buffer_overrun_l1) ->
+        {checked with report_issue_type= (if checked.propagate then SymbolicIssue else NotIssue)}
+    | _ ->
+        checked
 
 
   let check cond trace =
@@ -682,9 +721,15 @@ module Condition = struct
         ArrayAccessCondition.check c
     | BinaryOperation c ->
         BinaryOperationCondition.check c trace
+    | RowIndex c ->
+        check_row_index c
 
 
-  let is_array_access_of_void_ptr = function ArrayAccess {void_ptr} -> void_ptr | _ -> false
+  let is_array_access_of_void_ptr = function
+    | ArrayAccess {void_ptr} | RowIndex {void_ptr} ->
+        void_ptr
+    | _ ->
+        false
 end
 
 module Reported = struct
@@ -909,8 +954,8 @@ module ConditionSet = struct
         join_one condset (cwt, checked)
 
 
-  let add_array_access ?(report_symbolic = false) location ~offset ~idx ~size ~last_included
-      ~idx_traces ~arr_traces ~latest_prune condset =
+  let add_array_access ?(report_symbolic = false) ?(row = false) location ~offset ~idx ~size
+      ~last_included ~idx_traces ~arr_traces ~latest_prune condset =
     (* Opted-in models may report an unchecked byte index, but not an unknown extent or pointer
        offset. Keep the original symbolic condition so callers can still prove an access safe. *)
     let report_symbolic =
@@ -919,7 +964,7 @@ module ConditionSet = struct
           Z.gt n Z.zero && Z.lt n (Z.of_int 256) )
     in
     ArrayAccessCondition.make ~offset ~idx ~size ~last_included
-    |> Condition.make_array_access
+    |> (if row then Condition.make_row_index else Condition.make_array_access)
     |> add_opt ~report_symbolic location
          (ValTrace.Issue.(binary location ArrayAccess) idx_traces arr_traces)
          latest_prune condset

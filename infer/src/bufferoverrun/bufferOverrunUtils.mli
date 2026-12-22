@@ -82,6 +82,7 @@ end
 module Check : sig
   val array_access :
        ?report_symbolic:bool
+    -> ?row:bool
     -> arr:Dom.Val.t
     -> idx:Dom.Val.t
     -> is_plus:bool
@@ -93,6 +94,7 @@ module Check : sig
 
   val lindex :
        ?report_symbolic:bool
+    -> ?row:bool
     -> IntegerWidths.t
     -> array_exp:Exp.t
     -> index_exp:Exp.t
