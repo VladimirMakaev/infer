@@ -154,8 +154,10 @@ end
 type t =
   { conditions: int Atom.Map.t
         (** collection of conditions that have been assumed (via [PRUNE] CFG nodes) along the path.
-            Note that these conditions are *not* normalized w.r.t. [phi]: [phi] already contains
-            them so normalization w.r.t. [phi] would make them trivially true most of the time.
+            Each condition is normalized w.r.t. [phi] as it was *before* the prune (see
+            [prune_atom]), or kept as written under [--pulse-eternal]. Conditions are *not*
+            normalized w.r.t. the [phi] that results from the prune: that [phi] already contains
+            them so normalization w.r.t. it would make them trivially true most of the time.
 
             Each condition is associated with the *call depth* at which the condition was added: 0
             if the condition is from the current function, 1 if it's in a direct callee, N if the
@@ -302,7 +304,16 @@ let prune_atom ~depth atom (formula, new_eqs) =
   let conditions =
     (* avoid adding trivially-true conditions *)
     if List.is_empty normalized_atoms then formula.conditions
-    else add_condition (atom, depth) formula.conditions
+    else if Config.pulse_eternal then
+      (* as written, so that the implication checks of [PulseEternal] can match its variables with
+         the values in memory instead of the internal variables of [phi] *)
+      add_condition (atom, depth) formula.conditions
+    else
+      (* normalized: summary creation only renames variables in conditions, so an atom on values
+         defined in [phi] can lose its meaning there, e.g. [x = y] where [y] was [x + n] becomes
+         [x = x] once the prune has put [x] and [y] in the same class, while [n = 0] survives;
+         issues that depend on such a condition would become manifest in callers *)
+      add_conditions (normalized_atoms, depth) formula.conditions
   in
   let+ phi = Intervals.incorporate_new_eqs new_eqs phi in
   ({formula with conditions; phi}, new_eqs)

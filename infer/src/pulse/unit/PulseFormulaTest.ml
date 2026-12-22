@@ -621,7 +621,7 @@ let%test_module "inequalities" =
       test (lt x (i 2) = i 0 && x =. i 2) ;
       [%expect
         {|
-        conditions: {x = 2}
+        conditions: {[a1+2] = 2}
         phi: var_eqs: a1=v6 && linear_eqs: a1 = 0 ∧ x = 2 && term_eqs: 0=a1∧2=x && intervals: a1=0 ∧ x=2
         |}]
 
@@ -891,7 +891,7 @@ let%test_module "join" =
 
     let%expect_test _ =
       test (w = y * z && (x =. w || x =. w)) ;
-      [%expect {| conditions: {x = w} phi: var_eqs: x=w=v6 && term_eqs: (y×z)=x |}]
+      [%expect {| conditions: {[x-w] = 0} phi: var_eqs: x=w=v6 && term_eqs: (y×z)=x |}]
 
 
     (* doesn't work as well as the previous test when the non-linear term is evaluated (twice)
@@ -905,7 +905,7 @@ let%test_module "join" =
       test (w = y + z - i 4 && (x >. w || x >. w)) ;
       [%expect
         {|
-        conditions: {w < x}
+        conditions: {[-x+v6-4] < 0}
         phi: var_eqs: w=v7
              && linear_eqs: x = v6+a1-3 ∧ y = -z+v6 ∧ w = v6-4
              && term_eqs: [v6-4]=w∧[v6+a1-3]=x∧[-z+v6]=y
