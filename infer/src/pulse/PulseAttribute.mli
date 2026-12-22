@@ -260,6 +260,13 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | CppDeleteMayKeepStorage
+      (** deleted, next to its [Invalid CppDelete] or [CppDeleteArray], by a [delete] whose
+          deallocation function is not known to be the global one: the class declares its own
+          [operator delete], which may keep the storage for a new object, or the dynamic type picks
+          it. The object's lifetime ended but its storage may not have been released, so a caller
+          does not extend the invalidation to its fields and elements. Post-only, payload-free.
+          Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -293,6 +300,8 @@ module Attributes : sig
   val is_address_of_allocated_block : t -> bool
 
   val is_copied_somewhere_unseen : t -> bool
+
+  val is_cpp_delete_may_keep_storage : t -> bool
 
   val remove_allocation : t -> t
 

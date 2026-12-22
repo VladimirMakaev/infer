@@ -1422,33 +1422,30 @@ let invalidates_all_elements call_state array_callee callee_attrs =
    (see [PulseOperations.invalidate_array_elements]), so extend the invalidation to the elements
    known to the caller. Collect them before [apply_unknown_effects] havocs the array, and invalidate
    them after [add_attributes] to keep the callee's own invalidation of the elements it accessed. *)
-let elements_of_reallocated_arrays call_state =
-  UnsafeAttributes.fold
-    (fun addr_callee callee_attrs elems ->
-      if invalidates_all_elements call_state addr_callee callee_attrs then
-        Option.value_map (to_caller_value call_state addr_callee) ~default:elems
-          ~f:(fun (addr_caller, _) ->
-            Memory.fold_edges addr_caller call_state.astate ~init:elems
-              ~f:(fun elems (access, (elem, _)) ->
-                match (access : Access.t) with
-                | ArrayAccess _ ->
-                    let destroyed =
-                      match Attributes.get_invalid callee_attrs with
-                      | Some (StdVector Destructor, _) ->
-                          AbductiveDomain.reachable_addresses_from
-                            ~edge_filter:(function
-                              | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
-                            (Seq.return elem) call_state.astate `Post
-                      | _ ->
-                          AbstractValue.Set.singleton elem
-                    in
-                    AbstractValue.Set.fold
-                      (fun elem elems -> (addr_caller, elem) :: elems)
-                      destroyed elems
-                | _ ->
-                    elems ) )
-      else elems )
-    call_state.callee_post.BaseDomain.attrs []
+let add_elements_of_reallocated_array call_state addr_callee callee_attrs elems =
+  if invalidates_all_elements call_state addr_callee callee_attrs then
+    Option.value_map (to_caller_value call_state addr_callee) ~default:elems
+      ~f:(fun (addr_caller, _) ->
+        Memory.fold_edges addr_caller call_state.astate ~init:elems
+          ~f:(fun elems (access, (elem, _)) ->
+            match (access : Access.t) with
+            | ArrayAccess _ ->
+                let destroyed =
+                  match Attributes.get_invalid callee_attrs with
+                  | Some (StdVector Destructor, _) ->
+                      AbductiveDomain.reachable_addresses_from
+                        ~edge_filter:(function
+                          | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
+                        (Seq.return elem) call_state.astate `Post
+                  | _ ->
+                      AbstractValue.Set.singleton elem
+                in
+                AbstractValue.Set.fold
+                  (fun elem elems -> (addr_caller, elem) :: elems)
+                  destroyed elems
+            | _ ->
+                elems ) )
+  else elems
 
 
 let invalidate_elements_of_reallocated_arrays elems call_state =
@@ -1469,14 +1466,228 @@ let invalidate_elements_of_reallocated_arrays elems call_state =
   {call_state with astate}
 
 
-let apply_post analysis_data path call_state =
+(** whether the invalidation of an object releases its storage, and so also the storage of its
+    fields and array elements: these are the invalidations that [PulseModelsImport.free_or_delete]
+    extends to the interiors of the object it frees. The match is exhaustive so that a new kind of
+    invalidation has to be decided on. *)
+let releases_interiors (invalidation : Invalidation.t) =
+  match invalidation with
+  | CFree | CppDelete | CppDeleteArray | FClose _ ->
+      true
+  | CppDestructedInPlace ->
+      (* the storage survives for a new object to be built in it, and a callee beginning that new
+         lifetime renews only the object in the caller, not its interiors (see [add_attributes]) *)
+      false
+  | OptionalEmpty ->
+      (* the [std::optional] models renew the storage of the contained object themselves *)
+      false
+  | StdVector _ | StdString _ | StdContainer _ | CppMap _ ->
+      (* the container models, and [add_elements_of_reallocated_array] for [std::vector] *)
+      false
+  | GoneOutOfScope _ ->
+      (* the locals of the callee are not cells of the caller *)
+      false
+  | ComparedToNullInThisProcedure _
+  | ConstantDereference _
+  | EndIterator
+  | HandedOverToStream _
+  | OutOfBounds _ ->
+      (* no lifetime ends *)
+      false
+
+
+(* [PulseModelsImport.free_or_delete] invalidates the fields and array elements of the object it
+   frees, but only those in the heap of the procedure that frees it. The summary of that procedure
+   then invalidates only the object itself, and a pointer the caller holds into it, e.g. [&n->field]
+   taken before calling [destroy(n)], stays valid. So extend the invalidation of each freed object
+   to its interiors in the caller. Only the interiors that the caller knew before the call matter:
+   the caller cannot hold those that the pre of the callee adds to it during the call, e.g. the
+   members that a destructor reads. They are found in the state of the caller before the call, and
+   invalidated after [add_attributes], with the invalidation of the object in the caller.
+
+   The fields that Pulse's models add to objects keep the state of the model, not storage of the
+   object: a model may make one lead to a cell of another object, e.g. the copy of an iterator
+   shares the cell of the original, so they are not followed. *)
+let is_interior_access (access : Access.t) =
+  match access with
+  | FieldAccess field ->
+      not (Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class)
+  | ArrayAccess _ ->
+      true
+  | Dereference ->
+      false
+
+
+(** the value in [caller_astate], the state of the caller before the call, of [addr_callee] when the
+    callee releases it, and so its interiors too, and the caller knew some of these interiors. A
+    [delete] whose deallocation function may keep the storage, e.g. a class-specific
+    [operator delete] keeping it for a new object built in it, is not known to release them, so only
+    the object itself is invalid in the caller then (see [CppDeleteMayKeepStorage]). *)
+let freed_object_in_caller ~caller_astate call_state addr_callee callee_attrs =
+  match Attributes.get_invalid callee_attrs with
+  | Some (invalidation, _)
+    when releases_interiors invalidation
+         && not (Attributes.is_cpp_delete_may_keep_storage callee_attrs) ->
+      let open IOption.Let_syntax in
+      let* addr_caller, _ = to_caller_value call_state addr_callee in
+      let addr_caller =
+        (AbductiveDomain.CanonValue.canon' caller_astate addr_caller :> AbstractValue.t)
+      in
+      Option.some_if
+        (Memory.exists_edge addr_caller caller_astate ~f:(fun (access, _) ->
+             is_interior_access access ) )
+        addr_caller
+  | _ ->
+      None
+
+
+(** add to [visited] and to [interiors] the fields and array elements of [addr] in the caller,
+    recursively, that are not in [visited] already; the indices of the elements are not interiors *)
+let add_interiors astate addr (visited, interiors) =
+  let heap = (astate.AbductiveDomain.post :> BaseDomain.t).heap in
+  let rec visit addr acc =
+    match UnsafeMemory.find_opt addr heap with
+    | None ->
+        acc
+    | Some edges ->
+        UnsafeMemory.Edges.fold edges ~init:acc
+          ~f:(fun ((visited, interiors) as acc) (access, (dest, _)) ->
+            if is_interior_access access then
+              let dest = (AbductiveDomain.CanonValue.canon' astate dest :> AbstractValue.t) in
+              if AddressSet.mem dest visited then acc
+              else visit dest (AddressSet.add dest visited, dest :: interiors)
+            else acc )
+  in
+  visit addr (visited, interiors)
+
+
+(** the values among [candidates], other than [excluded], that the caller holds otherwise than as
+    the interiors of other objects: the values of variables and the contents of memory cells. The
+    search stops once [count] of them, i.e. all of them, are found. *)
+let held_values ~candidates ~excluded ~count astate =
+  let to_find = ref count in
+  let held = ref AddressSet.empty in
+  (* whether all the candidates are held once [v] is *)
+  let hold v =
+    let v = (AbductiveDomain.CanonValue.canon' astate v :> AbstractValue.t) in
+    if
+      AddressSet.mem v candidates
+      && (not (AddressSet.mem v excluded))
+      && not (AddressSet.mem v !held)
+    then (
+      held := AddressSet.add v !held ;
+      decr to_find ) ;
+    !to_find <= 0
+  in
+  let post = (astate.AbductiveDomain.post :> BaseDomain.t) in
+  ( UnsafeStack.exists (fun _var origin -> hold (ValueOrigin.value origin)) post.stack
+  || UnsafeMemory.exists
+       (fun _addr edges ->
+         UnsafeMemory.Edges.exists edges ~f:(fun (access, (dest, _)) ->
+             match (access : Access.t) with
+             | Dereference ->
+                 hold dest
+             | FieldAccess _ | ArrayAccess _ ->
+                 false ) )
+       post.heap )
+  |> ignore ;
+  !held
+
+
+(* An object that the caller reaches from its pre, e.g. through a parameter, stays in its summary.
+   Of its interiors, only those that the caller holds are invalidated: an access through the freed
+   object itself is reported on the object, and invalidating the other interiors too, e.g. all the
+   members that a destructor read, would only make the summaries bigger. The interiors of the other
+   freed objects, allocated by the caller or by its callees, are invalidated without looking for
+   the cells that hold them. *)
+let interiors_of_freed_objects astate freed =
+  if List.is_empty freed then []
+  else
+    let pre_heap = (astate.AbductiveDomain.pre :> BaseDomain.t).heap in
+    let in_pre, allocated =
+      List.partition_tf freed ~f:(fun addr -> UnsafeMemory.mem addr pre_heap)
+    in
+    (* each interior is visited once even when it belongs to several freed objects, and the freed
+       objects themselves are not interiors *)
+    let roots = AddressSet.of_list freed in
+    let walk visited addrs =
+      List.fold addrs ~init:(visited, []) ~f:(fun (visited, acc) addr ->
+          match add_interiors astate addr (visited, []) with
+          | visited, [] ->
+              (visited, acc)
+          | visited, interiors ->
+              (visited, (addr, interiors) :: acc) )
+    in
+    let visited, in_pre_interiors = walk roots in_pre in
+    let held =
+      if List.is_empty in_pre_interiors then AddressSet.empty
+      else
+        let count = List.sum (module Int) in_pre_interiors ~f:(fun (_, l) -> List.length l) in
+        held_values ~candidates:visited ~excluded:roots ~count astate
+    in
+    let _, allocated_interiors = walk visited allocated in
+    if AddressSet.is_empty held then allocated_interiors
+    else
+      List.fold in_pre_interiors ~init:allocated_interiors ~f:(fun acc (addr, interiors) ->
+          match List.filter interiors ~f:(fun interior -> AddressSet.mem interior held) with
+          | [] ->
+              acc
+          | interiors ->
+              (addr, interiors) :: acc )
+
+
+(** what [apply_post] needs from the attributes of the callee's post before it is applied, in one
+    walk: the elements of reallocated arrays and the interiors of freed objects in the caller *)
+let collect_before_post ~caller_astate call_state =
+  let elems, freed =
+    UnsafeAttributes.fold
+      (fun addr_callee callee_attrs ((elems, freed) as acc) ->
+        let elems' = add_elements_of_reallocated_array call_state addr_callee callee_attrs elems in
+        match freed_object_in_caller ~caller_astate call_state addr_callee callee_attrs with
+        | Some addr_caller ->
+            (elems', addr_caller :: freed)
+        | None ->
+            if phys_equal elems elems' then acc else (elems', freed) )
+      call_state.callee_post.BaseDomain.attrs ([], [])
+  in
+  (elems, interiors_of_freed_objects caller_astate freed)
+
+
+(** give the interiors of each freed object the invalidation of the object in the caller, unless
+    they have one already *)
+let invalidate_interiors_of_freed_objects interiors call_state =
+  if List.is_empty interiors then call_state
+  else
+    let get_invalid addr astate =
+      AddressAttributes.find_opt `Post addr astate |> Option.bind ~f:Attributes.get_invalid
+    in
+    let astate =
+      List.fold interiors ~init:call_state.astate ~f:(fun astate (addr_caller, interiors) ->
+          match get_invalid addr_caller astate with
+          | Some (cause, trace) when releases_interiors cause ->
+              List.fold interiors ~init:astate ~f:(fun astate interior ->
+                  let interior =
+                    (AbductiveDomain.CanonValue.canon' astate interior :> AbstractValue.t)
+                  in
+                  if Option.is_some (get_invalid interior astate) then astate
+                  else
+                    AddressAttributes.add_one interior (Attribute.Invalid (cause, trace)) astate
+                    |> AddressAttributes.remove_cpp_lifetime_begun interior )
+          | _ ->
+              astate )
+    in
+    {call_state with astate}
+
+
+let apply_post analysis_data path ~caller_astate call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
-  let elems = elements_of_reallocated_arrays call_state in
+  let elems, interiors = collect_before_post ~caller_astate call_state in
   let r =
     call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
     >>= apply_post_from_callee_post path
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
+    >>| invalidate_interiors_of_freed_objects interiors
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls
     >>| record_transitive_info analysis_data
@@ -1716,6 +1927,7 @@ let check_all_taint_valid path astate {subst; call_location; callee_proc_name; c
    - if aliasing is introduced at any time then give up *)
 let apply_summary analysis_data path ~callee_proc_name call_location ~callee_summary
     ?(source_actuals = lazy []) ~captured_formals ~captured_actuals ~formals ~actuals astate =
+  let caller_astate = astate in
   let aux () =
     let callee_pre = AbductiveDomain.Summary.get_pre callee_summary in
     let empty_call_state =
@@ -1795,7 +2007,9 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
           (* reset [visited] *)
           let call_state = {call_state with astate; visited= AddressSet.empty} in
           (* apply the postcondition *)
-          let* call_state, return_caller = apply_post analysis_data path call_state in
+          let* call_state, return_caller =
+            apply_post analysis_data path ~caller_astate call_state
+          in
           let astate =
             if Topl.is_active () then
               (* normalize the substitution so TOPL has accurate information; we could also modify

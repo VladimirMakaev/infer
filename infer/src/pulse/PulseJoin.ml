@@ -243,6 +243,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | ContentsOverwritten _
   | CopiedInto _
   | CopiedReturn _
+  (* a caller extends the invalidation to the interiors only if no path may have kept the storage *)
+  | CppDeleteMayKeepStorage
   | DerivedFrom _
   | InReportedRetainCycle
   | LastLookup _
@@ -290,6 +292,7 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | AbsentFromContainer, AbsentFromContainer
   | AlwaysReachable, AlwaysReachable
   | CppLifetimeBegun, CppLifetimeBegun
+  | CppDeleteMayKeepStorage, CppDeleteMayKeepStorage
   | CSharpResourceReleased, CSharpResourceReleased
   | DictContainConstKeys, DictContainConstKeys
   | EndOfCollection, EndOfCollection

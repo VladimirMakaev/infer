@@ -119,8 +119,8 @@ struct pair {
 
 void free_pair(struct pair* p) { free(p); }
 
-// the callee only invalidates the fields of the freed object that it accessed
-void FN_field_ptr_after_callee_free_bad() {
+// freeing the object in the callee invalidates the fields the caller points to
+void field_ptr_after_callee_free_bad() {
   struct pair* p = (struct pair*)malloc(sizeof(struct pair));
   if (p == NULL) {
     return;

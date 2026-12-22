@@ -488,6 +488,49 @@ module Basic = struct
     |> AddressAttributes.add_one address Attribute.CppLifetimeBegun
 
 
+  (** whether a [delete] through a pointer of type [deleted_typ] is not known to release the storage
+      of the object: its deallocation function may not be the global one. That is the case when the
+      class or one of its bases declares its own [operator delete] or [operator delete[]], which may
+      keep the storage, e.g. in a pool, for a new object; when the destructor is virtual, as the
+      dynamic type then selects the function; and when a class is not in the type environment. *)
+  let delete_may_keep_storage tenv (deleted_typ : Typ.t) =
+    match deleted_typ.desc with
+    | Tptr ({desc= Tstruct class_name}, _) ->
+        let is_final =
+          Tenv.lookup tenv class_name
+          |> Option.exists ~f:(fun {Struct.annots} -> Annot.Item.is_final annots)
+        in
+        (* the frontend names [operator delete] and [operator delete[]] with an underscore *)
+        let is_deallocation_function name =
+          let method_name = Procname.get_method name in
+          String.is_prefix method_name ~prefix:"operator_delete"
+          || String.is_prefix method_name ~prefix:"operator delete"
+        in
+        let is_virtual_destructor name =
+          Procname.is_destructor name
+          && Option.exists (IRAttributes.load name) ~f:(fun (attrs : ProcAttributes.t) ->
+              attrs.is_cpp_virtual )
+        in
+        Tenv.find_map_supers tenv class_name ~f:(fun _ struct_opt ->
+            match struct_opt with
+            | None | Some {Struct.dummy= true} ->
+                Some ()
+            | Some {Struct.methods} ->
+                Option.some_if
+                  (List.exists methods ~f:(fun {Struct.name} ->
+                       is_deallocation_function name
+                       || ((not is_final) && is_virtual_destructor name) ) )
+                  () )
+        |> Option.is_some
+    | Tptr ({desc= Tvoid}, _) ->
+        true
+    | Tptr _ ->
+        (* only a class can declare its own deallocation function *)
+        false
+    | _ ->
+        true
+
+
   let free_or_delete operation invalidation
       ({FuncArg.arg_payload= deleted_access_path} as deleted_arg) : model =
    fun ({path; location} as model_data) astate non_disj ->
@@ -513,14 +556,28 @@ module Basic = struct
         | `Delete ->
             call_destructor deleted_arg model_data astate non_disj
       in
+      (* the invalidation here is unchanged; the mark only keeps callers from extending it, also
+         from the fields and elements invalidated here, e.g. a member the callee touched *)
+      let may_keep_storage =
+        match operation with
+        | `Free ->
+            false
+        | `Delete ->
+            delete_may_keep_storage model_data.analysis_data.tenv deleted_arg.FuncArg.typ
+      in
       ( List.concat_map astates ~f:(fun exec_state_result ->
             let<*> exec_state = exec_state_result in
             match exec_state with
             | ContinueProgram astate ->
                 AbstractValue.Set.fold
                   (fun addr astate ->
-                    PulseOperations.invalidate path UntraceableAccess location invalidation
-                      (addr, deleted_hist) astate )
+                    let astate =
+                      PulseOperations.invalidate path UntraceableAccess location invalidation
+                        (addr, deleted_hist) astate
+                    in
+                    if may_keep_storage then
+                      AddressAttributes.add_one addr Attribute.CppDeleteMayKeepStorage astate
+                    else astate )
                   addrs_to_invalidate astate
                 |> ok_continue
             | ExceptionRaised _ | Stopped _ ->

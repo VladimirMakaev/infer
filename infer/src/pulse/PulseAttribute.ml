@@ -354,6 +354,10 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | CppDeleteMayKeepStorage
+      (* Deleted by a [delete] whose deallocation function is not known to be the global one,
+         e.g. a class-specific [operator delete] that keeps the storage for a new object. Post-only,
+         payload-free; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -471,6 +475,8 @@ module Attribute = struct
         F.pp_print_string f "AddressOfAllocatedBlock"
     | CopiedSomewhereUnseen ->
         F.pp_print_string f "CopiedSomewhereUnseen"
+    | CppDeleteMayKeepStorage ->
+        F.pp_print_string f "CppDeleteMayKeepStorage"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -611,6 +617,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | CppDeleteMayKeepStorage
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -672,6 +679,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | CppDeleteMayKeepStorage
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -728,6 +736,7 @@ module Attribute = struct
     | Allocated _
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
+    | CppDeleteMayKeepStorage
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -871,6 +880,7 @@ module Attribute = struct
         UsedAsBranchCond (pname, location, add_call_to_trace trace)
     | ( AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | CppDeleteMayKeepStorage
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -996,6 +1006,7 @@ module Attribute = struct
       | Allocated _
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
+      | CppDeleteMayKeepStorage
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1364,6 +1375,10 @@ module Attributes = struct
 
   let is_copied_somewhere_unseen attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.copiedsomewhereunseen.rank)
+
+
+  let is_cpp_delete_may_keep_storage attrs =
+    Option.is_some (Set.find_rank attrs Attribute.Variants.cppdeletemaykeepstorage.rank)
 
 
   let get_allocation =
