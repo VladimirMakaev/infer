@@ -737,19 +737,93 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored 
    base method has no edge, and keeps its report. *)
 let overrides_a_method proc_desc = (Procdesc.get_attributes proc_desc).ProcAttributes.is_override
 
-let report_unnecessary_parameter_copies ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data)
-    non_disj_astate =
+(* The actuals a call makes a new owner from: the argument of [std::move] or [std::forward], and the
+   source of a shared pointer's constructor or assignment, which is also how a by-value argument is
+   copied. Handing the pointer to anything else, a helper taking a const reference say, may only
+   read it. *)
+let ownership_sources callee actuals =
+  let is_shared_ptr_method () =
+    Option.exists (Procname.get_class_type_name callee) ~f:(fun name ->
+        QualifiedCppName.Match.match_qualifiers Typ.shared_pointer_matcher (Typ.Name.qual_name name) )
+  in
+  if Procname.is_std_move callee || Procname.is_std_forward callee then actuals
+  else if
+    (Procname.is_constructor callee || Procname.is_cpp_assignment_operator callee)
+    && is_shared_ptr_method ()
+  then List.drop actuals 1
+  else []
+
+
+(** The variables that a node the analysis never explored hands to a new owner.
+
+    Whether a shared pointer parameter's lifetime is extended is read from the calls the analysis
+    interpreted, which is a union over the paths that reached the exit. When the disjunct limit
+    drops the only path that hands the parameter on -- the success path after a series of
+    independent checks, say -- its [std::move] is never interpreted, and the parameter reads as only
+    ever observed. This looks at the actuals [set_passed_to] reads, a variable itself or an
+    identifier loaded from it, but only in calls that make a new owner ([ownership_sources]), and
+    only in nodes that a dropped disjunct could have reached: drops on a branch that cannot lead to
+    the call are no evidence that it ran. It walks the procedure once, for all of its parameters.
+
+    As for [scope_has_unexplored_node], a node the analysis refuted looks the same as one it dropped
+    when a drop could have reached it. *)
+let passed_on_by_unexplored_nodes proc_desc ~is_node_unexplored ~is_node_reached_by_drops =
+  let loaded_from =
+    Procdesc.fold_instrs proc_desc ~init:Ident.Map.empty ~f:(fun loaded _ (instr : Sil.instr) ->
+        match instr with Load {id; e= Lvar pvar} -> Ident.Map.add id pvar loaded | _ -> loaded )
+  in
+  let add_actual passed ((actual : Exp.t), _) =
+    match actual with
+    | Lvar pvar ->
+        Pvar.Set.add pvar passed
+    | Var id ->
+        Ident.Map.find_opt id loaded_from
+        |> Option.value_map ~default:passed ~f:(fun pvar -> Pvar.Set.add pvar passed)
+    | _ ->
+        passed
+  in
+  let add_passed passed (instr : Sil.instr) =
+    match instr with
+    | Call (_, Const (Cfun callee), actuals, _, _) ->
+        List.fold (ownership_sources callee actuals) ~init:passed ~f:add_actual
+    | _ ->
+        passed
+  in
+  Procdesc.fold_nodes proc_desc ~init:Pvar.Set.empty ~f:(fun passed node ->
+      if is_node_unexplored node && is_node_reached_by_drops node then
+        Instrs.fold (Procdesc.Node.get_instrs node) ~init:passed ~f:add_passed
+      else passed )
+
+
+let report_unnecessary_parameter_copies ~is_node_unexplored ~is_node_reached_by_drops
+    ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   if is_not_implicit_or_copy_ctor_assignment pname then
     let const_refable_parameters =
       PulseNonDisjunctiveDomain.get_const_refable_parameters non_disj_astate
     in
     if (not (List.is_empty const_refable_parameters)) && not (overrides_a_method proc_desc) then
+      let passed_on_by_unexplored_nodes =
+        lazy
+          ( if PulseNonDisjunctiveDomain.has_dropped_disjuncts non_disj_astate then
+              passed_on_by_unexplored_nodes proc_desc ~is_node_unexplored ~is_node_reached_by_drops
+            else Pvar.Set.empty )
+      in
+      let is_passed_on_by_unexplored_node (param : Var.t) =
+        match param with
+        | ProgramVar pvar ->
+            Pvar.Set.mem pvar (Lazy.force passed_on_by_unexplored_nodes)
+        | LogicalVar _ ->
+            false
+      in
       List.iter const_refable_parameters ~f:(fun (param, typ, location) ->
           if is_type_copiable tenv typ then
             let diagnostic =
               if Typ.is_shared_pointer typ then
-                if NonDisjDomain.is_lifetime_extended param non_disj_astate then None
+                if
+                  NonDisjDomain.is_lifetime_extended param non_disj_astate
+                  || is_passed_on_by_unexplored_node param
+                then None
                 else
                   let used_locations = NonDisjDomain.get_loaded_locations param non_disj_astate in
                   Some (Diagnostic.ReadonlySharedPtrParameter {param; typ; location; used_locations})
@@ -3260,6 +3334,35 @@ let mk_is_node_unexplored proc_desc invariant_map =
       (not (has_continue_program disjs)) && significant_node node
 
 
+(** Could a disjunct the analysis dropped have gone on to [node]? A node whose state records a drop
+    -- made there, or upstream on a path the analysis explored, or in a callee whose summary it
+    applied -- leads its dropped disjuncts on to whatever the CFG reaches from it. A top state
+    records one too, but only because nothing there carries on, so it is not a source.
+
+    Built once per procedure, and the walk only runs the first time it is asked. *)
+let mk_is_node_reached_by_drops proc_desc invariant_map =
+  let reached =
+    lazy
+      (let set = Procdesc.NodeHashSet.create 16 in
+       let rec visit node =
+         if not (Procdesc.NodeHashSet.mem set node) then (
+           Procdesc.NodeHashSet.add node set ;
+           Procdesc.Node.get_succs node |> List.iter ~f:visit )
+       in
+       let records_a_drop non_disj =
+         NonDisjDomain.has_dropped_disjuncts non_disj && not (NonDisjDomain.is_top non_disj)
+       in
+       let is_drop_source node =
+         DisjunctiveAnalyzer.InvariantMap.find_opt (Procdesc.Node.get_id node) invariant_map
+         |> Option.exists ~f:(fun {AbstractInterpreter.State.pre= _, pre; post= _, post} ->
+             records_a_drop pre || records_a_drop post )
+       in
+       Procdesc.iter_nodes (fun node -> if is_drop_source node then visit node) proc_desc ;
+       set )
+  in
+  fun node -> Procdesc.NodeHashSet.mem (Lazy.force reached) node
+
+
 let log_number_of_unreachable_nodes proc_desc ~is_node_unexplored =
   let proc_name = Procdesc.get_proc_name proc_desc in
   let node_is_a_return node =
@@ -3340,6 +3443,7 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
   let invariant_map = DisjunctiveAnalyzer.exec_pdesc analysis_data ~initial proc_desc in
   if Config.source_debug then python_register_info_per_source_lines proc_desc initial invariant_map ;
   let is_node_unexplored = mk_is_node_unexplored proc_desc invariant_map in
+  let is_node_reached_by_drops = mk_is_node_reached_by_drops proc_desc invariant_map in
   let copy_order = PulseNonDisjunctiveDomain.CopyOrder.make proc_desc in
   log_number_of_unreachable_nodes proc_desc ~is_node_unexplored ;
   if CallGlobalForStats.is_one_call_stuck () then Stats.incr_pulse_summaries_unsat_for_caller () ;
@@ -3398,7 +3502,8 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
         report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
           ~copy_order analysis_data non_disj_astate ;
         if not has_0_continue_program then
-          report_unnecessary_parameter_copies analysis_data non_disj_astate ;
+          report_unnecessary_parameter_copies ~is_node_unexplored ~is_node_reached_by_drops
+            analysis_data non_disj_astate ;
         if
           move_operation_copies ~copy_order proc_desc
             (Procdesc.get_proc_name proc_desc)
