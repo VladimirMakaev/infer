@@ -519,6 +519,22 @@ int FP_lookup_after_insert_ok(std::map<int, int*>& map) {
   return *map_lookup_or_null(map, 1);
 }
 
+const int* map_value_or_null(const std::map<int, int>& map, int key) {
+  auto it = map.find(key);
+  return it == map.end() ? nullptr : &it->second;
+}
+
+// count() of the same key says that the lookup cannot fail
+int count_guards_lookup_ok(const std::map<int, int>& map, int key) {
+  return map.count(key) > 0 ? *map_value_or_null(map, key) : 0;
+}
+
+int count_other_key_guards_lookup_bad(const std::map<int, int>& map,
+                                      int key,
+                                      int other) {
+  return map.count(other) > 0 ? *map_value_or_null(map, key) : 0;
+}
+
 static int vector_value;
 
 int* vector_find_or_null(std::vector<int*>& vec, int* key) {

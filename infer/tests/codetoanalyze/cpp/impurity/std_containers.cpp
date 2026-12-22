@@ -22,6 +22,19 @@ int map_find_pure(const std::map<int, int>& map) {
 
 void map_erase_impure(std::map<int, int>& map) { map.erase(map.begin()); }
 
+// erasing a key from a map known to be empty changes nothing
+void map_erase_key_if_empty_pure(std::map<int, int>& map) {
+  if (map.empty()) {
+    map.erase(7);
+  }
+}
+
+void map_erase_key_if_not_empty_impure(std::map<int, int>& map) {
+  if (!map.empty()) {
+    map.erase(7);
+  }
+}
+
 void list_write_elements_impure(std::list<int>& list) {
   for (auto& x : list) {
     x = 0;

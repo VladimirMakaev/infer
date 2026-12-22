@@ -157,8 +157,14 @@ module Iterator : sig
     -> model_no_non_disj
 
   val compare_values :
-    [< `Equal | `NotEqual] -> desc:string -> AbstractValue.t -> AbstractValue.t -> model_no_non_disj
-  (** [operator==] or [operator!=] on two iterators whose positions are the given values *)
+       ?assume:(equal:bool -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t)
+    -> [< `Equal | `NotEqual]
+    -> desc:string
+    -> AbstractValue.t
+    -> AbstractValue.t
+    -> model_no_non_disj
+  (** [operator==] or [operator!=] on two iterators whose positions are the given values; [assume]
+      adds what the outcome implies, as facts rather than as conditions on the caller *)
 
   val distance :
        desc:string
