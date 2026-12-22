@@ -202,8 +202,26 @@ val set_passed_to : Location.t -> Timestamp.t -> Exp.t -> (Exp.t * Typ.t) list -
 val is_lifetime_extended : Var.t -> t -> bool
 
 val remember_dropped_disjuncts : (ExecutionDomain.t * PathContext.t) list -> t -> t
+(** also records whether one of them could still execute, see [has_dropped_executable] *)
+
+val remember_dropped_executable : t -> t
+(** a limit discarded a disjunct that could still execute, for discards that do not go through
+    [remember_dropped_disjuncts] *)
+
+val has_dropped_executable : t -> bool
+(** whether a path reaching this point may have been left unanalysed because a limit discarded a
+    disjunct that could still execute on the way, here or in a callee *)
+
+val copy_state_is_top : t -> bool
 
 val bottom_keeping_dropped_disjuncts : t -> t
+
+val bottom_with_dropped_disjuncts : t
+(** [bottom], but recording dropped disjuncts as [top] does *)
+
+val top_keeping_dropped_executable : t -> t
+(** [top], but recording a dropped executable disjunct only if the argument does: a node where a
+    path stops gets [top] without anything having been dropped *)
 
 val top_keeping_dropped_disjuncts : t -> t
 (** [top], but recording dropped disjuncts only if the argument does: having only exited disjuncts

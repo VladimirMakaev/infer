@@ -84,9 +84,19 @@ module type DisjReady = sig
 
   val remember_dropped_disjuncts : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 
-  val non_disj_of_non_executable : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
+  val remember_dropped_executable : NonDisjDomain.t -> NonDisjDomain.t
+  (** the disjunct limit left out an executable disjunct that was not counted as dropped (and so not
+      given to [remember_dropped_disjuncts]) *)
+
+  val has_dropped_executable : NonDisjDomain.t -> bool
+  (** whether [remember_dropped_executable], or [remember_dropped_disjuncts] of an executable
+      disjunct, has been applied on the way: once recorded, such a loss is kept *)
+
+  val non_disj_of_non_executable :
+    stopped_at_node:bool -> DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
   (** the non-disjunctive state after a node where none of the given disjuncts is executable, given
-      the one computed for that node; usually [NonDisjDomain.top] *)
+      the one computed for that node; [stopped_at_node] says whether one of them stopped at that
+      node rather than reaching it stopped; usually [NonDisjDomain.top] *)
 
   val pp_session_name : CFG.Node.t -> Format.formatter -> unit
 

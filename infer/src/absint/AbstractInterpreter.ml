@@ -232,6 +232,13 @@ struct
     T.remember_dropped_disjuncts dropped non_disj
 
 
+  let add_lost_executable lost_executable non_disj =
+    if lost_executable then (
+      L.d_printfln "Reached max disjuncts limit, leaving out executable disjuncts" ;
+      T.remember_dropped_executable non_disj )
+    else non_disj
+
+
   module Domain = struct
     (** a list [[x1; x2; ...; xN]] represents a disjunction [x1 ∨ x2 ∨ ... ∨ xN] *)
     type t = T.DisjDomain.t list * T.NonDisjDomain.t
@@ -276,20 +283,32 @@ struct
 
 
     (** Ignore states in [lhs] that are over-approximated in [rhs] according to [leq] and
-        vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts. *)
-    let join_up_to_with_leq ~limit leq ~into:lhs rhs =
+        vice-versa. Favors keeping states in [lhs]. Returns no more than [limit] disjuncts, and the
+        dropped ones. When [lhs] alone fills [limit], [rhs] is left out without being counted as
+        dropped; the last element then says whether it had an executable state that [lhs] does not
+        cover, which is not searched for when such a loss is [known_lost] already. *)
+    let join_up_to_with_leq ?(known_lost = false) ~limit leq ~into:lhs rhs =
       let lhs, dropped_from_lhs, lhs_length = length_and_cap_to_limit limit lhs in
-      if phys_equal lhs rhs || lhs_length >= limit then (lhs, lhs_length, dropped_from_lhs)
+      if phys_equal lhs rhs then (lhs, lhs_length, dropped_from_lhs, false)
+      else if lhs_length >= limit then
+        let lost_executable =
+          (not known_lost)
+          && List.exists rhs ~f:(fun disj ->
+              T.DisjDomain.is_executable disj && not (has_geq_disj ~leq ~than:disj lhs) )
+        in
+        (lhs, lhs_length, dropped_from_lhs, lost_executable)
       else
         (* this filters only in one direction for now, could be worth doing both ways *)
         let kept, kept_length, dropped, _ =
           append_no_duplicates_up_to leq ~limit (List.rev rhs) ~into:lhs ~into_length:lhs_length
         in
-        (kept, kept_length, dropped_from_lhs @ dropped)
+        (kept, kept_length, dropped_from_lhs @ dropped, false)
 
 
-    let join_up_to ~limit ~into:lhs rhs =
-      join_up_to_with_leq ~limit (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs) ~into:lhs rhs
+    let join_up_to ?known_lost ~limit ~into:lhs rhs =
+      join_up_to_with_leq ?known_lost ~limit
+        (fun ~lhs ~rhs -> T.DisjDomain.equal_fast lhs rhs)
+        ~into:lhs rhs
 
 
     (* [join_all] is used instead of [join] but the API requires this function to be present *)
@@ -334,13 +353,26 @@ struct
       else if num_iters > max_iter then (
         L.d_printfln "Iteration %d is greater than max iter %d, stopping." num_iters max_iter ;
         DisjunctiveMetadata.incr_interrupted_loops () ;
-        prev )
+        (* the states of the iterations not analysed are left out, and so is a loss that [next]
+           already records, e.g. from joining the predecessors *)
+        if T.has_dropped_executable (snd prev) then prev
+        else
+          let lost_executable =
+            T.has_dropped_executable (snd next)
+            || List.exists (fst next) ~f:(fun disj ->
+                T.DisjDomain.is_executable disj
+                && not (has_geq_disj ~leq:T.DisjDomain.leq ~than:disj (fst prev)) )
+          in
+          if lost_executable then (fst prev, add_lost_executable true (snd prev)) else prev )
       else
         let into = fst prev in
-        let post_disj, _, dropped =
-          join_up_to_with_leq ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
+        let post_disj, _, dropped, lost_executable =
+          join_up_to_with_leq
+            ~known_lost:(T.has_dropped_executable (snd prev) || T.has_dropped_executable (snd next))
+            ~limit:disjunct_limit T.DisjDomain.leq ~into (fst next)
         in
         let next_non_disj = T.NonDisjDomain.widen ~prev:(snd prev) ~next:(snd next) ~num_iters in
+        let next_non_disj = add_lost_executable lost_executable next_non_disj in
         let res =
           if leq ~lhs:(post_disj, next_non_disj) ~rhs:prev then prev
           else (post_disj, add_dropped_disjuncts dropped next_non_disj)
@@ -448,17 +480,17 @@ struct
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let global_limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
     let nb_pre = List.length pre_disjuncts in
-    let (disjuncts, non_disj_astates), dropped, _, _ =
+    let (disjuncts, non_disj_astates), dropped, lost_executable, _, _ =
       List.foldi (List.rev pre_disjuncts)
-        ~init:(([], []), [], 0, 0)
+        ~init:(([], []), [], false, 0, 0)
         ~f:(fun
             i
-            (((post, non_disj_astates) as post_astate), dropped, n_disjuncts, extra)
+            (((post, non_disj_astates) as post_astate), dropped, lost_executable, n_disjuncts, extra)
             pre_disjunct
           ->
           if n_disjuncts >= global_limit && not (use_balanced_disjunct_strategy ()) then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
-            (post_astate, pre_disjunct :: dropped, n_disjuncts, 0) )
+            (post_astate, pre_disjunct :: dropped, lost_executable, n_disjuncts, 0) )
           else
             let limit =
               if use_balanced_disjunct_strategy () then
@@ -479,15 +511,27 @@ struct
                 let limit =
                   if use_balanced_disjunct_strategy () then n_disjuncts + limit else limit
                 in
-                let post_disj', n, new_dropped = Domain.join_up_to ~limit ~into:post disjuncts' in
-                ((post_disj', non_disj' :: non_disj_astates), new_dropped @ dropped, n, limit - n) ) )
+                let post_disj', n, new_dropped, new_lost =
+                  Domain.join_up_to
+                    ~known_lost:(lost_executable || T.has_dropped_executable pre_non_disj)
+                    ~limit ~into:post disjuncts'
+                in
+                ( (post_disj', non_disj' :: non_disj_astates)
+                , new_dropped @ dropped
+                , lost_executable || new_lost
+                , n
+                , limit - n ) ) )
     in
     let post_non_disj = T.exec_instr_non_disj pre_non_disj analysis_data node instr in
     let non_disj =
-      if no_disjunct_carries_on disjuncts then post_non_disj
+      if no_disjunct_carries_on disjuncts then
+        (* nothing carries on, but a loss the transfer functions recorded on the way stays *)
+        if List.exists non_disj_astates ~f:T.has_dropped_executable then
+          T.remember_dropped_executable post_non_disj
+        else post_non_disj
       else List.fold ~init:post_non_disj ~f:T.NonDisjDomain.join non_disj_astates
     in
-    let non_disj = add_dropped_disjuncts dropped non_disj in
+    let non_disj = add_dropped_disjuncts dropped non_disj |> add_lost_executable lost_executable in
     (disjuncts, non_disj)
 
 
@@ -511,13 +555,35 @@ struct
     in
     let limit = disjunct_limit - List.length (fst current_post) in
     AnalysisState.set_remaining_disjuncts limit ;
+    (* whether an instruction of this node stopped a path that could execute, i.e. produced a
+       stopped disjunct that was not already among its inputs; a test is exempt: a path stops there
+       only when the test contradicts what the path already established, e.g. a null test after a
+       dereference, and such a path does not take the branch *)
+    let stopped_here = ref false in
+    let exec_instr idx ((disjuncts_in, _) as astate) instr =
+      let ((disjuncts_out, _) as astate') = exec_instr idx astate instr in
+      ( match instr with
+      | Sil.Prune _ ->
+          ()
+      | _ ->
+          if not !stopped_here then
+            stopped_here :=
+              List.exists disjuncts_out ~f:(fun disj ->
+                  (not (T.DisjDomain.is_executable disj))
+                  && not (List.mem ~equal:T.DisjDomain.equal_fast disjuncts_in disj) ) ) ;
+      astate'
+    in
     let disjuncts, non_disj_astates =
       Instrs.foldi instrs ~init:(new_pre, pre_non_disj) ~f:exec_instr
     in
-    let disjuncts, _, dropped =
-      Domain.join_up_to ~limit:disjunct_limit ~into:(fst current_post) disjuncts
+    let disjuncts, _, dropped, lost_executable =
+      Domain.join_up_to
+        ~known_lost:(T.has_dropped_executable non_disj_astates)
+        ~limit:disjunct_limit ~into:(fst current_post) disjuncts
     in
-    let non_disj_astates = add_dropped_disjuncts dropped non_disj_astates in
+    let non_disj_astates =
+      add_dropped_disjuncts dropped non_disj_astates |> add_lost_executable lost_executable
+    in
     let non_disj_astates = T.NonDisjDomain.join (snd current_post) non_disj_astates in
     let non_disjunct =
       if
@@ -538,8 +604,9 @@ struct
            Instead, we passed the non-executable disjuncts to the next node unchanged.  While this
            is fine for disjunctive abstract states, it is not for non-disjunctive abstract state,
            e.g. the unnecessary copy checker since it may miss some modifications of copied values.
-           To mitigate the issue, return top when all disjuncts are non-executable. *)
-        T.non_disj_of_non_executable disjuncts non_disj_astates
+           The transfer functions decide what to use instead, knowing whether a disjunct stopped
+           at this node rather than reaching it already stopped. *)
+        T.non_disj_of_non_executable ~stopped_at_node:!stopped_here disjuncts non_disj_astates
     in
     (disjuncts, non_disjunct)
 

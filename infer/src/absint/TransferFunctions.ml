@@ -69,7 +69,12 @@ module type DisjReady = sig
 
   val remember_dropped_disjuncts : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 
-  val non_disj_of_non_executable : DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
+  val remember_dropped_executable : NonDisjDomain.t -> NonDisjDomain.t
+
+  val has_dropped_executable : NonDisjDomain.t -> bool
+
+  val non_disj_of_non_executable :
+    stopped_at_node:bool -> DisjDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t
 
   val pp_session_name : CFG.Node.t -> Format.formatter -> unit
 

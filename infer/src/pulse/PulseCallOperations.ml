@@ -1152,16 +1152,23 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
-  let posts, contradiction =
-    List.fold ~init:([], None) exec_states_callee
-      ~f:(fun (posts, contradiction) callee_exec_state ->
+  let posts, contradiction, skipped_executable =
+    List.fold ~init:([], None, false) exec_states_callee
+      ~f:(fun (posts, contradiction, skipped_executable) callee_exec_state ->
         if
           (not path.PathContext.is_non_disj)
           && ( Option.exists disjunct_limit ~f:(fun limit -> List.length posts >= limit)
              || (should_keep_at_most_one_disjunct && not (List.is_empty posts)) )
         then (
           L.d_printfln "disjunct limit reached, stop applying callee pre/posts" ;
-          (posts, contradiction) )
+          let is_executable =
+            match (callee_exec_state : ExecutionDomain.summary) with
+            | ContinueProgram _ | ExceptionRaised _ ->
+                true
+            | Stopped _ ->
+                false
+          in
+          (posts, contradiction, skipped_executable || is_executable) )
         else (
           (* apply one pre/post spec, check for timeouts in-between each pre/post spec from the callee
               *)
@@ -1174,9 +1181,16 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           | Unsat unsat_info, new_contradiction ->
               SatUnsat.log_unsat unsat_info ;
               (* couldn't apply pre/post pair *)
-              (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
+              ( posts
+              , PulseInterproc.merge_contradictions contradiction new_contradiction
+              , skipped_executable )
           | Sat post, new_contradiction ->
-              (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
+              ( post :: posts
+              , PulseInterproc.merge_contradictions contradiction new_contradiction
+              , skipped_executable ) ) )
+  in
+  let non_disj =
+    if skipped_executable then NonDisjDomain.remember_dropped_executable non_disj else non_disj
   in
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result

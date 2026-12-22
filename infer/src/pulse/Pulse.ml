@@ -777,6 +777,26 @@ module PulseTransferFunctions = struct
 
   type analysis_data = PulseSummary.t InterproceduralAnalysis.t
 
+  (** [List.take states limit], recording in [non_disj] whether a state left out could still execute
+  *)
+  let take_up_to_limit ~is_executable limit states non_disj =
+    let kept, left_out = List.split_n states limit in
+    let non_disj =
+      if List.exists left_out ~f:is_executable then (
+        L.d_printfln "disjunct limit reached, leaving out executable states" ;
+        NonDisjDomain.remember_dropped_executable non_disj )
+      else non_disj
+    in
+    (kept, non_disj)
+
+
+  let result_is_executable : _ AccessResult.t -> bool = function
+    | Ok exec_state | Recoverable (exec_state, _) ->
+        ExecutionDomain.is_executable exec_state
+    | FatalError _ ->
+        false
+
+
   let get_pvar_formals pname =
     IRAttributes.load pname |> Option.map ~f:ProcAttributes.get_pvar_formals
 
@@ -1735,7 +1755,10 @@ module PulseTransferFunctions = struct
               Location.pp_file_pos call_loc Procname.pp_verbose callee_procname
               (List.length astates - 1) ;
           if has_continue_program astates then CallGlobalForStats.node_is_not_stuck () ;
-          (List.take astates disjunct_limit, non_disj, `KnownCall)
+          let astates, non_disj =
+            take_up_to_limit ~is_executable:result_is_executable disjunct_limit astates non_disj
+          in
+          (astates, non_disj, `KnownCall)
       | InvalidSpecializedCall specialized_type ->
           let trace = Trace.Immediate {location= call_loc; history= ValueHistory.epoch} in
           let result =
@@ -2485,7 +2508,10 @@ module PulseTransferFunctions = struct
                     other )
             else astates
           in
-          (List.take astates limit, path, non_disj)
+          let astates, non_disj =
+            take_up_to_limit ~is_executable:ExecutionDomain.is_executable limit astates non_disj
+          in
+          (astates, path, non_disj)
       | Store {e1= lhs_exp; e2= rhs_exp; loc; typ} ->
           (* [*lhs_exp := rhs_exp] *)
           let event =
@@ -2624,7 +2650,11 @@ module PulseTransferFunctions = struct
             List.concat_map astates ~f:(fun astate -> exec_store astate |> SatUnsat.to_list)
           in
           let astates = PulseReport.report_results analysis_data path loc results in
-          (List.take astates limit, path, !store_non_disj)
+          let astates, non_disj =
+            take_up_to_limit ~is_executable:ExecutionDomain.is_executable limit astates
+              !store_non_disj
+          in
+          (astates, path, non_disj)
       | Call (ret, call_exp, actuals, loc, call_flags) ->
           let astate_n = check_modified_before_destructor actuals call_exp astate astate_n in
           let astates, astate_n =
@@ -2632,7 +2662,9 @@ module PulseTransferFunctions = struct
                 NonDisjDomain.bind (astates, astate_n) ~f:(fun astate astate_n ->
                     set_global_astates limit path analysis_data exp typ loc astate astate_n ) )
           in
-          let astates = List.take astates limit in
+          let astates, astate_n =
+            take_up_to_limit ~is_executable:(fun _ -> true) limit astates astate_n
+          in
           (* [astates_before] are the states after we evaluate args but before we apply the callee. This is needed for PulseNonDisjunctiveOperations to determine whether we are copying from something pointed to by [this].  *)
           CallGlobalForStats.init_before_call () ;
           let astates, astate_n, astates_before, closure_calls =
@@ -2786,7 +2818,10 @@ module PulseTransferFunctions = struct
                 astate )
           in
           let astates = PulseReport.report_exec_results analysis_data path loc results in
-          (List.take astates limit, path, astate_n)
+          let astates, astate_n =
+            take_up_to_limit ~is_executable:ExecutionDomain.is_executable limit astates astate_n
+          in
+          (astates, path, astate_n)
       | Metadata (ExitScope (vars, location)) ->
           let exec_states, non_disj =
             exit_scope limit vars location path astate astate_n analysis_data
@@ -2934,7 +2969,11 @@ module PulseTransferFunctions = struct
 
   let remember_dropped_disjuncts = NonDisjDomain.remember_dropped_disjuncts
 
-  let non_disj_of_non_executable disjuncts non_disj =
+  let remember_dropped_executable = NonDisjDomain.remember_dropped_executable
+
+  let has_dropped_executable = NonDisjDomain.has_dropped_executable
+
+  let non_disj_of_non_executable ~stopped_at_node disjuncts non_disj =
     if
       List.for_all disjuncts ~f:(function
         | ExecutionDomain.Stopped (ExitProgram _), _ ->
@@ -2946,7 +2985,24 @@ module PulseTransferFunctions = struct
       if Config.pulse_non_disj_bottom_after_exit then
         NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
       else NonDisjDomain.top_keeping_dropped_disjuncts non_disj
-    else NonDisjDomain.top
+    else if
+      stopped_at_node
+      || NonDisjDomain.has_dropped_executable non_disj
+      || NonDisjDomain.copy_state_is_top non_disj
+    then
+      (* A path that could execute reached this node and stopped here, or a limit discarded such
+         a path on the way, here or in a callee, which may then go through this node unanalysed:
+         nothing shows that what continues from here is only what the other branches tracked. The
+         same holds if that was already decided upstream. A path stopping here is not a discarded
+         path: only a real discard is recorded, so that callers do not inherit it. *)
+      NonDisjDomain.top_keeping_dropped_executable non_disj
+    else
+      (* Every disjunct was already stopped when it reached this node: the node is on a branch side
+         that no path the analysis executes takes. Such paths do not reach the next join, so they
+         must not make it forget what the other branches tracked. Keep the dropped flag that top
+         sets, which the fallback for callees without a normal post and the reporting of copies
+         into variables read. *)
+      NonDisjDomain.bottom_with_dropped_disjuncts
 
 
   let pp_session_name _node fmt = F.fprintf fmt "Pulse%t" pp_space_specialization
