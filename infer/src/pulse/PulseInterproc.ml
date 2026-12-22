@@ -1070,7 +1070,11 @@ let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
 let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
     (addr_caller, hist_caller) call_state =
   let subst, translated_post_edges =
-    UnsafeMemory.Edges.fold ~init:(call_state.subst, BaseMemory.Edges.empty) edges_callee_post
+    UnsafeMemory.Edges.fold
+      ~init:
+        ( call_state.subst
+        , BaseMemory.Edges.add_loss_from ~from:edges_callee_post BaseMemory.Edges.empty )
+      edges_callee_post
       ~f:(fun (subst, translated_edges) (access_callee, (addr_callee, hist_post)) ->
         let subst, (addr_curr, hist_curr) =
           subst_find_or_new call_state.astate subst addr_callee ~default_hist_caller:hist_caller

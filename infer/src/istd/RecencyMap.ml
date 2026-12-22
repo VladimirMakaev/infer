@@ -56,6 +56,8 @@ module type S = sig
   val to_seq : t -> (key * value) Seq.t
 
   val merge : f:(key -> value option -> value option -> value option) -> t -> t -> t
+
+  val add_loss_from : from:t -> t -> t
 end
 
 module Make
@@ -83,6 +85,9 @@ module Make
   type t =
     { count_new: int  (** invariant: [count_new] is [M.length new_] *)
     ; new_: (key, value) List.Assoc.t  (** invariant: [List.length new_ ≤ Config.limit] *)
+    ; lossy: bool
+          (** whether a binding may have been thrown away because of the limit, in which case the
+              map may miss bindings that were added to it *)
     ; old: (key, value) List.Assoc.t  (** invariant: [List.length old ≤ Config.limit] *) }
   [@@deriving compare]
 
@@ -90,7 +95,9 @@ module Make
 
   let equal = [%compare.equal: t]
 
-  let empty = {count_new= 0; old= []; new_= []}
+  let empty = {count_new= 0; old= []; new_= []; lossy= false}
+
+  let add_loss_from ~from map = if from.lossy && not map.lossy then {map with lossy= true} else map
 
   let rec remove_aux front_rev key = function
     | [] ->
@@ -143,8 +150,14 @@ module Make
     (* compute the final count first *)
     let next_count_new = if removed_from_new then map.count_new else map.count_new + 1 in
     (* shrink if we are about to go past the limit size of [new_] *)
-    if next_count_new > Config.limit then {count_new= 1; new_= [(key, value)]; old= new_without_key}
-    else {count_new= next_count_new; new_= (key, value) :: new_without_key; old= map.old}
+    if next_count_new > Config.limit then
+      (* the older bindings are thrown away: remember whether one of them is not kept *)
+      let is_kept key' =
+        Key.equal key key' || List.Assoc.mem ~equal:Key.equal new_without_key key'
+      in
+      let lossy = map.lossy || List.exists map.old ~f:(fun (key', _) -> not (is_kept key')) in
+      {count_new= 1; new_= [(key, value)]; old= new_without_key; lossy}
+    else {map with count_new= next_count_new; new_= (key, value) :: new_without_key}
 
 
   let to_seq map =
@@ -178,7 +191,7 @@ module Make
     let compare (k1, _) (k2, _) = Key.compare k1 k2 in
     let new_ = aux [] (bindings map1 |> List.sort ~compare) (bindings map2 |> List.sort ~compare) in
     let count_new = List.length new_ in
-    {old= []; new_; count_new}
+    {old= []; new_; count_new; lossy= map1.lossy || map2.lossy}
 
 
   let exists map ~f =
@@ -202,7 +215,7 @@ module Make
     in
     let new_ = List.filter map.new_ ~f:f_update_count_new in
     let old = List.filter map.old ~f in
-    {new_; count_new= !count_new; old}
+    {map with new_; count_new= !count_new; old}
 
 
   let pp fmt map =
@@ -262,19 +275,36 @@ module Make
         let new_, rest = List.split_n bindings1 Config.limit in
         (new_, Config.limit, rest)
     in
-    let new_, count_new, rest =
+    let new_, count_new, rest, map2_skipped =
       if count_new < Config.limit then
         (* still room: fill with [map2.new_] *)
-        concat_and_spill new_ count_new map2.new_
-      else (new_, count_new, rest)
+        let new_, count_new, rest = concat_and_spill new_ count_new map2.new_ in
+        if count_new < Config.limit then
+          (* still room: fill with the older bindings of [map2] *)
+          let new_, count_new, rest = concat_and_spill new_ count_new map2.old in
+          (new_, count_new, rest, false)
+        else (new_, count_new, rest, not (List.is_empty map2.old))
+      else (new_, count_new, rest, not (is_empty map2))
     in
-    let new_, count_new, rest =
-      if count_new < Config.limit then
-        (* still room: fill with [map2.old] *)
-        concat_and_spill new_ count_new map2.old
-      else (new_, count_new, rest)
+    (* When [new_] fills up before all of [map2] is considered, keep the remaining bindings of
+       [map2] in [old] while it has room, as [add] keeps up to twice the limit of bindings.
+       Dropping them loses every binding of [map2] that [map1] does not also have, e.g. in Pulse, a
+       caller's edges on an address to which a callee's summary adds as many edges as the limit.
+       Only do it when neither map has lost a binding: otherwise [map2] may hold stale bindings for
+       keys that [map1] lost, e.g. fields that the callee wrote before its own map overflowed, and
+       a lossy [map2] may already hold such bindings from an earlier union. *)
+    let old, dropped =
+      if not map2_skipped then (rest, false)
+      else if map1.lossy || map2.lossy then (rest, true)
+      else
+        let held key =
+          List.Assoc.mem ~equal:Key.equal new_ key || List.Assoc.mem ~equal:Key.equal rest key
+        in
+        let skipped =
+          to_seq map2 |> Seq.filter (fun (key, _) -> not (held key)) |> Stdlib.List.of_seq
+        in
+        let kept, dropped = List.split_n skipped (Int.max 0 (Config.limit - List.length rest)) in
+        (rest @ kept, not (List.is_empty dropped))
     in
-    (* Note: we haven't bothered trying to fill [rest] as much as possible because the contract is
-       to keep between [Config.limit] and [2*Config.limit] elements so this is good enough. *)
-    {new_; count_new; old= rest}
+    {new_; count_new; old; lossy= map1.lossy || map2.lossy || dropped}
 end

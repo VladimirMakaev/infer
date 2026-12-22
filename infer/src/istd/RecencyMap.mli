@@ -60,6 +60,10 @@ module type S = sig
   val to_seq : t -> (key * value) Seq.t
 
   val merge : f:(key -> value option -> value option -> value option) -> t -> t -> t
+
+  val add_loss_from : from:t -> t -> t
+  (** [add_loss_from ~from map] is [map], also remembered as possibly missing bindings if [from] is,
+      for when [map] is rebuilt from the bindings of [from] *)
 end
 
 module Make

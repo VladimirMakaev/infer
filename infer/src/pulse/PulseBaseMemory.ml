@@ -33,7 +33,9 @@ module Edges = struct
 
   let canonicalize ~get_var_repr edges =
     let edges', changed =
-      M.fold edges ~init:(M.empty, false) ~f:(fun (edges', changed) (access, (addr, hist)) ->
+      M.fold edges
+        ~init:(M.add_loss_from ~from:edges M.empty, false)
+        ~f:(fun (edges', changed) (access, (addr, hist)) ->
           let addr' = get_var_repr addr in
           let access' = Access.canonicalize ~get_var_repr access in
           let changed =

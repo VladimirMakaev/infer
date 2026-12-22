@@ -2856,7 +2856,16 @@ let add_need_dynamic_type_specialization receiver_addr astate =
 
 let set_post_edges addr edges astate =
   if RawMemory.Edges.is_empty edges then astate
-  else SafeMemory.map_post_heap astate ~f:(BaseMemory.add (CanonValue.canon' astate addr) edges)
+  else
+    let addr = CanonValue.canon' astate addr in
+    SafeMemory.map_post_heap astate ~f:(fun heap ->
+        (* [edges] are usually rebuilt from the cell's: they miss what the cell's edges missed *)
+        let edges =
+          BaseMemory.find_opt addr heap
+          |> Option.value_map ~default:edges ~f:(fun from ->
+              BaseMemory.Edges.add_loss_from ~from edges )
+        in
+        BaseMemory.add addr edges heap )
 
 
 let find_post_cell_opt addr astate =
