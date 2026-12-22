@@ -152,14 +152,16 @@ let%expect_test "conditions: every kind, operands kept apart" =
        ; idx= x_pure
        ; size= ItvPure.of_int 8
        ; last_included= false
-       ; void_ptr= false } ) ;
+       ; void_ptr= false
+       ; row= false } ) ;
   condition "array access, <= length"
     (VArrayAccess
        { offset= ItvPure.zero
        ; idx= ItvPure.of_int 2
        ; size= itv_of_ints 4 6
        ; last_included= true
-       ; void_ptr= false } ) ;
+       ; void_ptr= false
+       ; row= false } ) ;
   (* the checker compares a length made non-negative ([ArrayAccessCondition.check]) *)
   condition "array access, length -5..6"
     (VArrayAccess
@@ -167,14 +169,24 @@ let%expect_test "conditions: every kind, operands kept apart" =
        ; idx= ItvPure.of_int 2
        ; size= itv_of_ints (-5) 6
        ; last_included= false
-       ; void_ptr= false } ) ;
+       ; void_ptr= false
+       ; row= false } ) ;
   condition "array access, void *"
     (VArrayAccess
        { offset= ItvPure.zero
        ; idx= ItvPure.of_int 2
        ; size= ItvPure.of_int 4
        ; last_included= false
-       ; void_ptr= true } ) ;
+       ; void_ptr= true
+       ; row= false } ) ;
+  condition "array access, row index"
+    (VArrayAccess
+       { offset= ItvPure.zero
+       ; idx= ItvPure.of_int 4
+       ; size= ItvPure.of_int 4
+       ; last_included= false
+       ; void_ptr= false
+       ; row= true } ) ;
   condition "alloc size" (VAllocSize {length= x_pure; can_be_zero= true}) ;
   condition "overflow, mult"
     (VBinaryOperation {binop= `Mult; typ= IInt; lhs= x_pure; rhs= ItvPure.of_int 3}) ;
@@ -186,6 +198,7 @@ let%expect_test "conditions: every kind, operands kept apart" =
     array access, <= length  {"array_access":{"index":[{"int":"2"}],"last_included":true,"length":[{"int":"4"},{"int":"6"}],"offset":[{"int":"0"}]}}
     array access, length -5..6 {"array_access":{"index":[{"int":"2"}],"length":[{"int":"0"},{"int":"6"}],"offset":[{"int":"0"}]}}
     array access, void *     omitted: void_ptr
+    array access, row index  omitted: row
     alloc size               {"alloc_size":{"can_be_zero":true,"length":[{"value":{"root":{"formal":0},"steps":[{"deref":true}]}}]}}
     overflow, mult           {"integer_overflow":{"kind":"int","lhs":[{"value":{"root":{"formal":0},"steps":[{"deref":true}]}}],"op":"mul","rhs":[{"int":"3"}]}}
     overflow, minus          {"integer_overflow":{"kind":"unsigned char","lhs":[{"int":"1"}],"op":"sub","rhs":[{"value":{"root":{"formal":0},"steps":[{"deref":true}]}}]}}

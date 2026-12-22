@@ -181,7 +181,10 @@ let condition_of_view ctx (view : PO.Condition.view) : J.bo_condition =
   | VArrayAccess {void_ptr= true} ->
       (* Inferbo reports an access through a [void *] only at low confidence: not exported *)
       unexportable "void_ptr"
-  | VArrayAccess {offset; idx; size; last_included; void_ptr= false} ->
+  | VArrayAccess {row= true} ->
+      (* a row index, reported only when out of range on every path: not an array access *)
+      unexportable "row"
+  | VArrayAccess {offset; idx; size; last_included; void_ptr= false; row= false} ->
       (* the length as the checker compares it ([ArrayAccessCondition.check]) *)
       { C.empty_bo_condition with
         array_access=
