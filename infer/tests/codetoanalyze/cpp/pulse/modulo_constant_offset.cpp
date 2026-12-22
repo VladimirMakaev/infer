@@ -11,7 +11,7 @@
 //
 //   m divides z      `(v + 2) % 2`  to  `v % 2`         right about zero, wrong value when
 //                                                        `v + 2` and `v` differ in sign
-//   z reducible      `(v + 4) % 3`  to  `(v + 1) % 3`   same sign problem
+//   z reducible      `(v + 4) % 3`  to  `(v + 1) % 3`   same sign problem; no longer applied
 //   z already small  `(v + 4) % 16` to  `v`             drops the `%`, wrong for every sign
 //   constant m first `6 % (v + 6)`  to  `v % 6`         reads the operands the wrong way round
 //
@@ -46,12 +46,23 @@ int guarded(int sum, int v) {
 
 // --- z reducible ------------------------------------------------------------------------------
 
-// FP: `guarded(1, -3)` is `1 % 3`, which is 1, so the guard below is false and the pointer is
-// never null. Reducing the offset makes the dividend `-3 + 1`, and `-2 % 3` is `-2`, so the guard
-// is taken and a null dereference reported that cannot happen.
-void FP_deref_after_offset_check_ok() {
+// `guarded(1, -3)` is `1 % 3`, which is 1, so the guard below is false and the pointer is never
+// null. Reducing the offset made the dividend `-3 + 1`, and `-2 % 3` is `-2`, so the guard was
+// taken and a null dereference reported that cannot happen.
+void deref_after_offset_check_ok() {
   int* p = &global;
   if (guarded(1, -3) != 1) {
+    p = nullptr;
+  }
+  *p = 1;
+}
+
+// The same call the other way round: the value really is 1, so the pointer really is null.
+// Reducing the offset read it as -2 and hid the dereference; with the case above, this tells a
+// fix that computes the value apart from one that only drops the path.
+void deref_after_offset_check_bad() {
+  int* p = &global;
+  if (guarded(1, -3) == 1) {
     p = nullptr;
   }
   *p = 1;

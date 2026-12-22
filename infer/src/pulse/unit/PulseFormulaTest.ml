@@ -992,6 +992,20 @@ let%test_module "modulo" =
     let%expect_test _ =
       test (y = (x - i 3) mod i 3 && x mod i 3 <> y) ;
       [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* [(w + 4) mod 3] is not [(w + 1) mod 3]: at [w = -3] they are 1 and -2 *)
+    let%expect_test _ =
+      test (x = w + i 4 && z = w + i 1 && y = x mod i 3 && z mod i 3 <> y) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: var_eqs: x=v6 ∧ y=v8 ∧ z=v7
+             && linear_eqs: x = w+4 ∧ z = w+1
+             && term_eqs: [w+1]=z∧[w+4]=x∧([w+1] mod 3)=v9∧([w+4] mod 3)=y
+             && intervals: y∈[-2,2] ∧ v9∈[-2,2]
+             && atoms: {[-y+v9] ≠ 0}
+        |}]
   end )
 
 
