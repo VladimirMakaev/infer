@@ -151,15 +151,12 @@ class ConsistentOrder {
   Mutexed<Payload> mA, mB;
 };
 
-// NOT FIXED. unlock() releases the lock, so taking it again is fine, but the method is itself
-// conditional and do_call_with_inferred_guards decides whether a method unlocks a guard from the
-// MUST-release set, which a conditional unlock() leaves empty. The guard therefore stays locked
-// and the later acquisition looks like a self deadlock. Recognising a conditional unlock() needs
-// a may-release answer there too, and then the mirror for a conditional lock(), which is a
-// larger change: see the notes on AE3.
-class FP_ExplicitUnlock {
+// unlock() releases the lock only under the flag, but it is still the guard's release, so taking
+// the lock again is fine. Shares its canonical lock with Channel above, so a report here would be
+// folded into that one: ownership_flag_guard.cpp has the cases, one class each.
+class ExplicitUnlock {
  public:
-  int FP_unlock_then_relock_ok() {
+  int unlock_then_relock_ok() {
     Mutexed<Payload>::Locked held(mInput);
     int n = held->slots;
     held.unlock();

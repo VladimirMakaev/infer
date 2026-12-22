@@ -713,6 +713,10 @@ module LockState : sig
       one; only for deciding whether a class's destructor is the releasing half of a scoped guard *)
 
   val get_unlocked : t -> Lock.t list
+
+  val is_held : Lock.t -> t -> bool
+
+  val hold_once_more : other:t -> Lock.t -> t -> t
 end = struct
   (* abstraction limit for lock counts *)
   let max_lock_depth_allowed = 5
@@ -776,6 +780,23 @@ end = struct
 
 
   let get_unlocked {unlocked} = UnlockedMap.bindings unlocked |> List.map ~f:fst
+
+  let is_held lock {held} = HeldMap.mem lock held
+
+  (* hold the lock once more if it is held, or else once, with the acquisition [other] records *)
+  let hold_once_more ~other lock lock_state =
+    match HeldMap.find_opt lock lock_state.held with
+    | Some count ->
+        {lock_state with held= HeldMap.add lock (LockCount.increment count) lock_state.held}
+    | None -> (
+      match Acquisitions.find_opt (Acquisition.make_dummy lock) other.acquisitions with
+      | Some acquisition ->
+          { lock_state with
+            held= HeldMap.add lock LockCount.(increment top) lock_state.held
+          ; acquisitions= Acquisitions.add acquisition lock_state.acquisitions }
+      | None ->
+          lock_state )
+
 
   let pp fmt {held; unlocked; may_unlocked; acquisitions} =
     F.fprintf fmt "{@[map= %a;@;unlocked= %a;@;may_unlocked= %a;@;acquisitions= %a@]}" HeldMap.pp
@@ -1241,6 +1262,28 @@ module GuardToLockMap = struct
   let add_guard astate ~guard ~locks = add guard (FlatLocks.v locks) astate
 end
 
+(* Whether a local guard whose class releases its lock only under an ownership flag still owns
+   it, for the guards whose every use so far is understood; a guard owning its lock on one path
+   and not on another is not tracked. *)
+module GuardOwnership = struct
+  module State = struct
+    type t = Owned | Released [@@deriving equal]
+
+    let pp fmt = function
+      | Owned ->
+          F.pp_print_string fmt "owned"
+      | Released ->
+          F.pp_print_string fmt "released"
+  end
+
+  module Ownership = AbstractDomain.Flat (State)
+  include AbstractDomain.SafeInvertedMap (HilExp) (Ownership)
+
+  let get guard ownership = find_opt guard ownership |> Option.bind ~f:Ownership.get
+
+  let set guard state ownership = add guard (Ownership.v state) ownership
+end
+
 module Attribute = struct
   type t =
     | Nothing
@@ -1334,7 +1377,8 @@ type t =
   ; field_aliases: FieldAliases.t
   ; null_locs: NullLocs.t
   ; lazily_initalized: LazilyInitialized.t
-  ; return_alias: ReturnAliasDomain.t }
+  ; return_alias: ReturnAliasDomain.t
+  ; guard_ownership: GuardOwnership.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -1350,7 +1394,8 @@ let initial =
   ; field_aliases= FieldAliases.top
   ; null_locs= NullLocs.empty
   ; lazily_initalized= LazilyInitialized.empty
-  ; return_alias= ReturnAliasDomain.bottom }
+  ; return_alias= ReturnAliasDomain.bottom
+  ; guard_ownership= GuardOwnership.empty }
 
 
 let pp fmt astate =
@@ -1366,12 +1411,13 @@ let pp fmt astate =
      null_locs= %a\n\
      lazily_initialized= %a\n\
      return_alias= %a\n\
+     guard_ownership= %a\n\
     \     @]}"
     GuardToLockMap.pp astate.guard_map LockState.pp astate.lock_state NullLocsCriticalPairs.pp
     astate.critical_pairs AttributeDomain.pp astate.attributes ThreadDomain.pp astate.thread
     ScheduledWorkDomain.pp astate.scheduled_work VarDomain.pp astate.var_state FieldAliases.pp
     astate.field_aliases NullLocs.pp astate.null_locs LazilyInitialized.pp astate.lazily_initalized
-    ReturnAliasDomain.pp astate.return_alias
+    ReturnAliasDomain.pp astate.return_alias GuardOwnership.pp astate.guard_ownership
 
 
 let add_critical_pair ~tenv_opt lock_state null_locs event ~loc acc =
@@ -1492,16 +1538,37 @@ let release ({lock_state} as astate) locks =
 
 
 let add_guard ~acquire_now ~procname ~loc tenv astate guard locks =
-  let astate = {astate with guard_map= GuardToLockMap.add_guard ~guard ~locks astate.guard_map} in
+  let astate =
+    { astate with
+      guard_map= GuardToLockMap.add_guard ~guard ~locks astate.guard_map
+    ; guard_ownership= GuardOwnership.remove guard astate.guard_ownership }
+  in
   if acquire_now then acquire ~tenv astate ~procname ~loc locks else astate
+
+
+let get_guard_ownership astate guard = GuardOwnership.get guard astate.guard_ownership
+
+let set_guard_ownership astate guard state =
+  {astate with guard_ownership= GuardOwnership.set guard state astate.guard_ownership}
+
+
+let get_tracked_guards astate =
+  GuardOwnership.fold (fun guard _ guards -> guard :: guards) astate.guard_ownership []
+
+
+let is_released_guard astate guard =
+  Option.exists (get_guard_ownership astate guard) ~f:(GuardOwnership.State.equal Released)
 
 
 let remove_guard astate guard =
   GuardToLockMap.find_opt guard astate.guard_map
   |> Option.value_map ~default:astate ~f:(fun locks_opt ->
       let locks = FlatLocks.get locks_opt |> Option.value ~default:[] in
-      let astate = release astate locks in
-      {astate with guard_map= GuardToLockMap.remove_guard astate.guard_map guard} )
+      (* a guard that gave its lock up under its flag releases nothing *)
+      let astate = if is_released_guard astate guard then astate else release astate locks in
+      { astate with
+        guard_map= GuardToLockMap.remove_guard astate.guard_map guard
+      ; guard_ownership= GuardOwnership.remove guard astate.guard_ownership } )
 
 
 (* a moved-from guard owns nothing, so the entry moves rather than being copied; the locks
@@ -1557,6 +1624,74 @@ let lock_guard ~procname ~loc tenv astate guard =
   GuardToLockMap.find_opt guard astate.guard_map
   |> Option.value_map ~default:astate ~f:(fun locks_opt ->
       FlatLocks.get locks_opt |> Option.value ~default:[] |> acquire ~tenv astate ~procname ~loc )
+
+
+(* Stop tracking the guard, which then holds its lock as a flag guard does without ownership
+   tracking. A released guard takes it back here, as whatever uses the guard now may do: while
+   another acquisition holds it, that is a self deadlock; otherwise the lock is only held from now
+   on, without a lock order that the use may not create. *)
+let give_up_guard_ownership ~tenv ~procname ~loc astate guard =
+  let astate =
+    match get_guard_lock astate guard with
+    | Some lock when is_released_guard astate guard ->
+        if LockState.is_held lock astate.lock_state then lock_guard ~procname ~loc tenv astate guard
+        else {astate with lock_state= LockState.acquire ~procname ~loc lock astate.lock_state}
+    | _ ->
+        astate
+  in
+  {astate with guard_ownership= GuardOwnership.remove guard astate.guard_ownership}
+
+
+(* A guard tracked on one side of a join whose ownership, or whether its lock is held, differs on
+   the other side is no longer tracked on either side, and both sides first return to the state
+   they would have without ownership tracking, where a flag guard holds its lock until destroyed:
+   a released guard holds it once more. Joining the two tracked states instead would lose the lock
+   held on one side only, with the lock orders and self deadlocks it takes part in. *)
+let reconcile_guard_ownership lhs rhs =
+  let guard_lock guard = Option.first_some (get_guard_lock lhs guard) (get_guard_lock rhs guard) in
+  let differs guard =
+    (not
+       (Option.equal GuardOwnership.State.equal (get_guard_ownership lhs guard)
+          (get_guard_ownership rhs guard) ) )
+    || Option.exists (guard_lock guard) ~f:(fun lock ->
+        not
+          (Bool.equal
+             (LockState.is_held lock lhs.lock_state)
+             (LockState.is_held lock rhs.lock_state) ) )
+  in
+  let differing =
+    get_tracked_guards lhs @ get_tracked_guards rhs
+    |> List.dedup_and_sort ~compare:HilExp.compare
+    |> List.filter ~f:differs
+  in
+  let forget ~other astate =
+    List.fold differing ~init:astate ~f:(fun astate guard ->
+        let lock_state =
+          match guard_lock guard with
+          | Some lock when is_released_guard astate guard ->
+              LockState.hold_once_more ~other:other.lock_state lock astate.lock_state
+          | _ ->
+              astate.lock_state
+        in
+        {astate with lock_state; guard_ownership= GuardOwnership.remove guard astate.guard_ownership} )
+  in
+  if List.is_empty differing then (lhs, rhs) else (forget ~other:rhs lhs, forget ~other:lhs rhs)
+
+
+let join lhs rhs =
+  if GuardOwnership.is_empty lhs.guard_ownership && GuardOwnership.is_empty rhs.guard_ownership then
+    join lhs rhs
+  else
+    let lhs, rhs = reconcile_guard_ownership lhs rhs in
+    join lhs rhs
+
+
+let widen ~prev ~next ~num_iters =
+  if GuardOwnership.is_empty prev.guard_ownership && GuardOwnership.is_empty next.guard_ownership
+  then widen ~prev ~next ~num_iters
+  else
+    let prev, next = reconcile_guard_ownership prev next in
+    widen ~prev ~next ~num_iters
 
 
 let schedule_work loc thread_constraint astate procname =
@@ -1694,7 +1829,9 @@ let summary_of_astate : Procdesc.t -> t -> summary =
   (* Interprocedural handling of guards is not implemented, so we remove guarded locks from
      summary *)
   let astate_without_guard =
-    GuardToLockMap.fold (fun guard _locks acc -> unlock_guard acc guard) astate.guard_map astate
+    GuardToLockMap.fold
+      (fun guard _locks acc -> if is_released_guard acc guard then acc else unlock_guard acc guard)
+      astate.guard_map astate
   in
   (* The frontend translates a coroutine as one procedure -- promise, return object, then the
      BODY -- so a lazy task's critical pairs are its body's, and they do not happen where the

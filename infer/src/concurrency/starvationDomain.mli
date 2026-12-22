@@ -189,6 +189,16 @@ module NullLocsCriticalPairs : AbstractDomain.FiniteSetS
 
 module GuardToLockMap : AbstractDomain.WithTop
 
+(** Whether a local guard whose class releases its lock only under an ownership flag still owns it,
+    while every use of the guard is understood and the answer is the same on every path. *)
+module GuardOwnership : sig
+  module State : sig
+    type t = Owned | Released
+  end
+
+  include AbstractDomain.WithTop
+end
+
 (** Tracks expression attributes *)
 module Attribute : sig
   type t =
@@ -249,7 +259,8 @@ type t =
   ; field_aliases: FieldAliases.t
   ; null_locs: NullLocs.t
   ; lazily_initalized: LazilyInitialized.t
-  ; return_alias: ReturnAliasDomain.t }
+  ; return_alias: ReturnAliasDomain.t
+  ; guard_ownership: GuardOwnership.t }
 
 include AbstractDomain.S with type t := t
 
@@ -315,10 +326,24 @@ val get_guard_lock : t -> HilExp.t -> Lock.t option
 (** The lock of the guard constructed on the expression, if it has exactly one. *)
 
 val remove_guard : t -> HilExp.t -> t
-(** Destroy the guard and release its locks. *)
+(** Destroy the guard and release its locks, unless it gave them up under its ownership flag. *)
 
 val unlock_guard : t -> HilExp.t -> t
 (** Release the locks the guard was constructed with. *)
+
+val get_guard_ownership : t -> HilExp.t -> GuardOwnership.State.t option
+(** Whether the guard owns its lock, if that is tracked. *)
+
+val set_guard_ownership : t -> HilExp.t -> GuardOwnership.State.t -> t
+(** Track whether the guard owns its lock. *)
+
+val get_tracked_guards : t -> HilExp.t list
+
+val give_up_guard_ownership :
+  tenv:Tenv.t -> procname:Procname.t -> loc:Location.t -> t -> HilExp.t -> t
+(** Stop tracking the guard's ownership; a released guard takes its lock back, as whatever uses the
+    guard then may do: a flag guard holds its lock until destroyed when its ownership is not
+    tracked. *)
 
 val schedule_work :
   Location.t -> StarvationModels.scheduler_thread_constraint -> t -> Procname.t -> t

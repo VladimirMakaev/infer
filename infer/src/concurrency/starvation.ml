@@ -167,6 +167,473 @@ let get_restoring_guard_formals proc_desc =
         else restoring )
 
 
+(** Guard classes whose destructor releases their mutex only under a boolean ownership flag, and
+    whose [unlock()] and [lock()] give it up and take it back under the same flag:
+
+    {[
+      ~Guard() { if (owns_) m_.unlock(); }
+      void unlock() { if (owns_) { owns_ = false; m_.unlock(); } }
+      void lock() { if (!owns_) { m_.lock(); owns_ = true; } }
+    ]}
+
+    All of it is read from the code of these methods, following every path with the value of the
+    flag. Anything else on a path (another condition, a call other than locking or unlocking a mutex
+    held in a field, the address of the flag or of that field, [this] escaping, a loop, a call
+    nested too deep) leaves the class or method unproven. *)
+module FlagGuard : sig
+  type transition = Release | Take
+
+  val get_transition : Tenv.t -> Typ.Name.t -> Procname.t -> transition option
+  (** [unlock()] ([lock()]) of a flag guard class that releases (takes) its mutex and clears (sets)
+      its flag if the flag is set (clear), and does nothing otherwise *)
+
+  val constructs_owned : Tenv.t -> Typ.Name.t -> Procname.t -> bool
+  (** a constructor of a flag guard class that takes its mutex and sets its flag on every path, or a
+      procedure returning a flag guard by value that only constructs it with such a constructor *)
+
+  val leaves_ownership : Tenv.t -> Typ.Name.t -> Procname.t -> bool
+  (** a method of a flag guard class that does not write the flag or the mutex field, take their
+      address, call anything, or let [this] escape *)
+
+  val escapes : Pvar.t -> Typ.Name.t -> Sil.instr -> bool
+  (** whether the instruction uses the local guard other than by calling a method of its class on it
+      or reading it *)
+end = struct
+  type transition = Release | Take
+
+  type spec = {flag: Fieldname.t; mutex: Fieldname.t}
+
+  exception Unproven
+
+  (* the value of the flag: known, or still the one it had on entry *)
+  type value = Known of bool | Entry
+
+  type path =
+    { value: value
+    ; entry: bool option  (** what the path assumed of the flag's value on entry *)
+    ; events: (bool * Fieldname.t) list
+          (** the mutexes held in fields that the path locked ([true]) or unlocked, latest first *)
+    }
+
+  let equal_events =
+    List.equal (fun (lock, field) (lock', field') ->
+        Bool.equal lock lock' && Fieldname.equal field field' )
+
+
+  let start_unknown = {value= Entry; entry= None; events= []}
+
+  let start_known value = {value= Known value; entry= Some value; events= []}
+
+  let max_inlining_depth = 2
+
+  let max_visits = 256
+
+  let get_this_ids instrs =
+    List.filter_map instrs ~f:(fun (instr : Sil.instr) ->
+        match instr with Load {id; e= Lvar pvar} when Pvar.is_this pvar -> Some id | _ -> None )
+
+
+  let get_instrs pdesc =
+    Procdesc.fold_instrs pdesc ~init:[] ~f:(fun instrs _ instr -> instr :: instrs)
+
+
+  (* [this] itself, or the address of a [followed] field of it, occurring in the expression *)
+  let rec leaks ~is_this ~followed (e : Exp.t) =
+    match e with
+    | Var _ ->
+        is_this e
+    | Lfield ({exp}, field, _) when is_this exp ->
+        followed field
+    | Lfield ({exp= e}, _, _) | UnOp (_, e, _) | Cast (_, e) | Exn e ->
+        leaks ~is_this ~followed e
+    | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+        leaks ~is_this ~followed e1 || leaks ~is_this ~followed e2
+    | Closure {captured_vars} ->
+        List.exists captured_vars ~f:(fun (e, _) -> leaks ~is_this ~followed e)
+    | Const _ | Lvar _ | Sizeof _ ->
+        false
+
+
+  (* the identifier a condition tests, and the value of it that makes the condition hold *)
+  let rec tested (condition : Exp.t) =
+    match condition with
+    | Var id ->
+        Some (id, true)
+    | UnOp (LNot, e, _) ->
+        tested e |> Option.map ~f:(fun (id, value) -> (id, not value))
+    | BinOp (((Ne | Eq) as op), e, Const (Cint zero)) when IntLit.iszero zero ->
+        compared op e
+    | BinOp (((Ne | Eq) as op), Const (Cint zero), e) when IntLit.iszero zero ->
+        compared op e
+    | Cast (_, e) ->
+        tested e
+    | _ ->
+        None
+
+
+  (* [e != 0] holds when [e] does, [e == 0] when it does not *)
+  and compared (op : Binop.t) e =
+    tested e
+    |> Option.map ~f:(fun (id, value) -> match op with Eq -> (id, not value) | _ -> (id, value))
+
+
+  let is_method_of class_name pname =
+    Procname.get_class_type_name pname |> Option.exists ~f:(Typ.Name.equal class_name)
+
+
+  (** every path through [pname] from [start]; [may_store] says which fields of [this] other than
+      the flag may be written *)
+  let rec walk ~class_name ~flag ~may_store ~depth pname (start : path) =
+    let pdesc = match Procdesc.load pname with Some pdesc -> pdesc | None -> raise Unproven in
+    let instrs = get_instrs pdesc in
+    let this_ids = get_this_ids instrs in
+    let is_this (e : Exp.t) =
+      match e with Var id -> List.mem this_ids id ~equal:Ident.equal | _ -> false
+    in
+    let loaded_from_field =
+      List.filter_map instrs ~f:(fun (instr : Sil.instr) ->
+          match instr with
+          | Load {id; e= Lfield ({exp}, field, _)} when is_this exp ->
+              Some (id, field)
+          | _ ->
+              None )
+    in
+    (* the field of [this] holding the mutex an expression names: a member or a referent *)
+    let mutex_field (e : Exp.t) =
+      match e with
+      | Lfield ({exp}, field, _) when is_this exp ->
+          Some field
+      | Var id ->
+          List.Assoc.find loaded_from_field id ~equal:Ident.equal
+      | _ ->
+          None
+    in
+    let followed field = Fieldname.equal field flag || not (may_store field) in
+    let leaks = leaks ~is_this ~followed in
+    let exec (path, flag_ids) (instr : Sil.instr) =
+      match instr with
+      | Load {id; e= Lfield ({exp}, field, _)} when is_this exp && Fieldname.equal field flag ->
+          [(path, (id, path.value) :: flag_ids)]
+      | Load _ ->
+          [(path, flag_ids)]
+      | Store {e1= Lfield ({exp}, field, _); e2} when is_this exp -> (
+          if leaks e2 then raise Unproven ;
+          match e2 with
+          | Const (Cint stored) when Fieldname.equal field flag ->
+              [({path with value= Known (not (IntLit.iszero stored))}, flag_ids)]
+          | _ when (not (Fieldname.equal field flag)) && may_store field ->
+              [(path, flag_ids)]
+          | _ ->
+              raise Unproven )
+      | Store {e1; e2} ->
+          if leaks e1 || leaks e2 then raise Unproven ;
+          [(path, flag_ids)]
+      | Prune (Const (Cint constant), _, _, _) ->
+          if IntLit.iszero constant then [] else [(path, flag_ids)]
+      | Prune (condition, _, _, _) -> (
+        match tested condition with
+        | Some (id, holds) -> (
+          match List.Assoc.find flag_ids id ~equal:Ident.equal with
+          | Some (Known known) ->
+              if Bool.equal known holds then [(path, flag_ids)] else []
+          | Some Entry -> (
+            match path.entry with
+            | Some assumed when not (Bool.equal assumed holds) ->
+                []
+            | _ ->
+                (* the flag still has its entry value unless written since it was read *)
+                let value = match path.value with Entry -> Known holds | known -> known in
+                [({path with entry= Some holds; value}, flag_ids)] )
+          | None ->
+              raise Unproven )
+        | None ->
+            raise Unproven )
+      | Call (_, Const (Cfun callee), args, _, _) when BuiltinDecl.is_declared callee ->
+          if List.exists args ~f:(fun (e, _) -> leaks e) then raise Unproven ;
+          [(path, flag_ids)]
+      | Call (_, Const (Cfun callee), [(receiver, _)], _, _)
+        when is_this receiver && is_method_of class_name callee ->
+          if depth <= 0 then raise Unproven ;
+          walk ~class_name ~flag ~may_store ~depth:(depth - 1) callee path
+          |> List.map ~f:(fun path -> (path, flag_ids))
+      | Call (_, Const (Cfun callee), [(receiver, _)], _, _) -> (
+          let lock =
+            match Procname.get_method callee with
+            | "lock" ->
+                Some true
+            | "unlock" ->
+                Some false
+            | _ ->
+                None
+          in
+          match (lock, mutex_field receiver) with
+          | Some lock, Some field when not (Fieldname.equal field flag) ->
+              [({path with events= (lock, field) :: path.events}, flag_ids)]
+          | _ ->
+              raise Unproven )
+      | Call _ ->
+          raise Unproven
+      | Metadata _ ->
+          [(path, flag_ids)]
+    in
+    let exit = Procdesc.get_exit_node pdesc in
+    let visits = ref 0 in
+    let rec visit node states visited paths =
+      incr visits ;
+      if !visits > max_visits then raise Unproven ;
+      let states =
+        Instrs.fold (Procdesc.Node.get_instrs node) ~init:states ~f:(fun states instr ->
+            List.concat_map states ~f:(fun state -> exec state instr) )
+      in
+      if List.is_empty states then paths
+      else if Procdesc.Node.equal node exit then List.map states ~f:fst @ paths
+      else
+        (* a node without successors other than the exit node does not return *)
+        List.fold (Procdesc.Node.get_succs node) ~init:paths ~f:(fun paths succ ->
+            if Procdesc.NodeSet.mem succ visited then raise Unproven ;
+            visit succ states (Procdesc.NodeSet.add succ visited) paths )
+    in
+    let start_node = Procdesc.get_start_node pdesc in
+    visit start_node [(start, [])] (Procdesc.NodeSet.singleton start_node) []
+
+
+  let get_paths ~class_name ~flag ~may_store pname start =
+    try Some (walk ~class_name ~flag ~may_store ~depth:max_inlining_depth pname start)
+    with Unproven -> None
+
+
+  let ends_with value (path : path) =
+    match path.value with Known known -> Bool.equal known value | Entry -> false
+
+
+  (* the paths, at least one, all leave the flag at [value] after exactly [events] *)
+  let all_end_with value events = function
+    | Some (_ :: _ as paths) ->
+        List.for_all paths ~f:(fun (path : path) ->
+            ends_with value path && equal_events path.events events )
+    | Some [] | None ->
+        false
+
+
+  (* the destructor releases the mutex on exactly the paths where the flag is set on entry *)
+  let compute_spec tenv class_name destructor =
+    let fields =
+      Tenv.lookup tenv class_name
+      |> Option.value_map ~default:[] ~f:(fun ({fields} : Struct.t) -> fields)
+    in
+    let spec_of ({name= flag; typ} : Struct.field) =
+      match typ.desc with
+      | Tint IBool ->
+          let open IOption.Let_syntax in
+          let* paths =
+            get_paths ~class_name ~flag ~may_store:(fun _ -> true) destructor start_unknown
+          in
+          let* mutex =
+            List.find_map paths ~f:(fun (path : path) ->
+                match path.events with [(false, mutex)] -> Some mutex | _ -> None )
+          in
+          let releases_iff_owned (path : path) =
+            match path.entry with
+            | Some true ->
+                equal_events path.events [(false, mutex)]
+            | Some false ->
+                List.is_empty path.events
+            | None ->
+                false
+          in
+          Option.some_if
+            ( List.for_all paths ~f:releases_iff_owned
+            && List.exists paths ~f:(fun (path : path) ->
+                Option.equal Bool.equal path.entry (Some false) ) )
+            {flag; mutex}
+      | _ ->
+          None
+    in
+    match List.filter_map fields ~f:spec_of with [spec] -> Some spec | _ -> None
+
+
+  let spec_cache : spec option Procname.Cache.t =
+    Procname.Cache.create ~name:"starvation_flag_guard_spec"
+
+
+  let get_spec tenv class_name =
+    let open IOption.Let_syntax in
+    let* ({methods} : Struct.t) = Tenv.lookup tenv class_name in
+    let* destructor =
+      List.find_map methods ~f:(fun meth ->
+          let pname = Struct.name_of_tenv_method meth in
+          Option.some_if (Procname.is_destructor pname) pname )
+    in
+    match Procname.Cache.lookup spec_cache destructor with
+    | Some spec ->
+        spec
+    | None ->
+        let spec = compute_spec tenv class_name destructor in
+        Procname.Cache.add spec_cache destructor spec ;
+        spec
+
+
+  let cached cache pname compute =
+    match Procname.Cache.lookup cache pname with
+    | Some result ->
+        result
+    | None ->
+        let result = compute () in
+        Procname.Cache.add cache pname result ;
+        result
+
+
+  let transition_cache : transition option Procname.Cache.t =
+    Procname.Cache.create ~name:"starvation_flag_guard_transition"
+
+
+  let get_transition tenv class_name callee =
+    cached transition_cache callee (fun () ->
+        let open IOption.Let_syntax in
+        let* transition =
+          match Procname.get_method callee with
+          | "unlock" ->
+              Some Release
+          | "lock" ->
+              Some Take
+          | _ ->
+              None
+        in
+        let* {flag; mutex} = get_spec tenv class_name in
+        let may_store field = not (Fieldname.equal field mutex) in
+        let paths owned = get_paths ~class_name ~flag ~may_store callee (start_known owned) in
+        let proven =
+          match transition with
+          | Release ->
+              all_end_with false [(false, mutex)] (paths true)
+              && all_end_with false [] (paths false)
+          | Take ->
+              all_end_with true [(true, mutex)] (paths false) && all_end_with true [] (paths true)
+        in
+        Option.some_if proven transition )
+
+
+  let constructor_cache : bool Procname.Cache.t =
+    Procname.Cache.create ~name:"starvation_flag_guard_constructor"
+
+
+  let constructor_takes_ownership tenv class_name constructor =
+    cached constructor_cache constructor (fun () ->
+        get_spec tenv class_name
+        |> Option.exists ~f:(fun {flag; mutex} ->
+            get_paths ~class_name ~flag ~may_store:(fun _ -> true) constructor start_unknown
+            |> all_end_with true [(true, mutex)] ) )
+
+
+  (* a procedure returning the guard by value that does nothing but construct it *)
+  let returns_owned tenv class_name pname =
+    Procdesc.load pname
+    |> Option.exists ~f:(fun pdesc ->
+        let attributes = Procdesc.get_attributes pdesc in
+        attributes.ProcAttributes.has_added_return_param
+        &&
+        let instrs = get_instrs pdesc in
+        let returned =
+          List.last attributes.ProcAttributes.formals
+          |> Option.map ~f:(fun (name, _, _) -> Pvar.mk name pname)
+        in
+        let is_returned (e : Exp.t) =
+          match e with
+          | Lvar pvar ->
+              Option.exists returned ~f:(Pvar.equal pvar)
+          | Var id ->
+              List.exists instrs ~f:(fun (instr : Sil.instr) ->
+                  match instr with
+                  | Load {id= id'; e= Lvar pvar} ->
+                      Ident.equal id id' && Option.exists returned ~f:(Pvar.equal pvar)
+                  | _ ->
+                      false )
+          | _ ->
+              false
+        in
+        let calls =
+          List.filter_map instrs ~f:(fun (instr : Sil.instr) ->
+              match instr with
+              | Call (_, Const (Cfun callee), _, _, _) when BuiltinDecl.is_declared callee ->
+                  None
+              | Call (_, callee, args, _, _) ->
+                  Some (callee, args)
+              | _ ->
+                  None )
+        in
+        match calls with
+        | [(Const (Cfun constructor), (receiver, _) :: _)] ->
+            Procname.is_constructor constructor
+            && is_method_of class_name constructor
+            && is_returned receiver
+            && constructor_takes_ownership tenv class_name constructor
+        | _ ->
+            false )
+
+
+  let constructs_owned tenv class_name pname =
+    if Procname.is_constructor pname then constructor_takes_ownership tenv class_name pname
+    else returns_owned tenv class_name pname
+
+
+  let pure_cache : bool Procname.Cache.t = Procname.Cache.create ~name:"starvation_flag_guard_pure"
+
+  let leaves_ownership tenv class_name meth =
+    cached pure_cache meth (fun () ->
+        Option.both (get_spec tenv class_name) (Procdesc.load meth)
+        |> Option.exists ~f:(fun ({flag; mutex}, pdesc) ->
+            let instrs = get_instrs pdesc in
+            let this_ids = get_this_ids instrs in
+            let is_this (e : Exp.t) =
+              match e with Var id -> List.mem this_ids id ~equal:Ident.equal | _ -> false
+            in
+            let followed field = Fieldname.equal field flag || Fieldname.equal field mutex in
+            let leaks = leaks ~is_this ~followed in
+            List.for_all instrs ~f:(fun (instr : Sil.instr) ->
+                match instr with
+                | Load {e} ->
+                    not (leaks e)
+                | Store {e1= Lfield ({exp}, field, _); e2} when is_this exp ->
+                    (not (followed field)) && not (leaks e2)
+                | Store {e1; e2} ->
+                    (not (leaks e1)) && not (leaks e2)
+                | Prune (condition, _, _, _) ->
+                    not (leaks condition)
+                | Call (_, Const (Cfun callee), args, _, _) ->
+                    BuiltinDecl.is_declared callee
+                    && not (List.exists args ~f:(fun (e, _) -> leaks e))
+                | Call _ ->
+                    false
+                | Metadata _ ->
+                    true ) ) )
+
+
+  let escapes pvar class_name (instr : Sil.instr) =
+    let rec mentions (e : Exp.t) =
+      match e with
+      | Lvar pvar' ->
+          Pvar.equal pvar pvar'
+      | Lfield ({exp= e}, _, _) | UnOp (_, e, _) | Cast (_, e) | Exn e ->
+          mentions e
+      | BinOp (_, e1, e2) | Lindex (e1, e2) ->
+          mentions e1 || mentions e2
+      | Closure {captured_vars} ->
+          List.exists captured_vars ~f:(fun (e, _) -> mentions e)
+      | Var _ | Const _ | Sizeof _ ->
+          false
+    in
+    match instr with
+    | Load _ | Prune _ | Metadata _ ->
+        false
+    | Store {e1; e2} ->
+        mentions e1 || mentions e2
+    | Call (_, Const (Cfun callee), (Lvar receiver, _) :: args, _, _)
+      when Pvar.equal pvar receiver && is_method_of class_name callee ->
+        List.exists args ~f:(fun (e, _) -> mentions e)
+    | Call (_, callee, args, _, _) ->
+        mentions callee || List.exists args ~f:(fun (e, _) -> mentions e)
+end
+
 module TransferFunctions (CFG : ProcCfg.S) = struct
   module CFG = CFG
   module Domain = Domain
@@ -626,6 +1093,16 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       | _ ->
           false
     in
+    (* the class of a local guard *)
+    let guard_class (guard : HilExp.t) =
+      match guard with
+      | AccessExpression
+          (AddressOf (Base (ProgramVar _, {Typ.desc= Tstruct name | Tptr ({desc= Tstruct name}, _)}))
+            ) ->
+          Some name
+      | _ ->
+          None
+    in
     let is_constructor = is_cpp_constructor callee in
     let initialised_object =
       if is_constructor then List.hd actuals
@@ -640,28 +1117,62 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | Procname.ObjC_Cpp {kind= CPPDestructor _}, guard :: _ when Domain.is_guard astate guard ->
         let astate = do_call ~ignore_lock_state:true analysis_data lhs callee actuals loc astate in
         Domain.remove_guard astate guard
-    | Procname.ObjC_Cpp {kind= CPPMethod _}, guard :: _ when Domain.is_guard astate guard ->
-        let astate = do_call analysis_data lhs callee actuals loc astate in
+    | Procname.ObjC_Cpp {kind= CPPMethod _}, guard :: _ when Domain.is_guard astate guard -> (
         let lock_state = get_lock_state callee in
         let has_single_guard_lock get_single_lock =
           Option.bind lock_state ~f:get_single_lock
           |> Option.exists ~f:(fun lock -> Option.is_none (lock_in_caller lock))
         in
-        if has_single_guard_lock Domain.LockState.get_single_unlocked_lock then
-          Domain.unlock_guard astate guard
-        else if has_single_guard_lock Domain.LockState.get_single_held_lock then
-          Domain.lock_guard ~procname ~loc tenv astate guard
-        else if Option.exists lock_state ~f:Domain.LockState.is_top then
-          (* A wrapped built-in guard can leave no lock state in its method summary. Keep the
-             body's critical pairs, but use its scoped capability contract for this guard. *)
-          match ConcurrencyModels.get_scoped_capability_lock_effect tenv callee actuals with
-          | Unlock [declared_guard] when HilExp.equal declared_guard guard ->
-              Domain.unlock_guard astate guard
-          | Lock [declared_guard] when HilExp.equal declared_guard guard ->
-              Domain.lock_guard ~procname ~loc tenv astate guard
-          | _ ->
-              astate
-        else astate
+        let call_method_of_guard astate =
+          let astate = do_call analysis_data lhs callee actuals loc astate in
+          if has_single_guard_lock Domain.LockState.get_single_unlocked_lock then
+            Domain.unlock_guard astate guard
+          else if has_single_guard_lock Domain.LockState.get_single_held_lock then
+            Domain.lock_guard ~procname ~loc tenv astate guard
+          else if Option.exists lock_state ~f:Domain.LockState.is_top then
+            (* A wrapped built-in guard can leave no lock state in its method summary. Keep the
+               body's critical pairs, but use its scoped capability contract for this guard. *)
+            match ConcurrencyModels.get_scoped_capability_lock_effect tenv callee actuals with
+            | Unlock [declared_guard] when HilExp.equal declared_guard guard ->
+                Domain.unlock_guard astate guard
+            | Lock [declared_guard] when HilExp.equal declared_guard guard ->
+                Domain.lock_guard ~procname ~loc tenv astate guard
+            | _ ->
+                astate
+          else astate
+        in
+        match (Domain.get_guard_ownership astate guard, guard_class guard) with
+        | Some ownership, Some class_name -> (
+            let transition =
+              if Int.equal (List.length actuals) 1 then
+                FlagGuard.get_transition tenv class_name callee
+              else None
+            in
+            let do_transition astate =
+              let astate = do_call analysis_data lhs callee actuals loc astate in
+              match (ownership, transition) with
+              | Owned, Some Release ->
+                  Domain.set_guard_ownership (Domain.unlock_guard astate guard) guard Released
+              | Released, Some Take ->
+                  (* even when the lock is held otherwise: the guard does not own it, so takes it *)
+                  Domain.set_guard_ownership
+                    (Domain.lock_guard ~procname ~loc tenv astate guard)
+                    guard Owned
+              | _ ->
+                  astate
+            in
+            match transition with
+            | Some _ ->
+                do_transition astate
+            | None when FlagGuard.leaves_ownership tenv class_name callee ->
+                call_method_of_guard astate
+            | None ->
+                Domain.give_up_guard_ownership ~tenv ~procname ~loc astate guard
+                |> call_method_of_guard )
+        | Some _, None ->
+            Domain.give_up_guard_ownership ~tenv ~procname ~loc astate guard |> call_method_of_guard
+        | None, _ ->
+            call_method_of_guard astate )
     | _ -> (
       match initialised_object with
       | Some obj
@@ -697,12 +1208,46 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               let astate =
                 do_call ~ignore_lock_state:true analysis_data lhs callee actuals loc astate
               in
-              Domain.add_guard ~acquire_now:true ~procname ~loc tenv astate obj [lock]
+              let astate =
+                Domain.add_guard ~acquire_now:true ~procname ~loc tenv astate obj [lock]
+              in
+              if
+                guard_class obj
+                |> Option.exists ~f:(fun class_name ->
+                    FlagGuard.constructs_owned tenv class_name callee )
+              then Domain.set_guard_ownership astate obj Owned
+              else astate
           | None, None ->
               do_call ~release_held_locks:is_constructor analysis_data lhs callee actuals loc astate
           )
       | _ ->
           do_call analysis_data lhs callee actuals loc astate )
+
+
+  (* a tracked guard used other than by reading it or calling a method of its class on it may have
+     its flag or its mutex changed out of sight: its ownership is no longer tracked *)
+  let give_up_escaping_guards ~tenv ~procname (instr : Sil.instr) (astate : Domain.t) =
+    match Domain.get_tracked_guards astate with
+    | [] ->
+        astate
+    | guards ->
+        List.fold guards ~init:astate ~f:(fun astate (guard : HilExp.t) ->
+            let escapes =
+              match guard with
+              | AccessExpression
+                  (AddressOf
+                     (Base
+                        ( ProgramVar pvar
+                        , {Typ.desc= Tstruct class_name | Tptr ({desc= Tstruct class_name}, _)} ) )
+                    ) ->
+                  FlagGuard.escapes pvar class_name instr
+              | _ ->
+                  true
+            in
+            if escapes then
+              Domain.give_up_guard_ownership ~tenv ~procname ~loc:(Sil.location_of_instr instr)
+                astate guard
+            else astate )
 
 
   let do_metadata (metadata : Sil.instr_metadata) astate =
@@ -843,6 +1388,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       | _ ->
           false
     in
+    let astate = give_up_escaping_guards ~tenv ~procname instr astate in
     match (instr : Sil.instr) with
     | Metadata metadata ->
         do_metadata metadata astate
