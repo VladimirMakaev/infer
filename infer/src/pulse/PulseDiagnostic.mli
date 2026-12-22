@@ -180,6 +180,11 @@ val get_location_instantiated : t -> Location.t option
 
 val get_copy_type : t -> Typ.t option
 
+val memory_leak_issue_type : Attribute.allocator -> IssueType.t option
+(** the issue type of the leak of what [allocator] allocated when it is reported as
+    [ResourceLeak {resource= Memory allocator}], [None] for allocators that are reported otherwise
+*)
+
 val get_issue_type : latent:bool -> t -> IssueType.t
 
 val get_trace : t -> Errlog.loc_trace

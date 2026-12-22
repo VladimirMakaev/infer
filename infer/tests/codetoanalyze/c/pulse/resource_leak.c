@@ -692,3 +692,37 @@ int read_after_close_after_register_in_callee_bad(struct fd_holder* h) {
   close(fd);
   return read(fd, buf, sizeof(buf));
 }
+
+struct fd_holder* malloc_fd_holder(int fd) {
+  struct fd_holder* h = malloc(sizeof(struct fd_holder));
+  if (h == NULL) {
+    close(fd);
+    return NULL;
+  }
+  h->fd = fd;
+  return h;
+}
+
+// the holder and its descriptor leak together: one leak is reported per path,
+// the holder's, allocated last
+void malloced_holder_and_fd_leak_bad() {
+  int fd = open("hi.txt", O_RDONLY);
+  if (fd == -1) {
+    return;
+  }
+  malloc_fd_holder(fd);
+}
+
+// same with an unrelated allocation
+void independent_fd_and_malloc_leaks_bad() {
+  int fd = open("hi.txt", O_RDONLY);
+  if (fd == -1) {
+    return;
+  }
+  struct fd_holder* h = malloc(sizeof(struct fd_holder));
+  if (h == NULL) {
+    close(fd);
+    return;
+  }
+  h->fd = 0;
+}

@@ -447,3 +447,52 @@ int use_after_free_after_register_in_callee_bad(struct held_node_holder* h) {
   free(n);
   return n->v;
 }
+
+struct view_box {
+  int first;
+  int written;
+};
+
+// Only a view of the box is returned, and the callers cannot see the box
+// behind it: the box is reported here, where it becomes unreachable. That is
+// the leak of discard_view_bad, and a false positive for
+// recover_view_and_free_ok, which frees the box.
+static int* make_view(void) {
+  struct view_box* p = malloc(sizeof(struct view_box));
+  if (p == NULL) {
+    return NULL;
+  }
+  p->written = 1;
+  return &p->first;
+}
+
+void discard_view_bad(void) { (void)make_view(); }
+
+void recover_view_and_free_ok(void) {
+  int* view = make_view();
+  free((struct view_box*)view);
+}
+
+struct unrelated {
+  int field;
+};
+
+struct large_array {
+  char items[131072];
+  int written;
+};
+
+// the returned pointer is reached through the index, not from p: p leaks
+int* array_index_descendant_bad(struct unrelated* other) {
+  size_t index = (size_t)other;
+  if (other == NULL || index >= sizeof(((struct large_array*)0)->items)) {
+    return NULL;
+  }
+  struct large_array* p = malloc(sizeof(struct large_array));
+  if (p == NULL) {
+    return NULL;
+  }
+  p->written = 1;
+  p->items[index] = 1;
+  return &other->field;
+}
