@@ -150,30 +150,44 @@ let set_array_stride integer_type_widths typ v =
       v
 
 
+(** the declared type of [exp] if it is a global or local array [g] or a row [g[i]...[j]] of one *)
+let rec elt_typ_of_array (exp : Exp.t) mem : Typ.t option =
+  match exp with
+  | Lvar pvar -> (
+    match Mem.typ_of_global_array pvar mem with
+    | Some _ as typ ->
+        typ
+    | None ->
+        Mem.typ_of_local_array pvar mem )
+  | Lindex (e, _) -> (
+    match elt_typ_of_array e mem with Some {desc= Tarray {elt}} -> Some elt | _ -> None )
+  | _ ->
+      None
+
+
 (** whether [exp] is a row [g[i]...[j]] of a global or local array [g] that decays to a pointer to
     its first element; the frontend writes [&g[i]] as [g[i]] too, which [typ], the type of [exp] if
     known, tells apart *)
 let is_decayed_row_of_array ?typ exp mem =
-  let rec elt_typ_of_array : Exp.t -> Typ.t option = function
-    | Lvar pvar -> (
-      match Mem.typ_of_global_array pvar mem with
-      | Some _ as typ ->
-          typ
-      | None ->
-          Mem.typ_of_local_array pvar mem )
-    | Lindex (e, _) -> (
-      match elt_typ_of_array e with Some {desc= Tarray {elt}} -> Some elt | _ -> None )
-    | _ ->
-        None
-  in
   let rec array_depth (t : Typ.t) =
     match t.desc with Tarray {elt} -> 1 + array_depth elt | _ -> 0
   in
-  match (elt_typ_of_array exp, typ) with
+  match (elt_typ_of_array exp mem, typ) with
   | Some ({desc= Tarray _} as row), Some {Typ.desc= Tptr (pointee, Pk_pointer)} ->
       array_depth pointee < array_depth row
   | Some {desc= Tarray _}, _ ->
       true
+  | _, _ ->
+      false
+
+
+let is_row_of_array_with_decayed_type ~typ exp mem =
+  match (elt_typ_of_array exp mem, typ) with
+  | Some {desc= Tarray {elt}}, {Typ.desc= Tptr (pointee, Pk_pointer)} ->
+      Typ.equal_ignore_quals pointee elt
+  | ( Some ({desc= Tarray _} as row)
+    , {Typ.desc= Tptr (pointee, (Pk_lvalue_reference | Pk_rvalue_reference))} ) ->
+      Typ.equal_ignore_quals pointee row
   | _, _ ->
       false
 
