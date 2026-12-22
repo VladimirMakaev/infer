@@ -871,9 +871,7 @@ let facts_of_formula ~omitted (formula : PulseFormula.t) =
        ; linear_eqs_occurrences= _
        ; tableau_occurrences= _
        ; term_eqs_occurrences= _
-       ; atoms_occurrences= _
-       ; term_conditions
-       ; term_conditions2 }
+       ; atoms_occurrences= _ }
        [@warning "+missing-record-field-pattern"] ) : Phi.t =
     phi
   in
@@ -951,8 +949,6 @@ let facts_of_formula ~omitted (formula : PulseFormula.t) =
           add (Atom a) )
     atoms ;
   if not (AbstractValue.Map.is_empty type_constraints) then C.Counts.add omitted "type_constraint" ;
-  if not (Atom.Set.is_empty term_conditions && Term.Set.is_empty term_conditions2) then
-    C.Counts.add omitted "termination_condition" ;
   (* the operands of integer-only operations are integers *)
   List.iter !facts ~f:(fun fact ->
       let terms =
@@ -1909,9 +1905,7 @@ let probe formula v =
 
 
 (** move the fresh-value counters past every value of [formula] and of [values], so that the values
-    the solver creates while probing come after all of them. [PulseFormula.fold_variables] does not
-    visit the termination conditions ([term_conditions], which the export counts in [omitted]): the
-    values only they mention are not passed. *)
+    the solver creates while probing come after all of them. *)
 let advance_past formula ~values =
   let id (w : AbstractValue.t) = (w :> int) in
   let lowest, highest =
