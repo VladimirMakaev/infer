@@ -696,6 +696,52 @@ include struct
     Fieldname.make PulseOperations.pulse_model_type "__infer_model_folly_file_owned_fd"
 
 
+  (* The descriptor a [File] holds when the model took no obligation for it: one it borrows, one the
+     path constructor opened, or one that came in by a move from a [File] this model never saw take
+     its own. [release()] hands it back, and [close()] and a move have nothing to close. It is kept
+     as its image [fd + 1], [0] for an empty [File], not as the descriptor itself: an unknown
+     callee given the [File] -- its destructor, a member declared out of line, any function taking
+     it by reference -- may release what the [File] reaches, and the summary then takes the
+     caller's own obligation to close a borrowed descriptor away, so the caller's leak is no longer
+     reported. The image is a value of its own that the formula ties to the descriptor, so
+     [release()] still hands back the very same value, with everything known about it. *)
+  let folly_file_unowned_fd =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_model_folly_file_unowned_fd"
+
+
+  let folly_file_hold this fd =
+    let* image = binop_int (PlusA None) fd IntLit.one in
+    write_field ~ref:this folly_file_unowned_fd image
+
+
+  (* where [field] of [obj] points, without creating the edge when it is not there *)
+  let edge_target (obj, _) access =
+    exec_pure_operation (fun astate -> AbductiveDomain.Memory.find_edge_opt obj access astate)
+
+
+  let is_constant v k =
+    let* n = as_constant_int v in
+    ret (Option.exists n ~f:(Int.equal k))
+
+
+  let is_minus_one v = is_constant v (-1)
+
+  (* Leave a bookkeeping field saying the [File] is empty when it holds something else. One that
+     is not there is not created: a [File] this model never saw stays unseen. *)
+  let folly_file_reset_field this field ~empty =
+    let* current = edge_target this (FieldAccess field) in
+    match current with
+    | None ->
+        ret ()
+    | Some v ->
+        let* is_empty = is_constant v empty in
+        if is_empty then ret () else write_field ~ref:this field @= int empty
+
+
+  let folly_file_reset_owned this = folly_file_reset_field this folly_file_owned_fd ~empty:(-1)
+
+  let folly_file_reset_unowned this = folly_file_reset_field this folly_file_unowned_fd ~empty:0
+
   (* folly's own fields. [fd()] and [explicit operator bool()] are inline and read [fd_], but
      every member that sets it is declared out of line, so when a model stands in for one it is
      the only thing that can write it. Writing only this model's own bookkeeping leaves [fd_]
@@ -745,6 +791,22 @@ include struct
         ret false
 
 
+  (* [File(path, flags, mode)] opens the descriptor itself and throws when it cannot, so the [File]
+     holds a non-negative descriptor it owns that the model never saw opened: there is no
+     obligation to track, but its [release()] hands back a descriptor, never [-1]. The frontend
+     passes the defaulted arguments, so the call always has four payloads. *)
+  let folly_file_from_path this : model =
+    start_model
+    @@ fun () ->
+    let* takes_fd = folly_file_ctor_takes_fd in
+    if takes_fd then ret ()
+    else
+      let this = to_aval this in
+      let* fd = fresh_nonneg () in
+      let* owns = int 1 in
+      folly_file_hold this fd @@> folly_file_write_fields this ~fd ~owns_fd:(Some owns)
+
+
   (* [folly::File(fd, ownsFd)] takes ownership of [fd] when [ownsFd] and closes it in its
      destructor, so the caller stops owning it. The constructor is declared out of line, so
      without this the descriptor looks leaked at every early return. Forget the ownership rather
@@ -781,6 +843,57 @@ include struct
              caller's descriptor, only for it not to be uninitialized. *)
           let* opaque = fresh () in
           folly_file_write_fields this ~fd:opaque ~owns_fd:(Some owns_fd)
+          @@> folly_file_hold this fd
+
+
+  (* Whether folly's own [fd_] says the [File] is empty: the inline [File()] stores [-1] in it, and
+     the members modelled here leave [-1] there when they empty a [File]. *)
+  let folly_file_fd_field_is_minus_one this =
+    let* fields = folly_file_fields in
+    match fields with
+    | None ->
+        ret false
+    | Some (fd_field, _) -> (
+        let* fd = edge_target this (FieldAccess fd_field) in
+        match fd with
+        | None ->
+            ret false
+        | Some fd -> (
+            let* written = is_minus_one fd in
+            if written then ret true
+            else
+              let* stored = edge_target fd Dereference in
+              match stored with None -> ret false | Some stored -> is_minus_one stored ) )
+
+
+  (* What a [File] holds, as far as this model can tell: a descriptor it took over from the
+     caller, one it holds without the model having taken an obligation for it, nothing (folly's
+     [-1]: [File()], [File(-1, ...)], or a [File] moved from, closed or released), or something
+     the model never saw it take -- the path constructor opens its own descriptor, and a [File]
+     built in another procedure comes with whatever that procedure gave it. *)
+  let folly_file_contents this =
+    let* owned = edge_target this (FieldAccess folly_file_owned_fd) in
+    let* unowned = edge_target this (FieldAccess folly_file_unowned_fd) in
+    let held ~empty = function
+      | None ->
+          ret None
+      | Some v ->
+          let* is_empty = is_constant v empty in
+          ret (if is_empty then None else Some v)
+    in
+    let* owned_fd = held ~empty:(-1) owned in
+    let* unowned_image = held ~empty:0 unowned in
+    match (owned_fd, unowned_image) with
+    | Some fd, _ ->
+        ret (`Owned fd)
+    | None, Some image ->
+        let* fd = binop_int (MinusA None) image IntLit.one in
+        ret (`Unowned fd)
+    | None, None ->
+        if Option.is_some owned || Option.is_some unowned then ret `Empty
+        else
+          let* empty = folly_file_fd_field_is_minus_one this in
+          ret (if empty then `Empty else `Unseen)
 
 
   (* [folly::File::release()] returns the descriptor and leaves the [File] holding [-1], so the
@@ -796,27 +909,28 @@ include struct
      nothing is claimed: one reached through a reference and one built in another procedure keep
      their leak unreported. The obligation also goes back without knowing whether something not
      modelled here has already discharged it, so a result passed to an opaque callee is reported,
-     as it is without this model. *)
+     as it is without this model. A descriptor the [File] holds without an obligation is handed
+     back as it is, and an empty [File] hands back [-1]. *)
   let folly_file_release this : model =
     start_model
     @@ fun () ->
     let this = to_aval this in
+    let* contents = folly_file_contents this in
     (* folly leaves [fd_ = -1] and [ownsFd_ = false] whether or not this model was watching *)
     let* () = folly_file_write_closed_fields this in
-    let* owned = is_known_field this folly_file_owned_fd in
-    if not owned then ret ()
-    else
-      let* fd = load_access ~deref:false this (FieldAccess folly_file_owned_fd) in
-      let* held = as_constant_int fd in
-      match held with
-      | Some -1 ->
-          assign_ret @= int (-1)
-      | _ ->
-          let* allocator = file_descriptor_allocator in
-          let* minus_one = int (-1) in
-          allocation allocator fd
-          @@> write_field ~ref:this folly_file_owned_fd minus_one
-          @@> assign_ret fd
+    match contents with
+    | `Owned fd ->
+        let* allocator = file_descriptor_allocator in
+        let* minus_one = int (-1) in
+        allocation allocator fd
+        @@> write_field ~ref:this folly_file_owned_fd minus_one
+        @@> assign_ret fd
+    | `Unowned fd ->
+        folly_file_reset_unowned this @@> assign_ret fd
+    | `Empty ->
+        assign_ret @= int (-1)
+    | `Unseen ->
+        ret ()
 
 
   (* Close a descriptor a [folly::File] is holding. The same thing [close] does to a raw one,
@@ -853,6 +967,7 @@ include struct
     let this = to_aval this in
     let* held = folly_file_held_fd this in
     let* () = folly_file_write_closed_fields this in
+    let* () = folly_file_reset_unowned this in
     match held with
     | None ->
         ret ()
@@ -896,21 +1011,37 @@ include struct
         folly_file_write_closed_fields other
 
 
+  (* Whatever the source holds replaces what the destination held, so the descriptor that was
+     just closed never stays in the destination's bookkeeping: there the next [close()],
+     [operator=] or [release()] used it again, and that was reported as closing it twice. An
+     empty source leaves the destination holding [-1], as folly does, and a borrowed or
+     path-opened descriptor travels as it is. A source the model knows nothing about -- built by
+     a callee it has no summary for -- gave the destination something it cannot name, possibly
+     nothing: a fresh value with no constraint stands for it, without an obligation, so that a
+     [release()] afterwards explores both the descriptor and the [-1]. *)
   let folly_file_move_dsl this other =
     let* self = folly_file_same_object this other in
     if self then ret ()
     else
       let* overwritten = folly_file_held_fd this in
       let* () = match overwritten with None -> ret () | Some fd -> discharge_tracked_fd fd in
-      let* moved = folly_file_held_fd other in
+      let* moved = folly_file_contents other in
       let* () = folly_file_move_fields this other in
       match moved with
-      | None ->
-          ret ()
-      | Some fd ->
+      | `Owned fd ->
           let* minus_one = int (-1) in
-          write_field ~ref:this folly_file_owned_fd fd
+          folly_file_reset_unowned this
+          @@> write_field ~ref:this folly_file_owned_fd fd
           @@> write_field ~ref:other folly_file_owned_fd minus_one
+      | `Unowned fd ->
+          folly_file_reset_owned this @@> folly_file_hold this fd @@> folly_file_reset_unowned other
+      | `Empty ->
+          folly_file_reset_owned this @@> folly_file_reset_unowned this
+      | `Unseen ->
+          let* owned = is_known_field this folly_file_owned_fd in
+          let* unowned = is_known_field this folly_file_unowned_fd in
+          if owned || unowned then folly_file_reset_owned this @@> folly_file_hold this @= fresh ()
+          else ret ()
 
 
   (* Two payloads is either [File(File&&)] or a [File(int fd)] whose defaulted [ownsFd] the
@@ -925,6 +1056,7 @@ include struct
     if takes_fd then
       let* opaque = fresh () in
       folly_file_write_fields (to_aval this) ~fd:opaque ~owns_fd:None
+      @@> folly_file_hold (to_aval this) (to_aval other)
     else folly_file_move_dsl (to_aval this) (to_aval other)
 
 
@@ -1787,6 +1919,8 @@ let matchers : matcher list =
     $--> folly_file_move_construct
   ; -"folly" &:: "File" &:: "File" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload
     $--> folly_file_from_fd
+  ; -"folly" &:: "File" &:: "File" <>$ capt_arg_payload $+ any_arg $+ any_arg $+ any_arg
+    $--> folly_file_from_path
   ; -"folly" &:: "File" &:: "close" <>$ capt_arg_payload $--> folly_file_close
   ; (* a thin retrying wrapper around [close], declared in a header and defined in another
        translation unit. Without this the descriptor is handed to a callee with no body and no

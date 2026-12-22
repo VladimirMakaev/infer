@@ -12,6 +12,7 @@
 // hands the obligation to close it back too.
 
 #include <fcntl.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 namespace folly {
@@ -19,6 +20,7 @@ class File {
  public:
   constexpr File() noexcept : fd_(-1), ownsFd_(false) {}
   explicit File(int fd, bool ownsFd = false) noexcept;
+  explicit File(const char* name, int flags = O_RDONLY, mode_t mode = 0666);
   File(File&&) noexcept;
   ~File();
 
@@ -435,6 +437,407 @@ void close_then_closeNoInt_bad(const char* path) {
   }
   close(fd);
   folly::closeNoInt(fd);
+}
+
+// --- operator= over a File that already holds a descriptor ---------------------------------
+// Move assignment closes the descriptor the destination held, and the destination then holds
+// what the source held: nothing for an empty File, or a descriptor the model never saw the
+// source take (the path constructor opens its own, another translation unit or a borrowed
+// descriptor). The closed descriptor must not stay on the destination's books, where the next
+// close(), operator= or release() used it again, and release() must still hand back a
+// descriptor when the source had one. Owning Files are built from checked descriptors only:
+// folly terminates on File(-1, true).
+
+// a File built in another translation unit: the model never sees it take a descriptor
+folly::File open_in_another_unit(const char* path);
+
+// the smallest form: emptied, then closed
+void emptied_then_closed_ok(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return;
+  }
+  folly::File file(fd, true);
+  file = folly::File();
+  file.close();
+}
+
+// File(-1, false) is empty too
+void assigned_minus_one_unowned_then_closed_ok(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return;
+  }
+  folly::File file(fd, true);
+  file = folly::File(-1, false);
+  file.close();
+}
+
+void assigned_a_path_opened_file_then_closed_ok(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return;
+  }
+  folly::File file(fd, true);
+  file = folly::File(other, O_RDONLY);
+  file.close();
+}
+
+int assigned_from_another_unit_then_reassigned_ok(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file = open_in_another_unit(other);
+  const int fresh = ::open(path, O_RDONLY);
+  if (fresh < 0) {
+    return -1;
+  }
+  file = folly::File(fresh, true);
+  return use_fd(file.fd());
+}
+
+// release() of an emptied File hands back -1, so the branch for a descriptor is never taken
+int emptied_then_release_skips_success_ok(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file = folly::File();
+  const int back = file.release();
+  if (back >= 0) {
+    const int unclosed = ::open(other, O_RDONLY);
+    if (unclosed >= 0) {
+      return back;
+    }
+  }
+  return back;
+}
+
+// release() hands back the new descriptor, not the one operator= closed
+void assigned_a_path_opened_file_then_release_closed_ok(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return;
+  }
+  folly::File file(fd, true);
+  file = folly::File(other, O_RDONLY);
+  const int back = file.release();
+  if (back >= 0) {
+    ::close(back);
+  }
+}
+
+// the path constructor throws when it cannot open, so release() does not hand back -1
+int assigned_a_path_opened_file_release_cannot_fail_ok(const char* path,
+                                                        const char* other,
+                                                        const char* log) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file = folly::File(other, O_RDONLY);
+  const int back = file.release();
+  if (back < 0) {
+    const int unclosed = ::open(log, O_WRONLY);
+    if (unclosed >= 0) {
+      return -1;
+    }
+  }
+  return back;
+}
+
+// release() hands a borrowed descriptor back as it is
+int assigned_a_borrowed_file_release_returns_the_same_ok(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  const int independent = ::open(other, O_RDONLY);
+  if (independent < 0) {
+    return -1;
+  }
+  file = folly::File(STDOUT_FILENO, false);
+  const int back = file.release();
+  if (back != STDOUT_FILENO) {
+    ::close(independent);
+  }
+  ::close(independent);
+  return back;
+}
+
+// a borrowed descriptor proven to be -1 is an empty File, so release() hands back -1
+int assigned_empty_borrowed_success_branch_ok(const char* path, int borrowed) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file.close();
+  file = folly::File(borrowed, false);
+  if (borrowed != -1) {
+    return 0;
+  }
+  const int back = file.release();
+  if (back >= 0) {
+    const int independent = ::open(path, O_RDONLY);
+    if (independent >= 0) {
+      ::close(independent);
+      ::close(independent);
+    }
+  }
+  return back;
+}
+
+// a callee returning an empty File says so in its summary
+folly::File empty_file() { return folly::File(); }
+
+int assigned_an_empty_file_from_a_callee_success_branch_ok(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file.close();
+  file = empty_file();
+  const int back = file.release();
+  if (back >= 0) {
+    const int independent = ::open(path, O_RDONLY);
+    if (independent >= 0) {
+      ::close(independent);
+      ::close(independent);
+    }
+  }
+  return back;
+}
+
+// TRUE POSITIVES: operator= really closes the descriptor the destination held, whatever the
+// source holds; release() hands back the descriptor the source held, so the code handling it
+// runs; and an emptied File still takes the next descriptor
+
+long reassigned_then_old_fd_read_bad(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  const int fresh = ::open(other, O_RDONLY);
+  if (fresh < 0) {
+    return -1;
+  }
+  file = folly::File(fresh, true);
+  return read(fd, nullptr, 0);
+}
+
+long emptied_then_old_fd_read_bad(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file = folly::File();
+  return read(fd, nullptr, 0);
+}
+
+long assigned_a_path_opened_file_then_old_fd_read_bad(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file = folly::File(other, O_RDONLY);
+  return read(fd, nullptr, 0);
+}
+
+// closed by hand while the File still owns it, then closed again by operator=
+void closed_by_hand_then_emptied_bad(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return;
+  }
+  folly::File file(fd, true);
+  ::close(fd);
+  file = folly::File();
+}
+
+// closed by operator=, then closed again by hand
+void reassigned_then_old_fd_closed_bad(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return;
+  }
+  folly::File file(fd, true);
+  const int fresh = ::open(other, O_RDONLY);
+  if (fresh < 0) {
+    return;
+  }
+  file = folly::File(fresh, true);
+  ::close(fd);
+}
+
+void emptied_then_reassigned_release_leak_bad(const char* path, const char* other) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return;
+  }
+  folly::File file(fd, true);
+  file = folly::File();
+  const int fresh = ::open(other, O_RDONLY);
+  if (fresh < 0) {
+    return;
+  }
+  file = folly::File(fresh, true);
+  (void)file.release();
+}
+
+int assigned_a_path_opened_file_release_success_leak_bad(const char* path,
+                                                          const char* other,
+                                                          const char* third) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file = folly::File(other, O_RDONLY);
+  const int back = file.release();
+  if (back >= 0) {
+    const int leaked = ::open(third, O_RDONLY);
+    if (leaked >= 0) {
+      return back;
+    }
+  }
+  return back;
+}
+
+int assigned_from_another_unit_release_success_leak_bad(const char* path,
+                                                         const char* other,
+                                                         const char* third) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file = open_in_another_unit(other);
+  const int back = file.release();
+  if (back >= 0) {
+    const int leaked = ::open(third, O_RDONLY);
+    if (leaked >= 0) {
+      return back;
+    }
+  }
+  return back;
+}
+
+// what a File from another unit holds is not known, possibly nothing: release() may hand back -1
+int assigned_from_another_unit_failure_branch_bad(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file.close();
+  file = open_in_another_unit(path);
+  const int back = file.release();
+  if (back < 0) {
+    const int independent = ::open(path, O_RDONLY);
+    if (independent >= 0) {
+      ::close(independent);
+      ::close(independent);
+    }
+  }
+  return back;
+}
+
+// a borrowed descriptor may be -1, an empty File, and release() then hands back -1
+int assigned_maybe_empty_borrowed_failure_branch_bad(const char* path, int borrowed) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file.close();
+  file = folly::File(borrowed, false);
+  const int back = file.release();
+  if (back < 0) {
+    const int independent = ::open(path, O_RDONLY);
+    if (independent >= 0) {
+      ::close(independent);
+      ::close(independent);
+    }
+  }
+  return back;
+}
+
+// handed a File borrowing the descriptor it owns: operator= closes it, and release() hands back
+// that same closed descriptor
+long assigned_its_own_descriptor_borrowed_then_read_bad(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, true);
+  file = folly::File(fd, false);
+  const int back = file.release();
+  return read(back, nullptr, 0);
+}
+
+// a File borrowing a descriptor does not close it, not even in its destructor: the caller still
+// has to
+void borrow_for_a_while(int fd) {
+  folly::File file(fd, false);
+  use_fd(file.fd());
+}
+
+int borrowed_by_a_callee_then_leaked_bad(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  borrow_for_a_while(fd);
+  return 0;
+}
+
+// nor when code the analysis cannot see is handed the borrowing File
+void use_file(folly::File& file);
+
+void borrow_and_hand_out(int fd) {
+  folly::File file(fd, false);
+  use_file(file);
+}
+
+int borrowed_and_handed_out_by_a_callee_then_leaked_bad(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  borrow_and_hand_out(fd);
+  return 0;
+}
+
+int borrowed_and_handed_out_by_a_callee_then_closed_ok(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  borrow_and_hand_out(fd);
+  ::close(fd);
+  return 0;
+}
+
+// release() of a borrowing File hands back the borrowed descriptor itself
+long borrowed_closed_by_hand_then_released_and_read_bad(const char* path) {
+  const int fd = ::open(path, O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  folly::File file(fd, false);
+  ::close(fd);
+  const int back = file.release();
+  return read(back, nullptr, 0);
 }
 
 } // namespace folly_file_fd_ownership
