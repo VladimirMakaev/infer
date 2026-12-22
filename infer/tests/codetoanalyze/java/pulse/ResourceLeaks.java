@@ -43,6 +43,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.StandardSocketOptions;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.ByteBuffer;
@@ -55,7 +56,10 @@ import java.nio.channels.Pipe;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Path;
+import java.nio.file.WatchService;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -63,6 +67,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Scanner;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.JarFile;
 import java.util.jar.JarInputStream;
 import java.util.jar.JarOutputStream;
@@ -573,6 +578,65 @@ public class ResourceLeaks {
     } catch (IOException e) {
     } finally {
       fis.close();
+    }
+  }
+
+  public Object objectInputStreamNotClosedAfterReadObjectBad(InputStream in)
+      throws IOException, ClassNotFoundException {
+    ObjectInputStream oin = new ObjectInputStream(in);
+    return oin.readObject();
+  }
+
+  public void objectInputStreamNotClosedOnReadObjectExceptionBad(InputStream in)
+      throws ClassNotFoundException {
+    ObjectInputStream oin;
+    try {
+      oin = new ObjectInputStream(in);
+      oin.readObject();
+      oin.close();
+    } catch (IOException e) {
+    }
+  }
+
+  public int objectInputStreamNotClosedAfterReadIntBad(InputStream in) throws IOException {
+    ObjectInputStream oin = new ObjectInputStream(in);
+    return oin.readInt();
+  }
+
+  public Object objectInputStreamReadObjectClosedOk(InputStream in)
+      throws IOException, ClassNotFoundException {
+    try (ObjectInputStream oin = new ObjectInputStream(in)) {
+      oin.readInt();
+      return oin.readObject();
+    }
+  }
+
+  public void objectOutputStreamNotClosedAfterWriteObjectBad(OutputStream out, Object obj)
+      throws IOException {
+    ObjectOutputStream oout = new ObjectOutputStream(out);
+    oout.writeObject(obj);
+  }
+
+  public void objectOutputStreamNotClosedOnWriteObjectExceptionBad(OutputStream out, Object obj) {
+    ObjectOutputStream oout;
+    try {
+      oout = new ObjectOutputStream(out);
+      oout.writeObject(obj);
+      oout.close();
+    } catch (IOException e) {
+    }
+  }
+
+  public void objectOutputStreamNotClosedAfterWriteUTFBad(OutputStream out) throws IOException {
+    ObjectOutputStream oout = new ObjectOutputStream(out);
+    oout.writeUTF("hello");
+  }
+
+  public void objectOutputStreamWriteObjectClosedOk(OutputStream out, Object obj)
+      throws IOException {
+    try (ObjectOutputStream oout = new ObjectOutputStream(out)) {
+      oout.writeUTF("hello");
+      oout.writeObject(obj);
     }
   }
 
@@ -1472,6 +1536,77 @@ public class ResourceLeaks {
 
   public AsynchronousServerSocketChannel asyncServerSocketChannelReturnedOk() throws IOException {
     return AsynchronousServerSocketChannel.open();
+  }
+
+  // WatchService and FileSystems.newFileSystem tests
+
+  public void watchServiceNotClosedBad() throws IOException {
+    WatchService ws = FileSystems.getDefault().newWatchService();
+  }
+
+  public void watchServiceNotClosedAfterPollBad() throws IOException {
+    WatchService ws = FileSystems.getDefault().newWatchService();
+    ws.poll();
+  }
+
+  public void watchServiceNotClosedOnTakeExceptionBad() {
+    WatchService ws;
+    try {
+      ws = FileSystems.getDefault().newWatchService();
+      ws.take();
+      ws.close();
+    } catch (IOException | InterruptedException e) {
+    }
+  }
+
+  public void watchServiceNotClosedOnTimedPollExceptionBad() {
+    WatchService ws;
+    try {
+      ws = FileSystems.getDefault().newWatchService();
+      ws.poll(1, TimeUnit.SECONDS);
+      ws.close();
+    } catch (IOException | InterruptedException e) {
+    }
+  }
+
+  public void watchServiceTryWithResourcesOk() throws IOException, InterruptedException {
+    try (WatchService ws = FileSystems.getDefault().newWatchService()) {
+      ws.poll();
+      ws.take();
+    }
+  }
+
+  public WatchService watchServiceReturnedOk() throws IOException {
+    return FileSystems.getDefault().newWatchService();
+  }
+
+  public void fileSystemNotClosedBad(URI uri, Map<String, ?> env) throws IOException {
+    FileSystem fs = FileSystems.newFileSystem(uri, env);
+    fs.getPath("/foo");
+  }
+
+  public void fileSystemPathNotClosedBad(Path zipPath) throws IOException {
+    FileSystem fs = FileSystems.newFileSystem(zipPath);
+    fs.isOpen();
+  }
+
+  public void fileSystemTryWithResourcesOk(URI uri, Map<String, ?> env) throws IOException {
+    try (FileSystem fs = FileSystems.newFileSystem(uri, env)) {
+      fs.getPath("/foo");
+      fs.isOpen();
+    }
+  }
+
+  public void fileSystemDefaultNotClosedOk() {
+    FileSystem fs = FileSystems.getDefault();
+    fs.getPath("/foo");
+  }
+
+  public void fileSystemNewWatchServiceBothClosedOk(Path zipPath) throws IOException {
+    try (FileSystem fs = FileSystems.newFileSystem(zipPath);
+        WatchService ws = fs.newWatchService()) {
+      ws.poll();
+    }
   }
 
   // HttpURLConnection
