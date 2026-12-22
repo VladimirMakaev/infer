@@ -856,7 +856,8 @@ let simplify_shallow t =
         (* [t % t = 0] *)
         zero
     | Mod (t1, (Const m as t2)) -> (
-        (* [(t + C') % C = (t + (C'%C))%C] and also a special case [(t+N*C)%C = t%C] *)
+        (* only the special case [(t+N*C)%C = t%C]: reducing [C'] modulo [C] in [(t + C') % C] is
+           wrong under truncated remainder when [t + C'] and [t + (C'%C)] differ in sign *)
         let t1_plus_int =
           (* a constant part that is not an integer cannot be reduced: abstain instead *)
           Option.map (get_as_t_plus_const t1) ~f:(fun (t1', q) ->
@@ -871,8 +872,6 @@ let simplify_shallow t =
           match Z.(z mod m) with
           | Some z_simpl when Z.(equal z_simpl zero) ->
               Mod (t1', t2)
-          | Some z_simpl when Z.(not (equal z z_simpl)) ->
-              Mod (Add (t1', Const (Q.of_bigint z_simpl)), t2)
           | Some _ ->
               t
           | None ->
