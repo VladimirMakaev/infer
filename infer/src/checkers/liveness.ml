@@ -26,11 +26,48 @@ module LocalAliases = struct
   end
 
   module Targets = AbstractDomain.FiniteSet (Target)
-  module Domain = AbstractDomain.Map (Var) (Targets)
+
+  (** what each pointer variable may point to *)
+  module Cells = AbstractDomain.Map (Var) (Targets)
+
+  module Step = struct
+    type t = Field of Fieldname.t | Index of IntLit.t [@@deriving compare, equal]
+
+    let pp f = function
+      | Field field ->
+          Fieldname.pp f field
+      | Index index ->
+          F.fprintf f "[%a]" IntLit.pp index
+  end
+
+  module SlotPath = struct
+    type t = Step.t list [@@deriving compare]
+
+    let pp = Pp.seq ~sep:"." Step.pp
+  end
+
+  module MustTargets = AbstractDomain.InvertedSet (Var)
+
+  (** the local whose address each pointer slot of a local aggregate definitely holds, by path of
+      fields and constant indices from the aggregate. Only a definite write sets a slot, any other
+      write that may reach it forgets it, and joins intersect. *)
+  module Slots = AbstractDomain.InvertedMap (SlotPath) (MustTargets)
+
+  (** the local aggregates whose slots are known: their address has gone nowhere but into the
+      pointer cells above, so every write to them is seen. Joins intersect. *)
+  module Contents = AbstractDomain.InvertedMap (Var) (Slots)
+
+  module Domain = AbstractDomain.Pair (Cells) (Contents)
+
+  let empty = (Cells.empty, Contents.empty)
 
   let unknown = Targets.singleton Target.Unknown
 
-  let get aliases var = Option.value (Domain.find_opt var aliases) ~default:unknown
+  let get (cells, _) var = Option.value (Cells.find_opt var cells) ~default:unknown
+
+  let has_cell (cells, _) var = Cells.mem var cells
+
+  let set_cell (cells, contents) var targets = (Cells.add var targets cells, contents)
 
   let rec address aliases exp =
     match Exp.ignore_cast exp with
@@ -71,6 +108,12 @@ module LocalAliases = struct
       targets VarSet.empty
 
 
+  let singleton_local targets =
+    if Int.equal (Targets.cardinal targets) 1 then
+      match Targets.choose_opt targets with Some (Target.Local pvar) -> Some pvar | _ -> None
+    else None
+
+
   let reachable aliases targets =
     let rec visit todo seen =
       match VarSet.choose_opt todo with
@@ -86,10 +129,121 @@ module LocalAliases = struct
 
   let reachable_exp aliases exp = reachable aliases (address aliases exp)
 
-  let singleton_local targets =
-    if Int.equal (Targets.cardinal targets) 1 then
-      match Targets.choose_opt targets with Some (Target.Local pvar) -> Some pvar | _ -> None
-    else None
+  let rec is_prefix ~prefix path =
+    match (prefix, path) with
+    | [], _ ->
+        true
+    | step :: prefix, step' :: path ->
+        Step.equal step step' && is_prefix ~prefix path
+    | _ :: _, [] ->
+        false
+
+
+  type designation = Exact of Pvar.t * SlotPath.t | Inexact of Pvar.t
+
+  (** the parts of locals that the address [exp] may designate: [Exact] when it is the part at a
+      known path, [Inexact] when it may be any part of the local *)
+  let rec designate ~is_array aliases exp =
+    let extend step designation =
+      match (designation, step) with
+      | Exact (pvar, path), Some step ->
+          Exact (pvar, path @ [step])
+      | (Exact (pvar, _) | Inexact pvar), _ ->
+          Inexact pvar
+    in
+    match Exp.ignore_cast exp with
+    | Exp.Lvar pvar ->
+        [Exact (pvar, [])]
+    | Exp.Var id ->
+        let targets = get aliases (Var.of_id id) in
+        let exact = Option.is_some (singleton_local targets) in
+        Targets.fold
+          (fun target acc ->
+            match target with
+            | Target.Local pvar when exact ->
+                (* a pointer to an array points to its first element *)
+                Exact (pvar, if is_array pvar then [Step.Index IntLit.zero] else []) :: acc
+            | Target.Local pvar ->
+                Inexact pvar :: acc
+            | Target.Unknown ->
+                acc )
+          targets []
+    | Exp.Lfield ({exp}, _, {desc= Tstruct name}) when Typ.Name.is_union name ->
+        (* the fields of a union overlap *)
+        List.map (designate ~is_array aliases exp) ~f:(extend None)
+    | Exp.Lfield ({exp}, field, _) ->
+        List.map (designate ~is_array aliases exp) ~f:(extend (Some (Step.Field field)))
+    | Exp.Lindex (base, Const (Cint index)) -> (
+        let designations = designate ~is_array aliases base in
+        match Exp.ignore_cast base with
+        | Exp.Lvar pvar when not (is_array pvar) ->
+            if IntLit.iszero index then designations else List.map designations ~f:(extend None)
+        | Exp.Lvar _ | Exp.Lfield _ | Exp.Lindex _ ->
+            (* an element of an array object *)
+            List.map designations ~f:(extend (Some (Step.Index index)))
+        | _ when IntLit.iszero index ->
+            designations
+        | _ ->
+            (* arithmetic on a pointer *)
+            List.map designations ~f:(extend None) )
+    | Exp.BinOp ((PlusPI | MinusPI), exp, Const (Cint offset)) when IntLit.iszero offset ->
+        designate ~is_array aliases exp
+    | Exp.Lindex (exp, _) | Exp.BinOp ((PlusPI | MinusPI), exp, _) ->
+        List.map (designate ~is_array aliases exp) ~f:(extend None)
+    | _ ->
+        []
+
+
+  (** the locals whose addresses the known slots of the whole aggregate at [exp] definitely hold *)
+  let held_by_whole ~is_array ((_, contents) as aliases) exp =
+    if Contents.is_empty contents then VarSet.empty
+    else
+      List.fold (designate ~is_array aliases exp) ~init:VarSet.empty ~f:(fun acc designation ->
+          match designation with
+          | Exact (pvar, []) ->
+              Contents.find_opt (Var.of_pvar pvar) contents
+              |> Option.value_map ~default:acc ~f:(fun slots ->
+                  Slots.fold
+                    (fun _ targets acc -> MustTargets.fold VarSet.add targets acc)
+                    slots acc )
+          | Exact _ | Inexact _ ->
+              acc )
+
+
+  let is_tracked (_, contents) var = Contents.mem var contents
+
+  (** stop tracking the slots of [vars] *)
+  let expose vars (cells, contents) =
+    if Contents.is_empty contents then (cells, contents)
+    else (cells, VarSet.fold (fun var contents -> Contents.remove var contents) vars contents)
+
+
+  (** forget the slots of [var] that may overlap [path], or all of them *)
+  let forget ?path var ((cells, contents) as aliases) =
+    match Contents.find_opt var contents with
+    | None ->
+        aliases
+    | Some slots ->
+        let slots =
+          match path with
+          | None ->
+              Slots.empty
+          | Some path ->
+              Slots.filter
+                (fun slot _ -> not (is_prefix ~prefix:slot path || is_prefix ~prefix:path slot))
+                slots
+        in
+        (cells, Contents.add var slots contents)
+
+
+  (** whether a local is an array, by name like the other per-procedure facts here *)
+  let is_array proc_desc =
+    let names =
+      List.filter_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name; typ} ->
+          match typ.Typ.desc with Tarray _ -> Some name | _ -> None )
+      |> Mangled.Set.of_list
+    in
+    fun pvar -> (not (Pvar.is_global pvar)) && Mangled.Set.mem (Pvar.get_name pvar) names
 
 
   let store_escapes aliases escaped lhs =
@@ -115,30 +269,40 @@ module LocalAliases = struct
           Option.some_if (Typ.is_pointer typ) name )
       |> Mangled.Set.of_list
     in
-    let add_var aliases var =
+    let aggregate_names =
+      List.filter_map (Procdesc.get_locals proc_desc) ~f:(fun {ProcAttributes.name; typ} ->
+          match typ.Typ.desc with Tstruct _ | Tarray _ -> Some name | _ -> None )
+      |> Mangled.Set.of_list
+    in
+    let add_var ((cells, contents) as aliases) var =
       match Var.get_pvar var with
       | None ->
-          Domain.add var unknown aliases
-      | Some pvar
-        when (not (Pvar.is_global pvar)) && Mangled.Set.mem (Pvar.get_name pvar) pointer_names ->
-          Domain.add var unknown aliases
+          set_cell aliases var unknown
+      | Some pvar when Pvar.is_global pvar ->
+          aliases
+      | Some pvar when Mangled.Set.mem (Pvar.get_name pvar) pointer_names ->
+          set_cell aliases var unknown
+      | Some pvar when Mangled.Set.mem (Pvar.get_name pvar) aggregate_names ->
+          (* Aggregate fields are not pointer cells: do not merge their contents into the object.
+             An aggregate can only come to hold an address through a pointer store that names it,
+             or names a pointer to it. *)
+          (cells, Contents.add var Slots.empty contents)
       | Some _ ->
-          (* Aggregate fields are not pointer cells: do not merge their contents into the object. *)
           aliases
     in
     (* Seed every key with unknown, so a branch that leaves a pointer untouched is not lost at join. *)
-    Procdesc.fold_instrs proc_desc ~init:Domain.empty ~f:(fun aliases _ instr ->
+    Procdesc.fold_instrs proc_desc ~init:empty ~f:(fun aliases _ instr ->
         let expressions, aliases =
           match instr with
           | Sil.Load {id; typ= {desc= Tptr _}} ->
-              (Sil.exps_of_instr instr, Domain.add (Var.of_id id) unknown aliases)
+              (Sil.exps_of_instr instr, set_cell aliases (Var.of_id id) unknown)
           | Store {typ= {desc= Tptr _}} ->
               (Sil.exps_of_instr instr, aliases)
           | Call ((id, typ), _, actuals, _, _) ->
               let aliases =
                 match typ.Typ.desc with
                 | Tptr _ ->
-                    Domain.add (Var.of_id id) unknown aliases
+                    set_cell aliases (Var.of_id id) unknown
                 | _ ->
                     aliases
               in
@@ -152,19 +316,53 @@ module LocalAliases = struct
             Var.get_all_vars_in_exp exp |> Sequence.fold ~init:aliases ~f:add_var ) )
 
 
-  let store aliases lhs rhs typ =
+  let store ~is_array aliases lhs rhs typ =
     let value = match typ.Typ.desc with Tptr _ -> address aliases rhs | _ -> unknown in
     let targets = address aliases lhs in
-    match singleton_local targets with
-    | Some pvar when Domain.mem (Var.of_pvar pvar) aliases ->
-        Domain.add (Var.of_pvar pvar) value aliases
-    | Some _ | None ->
-        VarSet.fold
-          (fun var aliases ->
-            if Domain.mem var aliases then
-              Domain.add var (Targets.union (get aliases var) value) aliases
-            else aliases )
-          (locals targets) aliases
+    let stored =
+      match singleton_local targets with
+      | Some pvar when has_cell aliases (Var.of_pvar pvar) ->
+          set_cell aliases (Var.of_pvar pvar) value
+      | Some _ | None ->
+          VarSet.fold
+            (fun var aliases ->
+              if has_cell aliases var then
+                set_cell aliases var (Targets.union (get aliases var) value)
+              else aliases )
+            (locals targets) aliases
+    in
+    let _, contents = aliases in
+    if Contents.is_empty contents then stored
+    else
+      let stored =
+        (* a pointer stored anywhere but in the pointer cells can reach the aggregates it points
+           into without going through them *)
+        let into_cells =
+          Targets.for_all
+            (function
+              | Target.Local pvar -> has_cell aliases (Var.of_pvar pvar) | Target.Unknown -> false )
+            targets
+        in
+        if into_cells then stored else expose (locals value) stored
+      in
+      match designate ~is_array aliases lhs with
+      | [Exact (pvar, path)] -> (
+          (* a definite write: it replaces what the slots at [path] held *)
+          let var = Var.of_pvar pvar in
+          let ((cells, contents) as stored) = forget ~path var stored in
+          match (typ.Typ.desc, singleton_local value, Contents.find_opt var contents) with
+          | Tptr _, Some target, Some slots ->
+              let slots = Slots.add path (MustTargets.singleton (Var.of_pvar target)) slots in
+              (cells, Contents.add var slots contents)
+          | _ ->
+              stored )
+      | designations ->
+          List.fold designations ~init:stored ~f:(fun stored designation ->
+              match designation with
+              | Exact (pvar, path) ->
+                  forget ~path (Var.of_pvar pvar) stored
+              | Inexact pvar ->
+                  forget (Var.of_pvar pvar) stored )
 end
 
 module Exn = struct
@@ -444,12 +642,65 @@ let matcher_scope_guard =
   |> QualifiedCppName.Match.of_fuzzy_qual_names
 
 
+(** Whether the C++ constructor [pname] keeps no alias to the object it builds: no value derived
+    from [this] is stored anywhere or passed to a call, except as the object of a constructor of a
+    part of it that keeps none either, followed [depth] levels deep. Constructors without a body
+    qualify only when they are compiler-generated. *)
+let rec constructor_keeps_no_alias_to_this ~depth pname =
+  match Procdesc.load pname with
+  | Some pdesc when Procdesc.is_defined pdesc ->
+      depth > 0 && body_keeps_no_alias_to_this ~depth pdesc
+  | _ ->
+      Attributes.load pname |> Option.exists ~f:(fun attrs -> attrs.ProcAttributes.is_cpp_implicit)
+
+
+and body_keeps_no_alias_to_this ~depth pdesc =
+  let this_ids =
+    Procdesc.fold_instrs pdesc ~init:Ident.Set.empty ~f:(fun ids _node instr ->
+        match instr with
+        | Sil.Load {id; e= Lvar pvar} when Pvar.is_this pvar ->
+            Ident.Set.add id ids
+        | _ ->
+            ids )
+  in
+  let mentions_this exp =
+    Sequence.exists (Exp.free_vars exp) ~f:(fun id -> Ident.Set.mem id this_ids)
+    || Sequence.exists (Exp.program_vars exp) ~f:Pvar.is_this
+  in
+  let rec is_part_of_this (exp : Exp.t) =
+    match exp with
+    | Lfield ({exp}, _, _) | Cast (_, exp) ->
+        is_part_of_this exp
+    | Var id ->
+        Ident.Set.mem id this_ids
+    | _ ->
+        false
+  in
+  let instr_keeps_no_alias (instr : Sil.instr) =
+    match instr with
+    | Store {e2} ->
+        not (mentions_this e2)
+    | Call (_, Const (Cfun callee), (object_arg, _) :: actuals, _, _)
+      when Procname.is_constructor callee ->
+        (not (List.exists actuals ~f:(fun (actual, _) -> mentions_this actual)))
+        && ( (not (mentions_this object_arg))
+           || is_part_of_this object_arg
+              && constructor_keeps_no_alias_to_this ~depth:(depth - 1) callee )
+    | Call (_, _, actuals, _, _) ->
+        not (List.exists actuals ~f:(fun (actual, _) -> mentions_this actual))
+    | Load _ | Prune _ | Metadata _ ->
+        true
+  in
+  Procdesc.fold_instrs pdesc ~init:true ~f:(fun ok _node instr -> ok && instr_keeps_no_alias instr)
+
+
 module PassedByRefTransferFunctions (CFG : ProcCfg.S) = struct
   module CFG = CFG
-  module RefDomain = AbstractDomain.PairWithBottom (LocalAliases.Domain) (VarSet)
-  module Domain = AbstractDomain.PairWithBottom (RefDomain) (VarSet)
+  module RefDomain = AbstractDomain.Pair (LocalAliases.Domain) (VarSet)
+  module Domain = AbstractDomain.Pair (RefDomain) (VarSet)
 
-  type analysis_data = unit
+  (** whether a local is an array *)
+  type analysis_data = Pvar.t -> bool
 
   let add_actual aliases expr escaped =
     VarSet.union escaped (LocalAliases.reachable_exp aliases expr)
@@ -479,7 +730,29 @@ module PassedByRefTransferFunctions (CFG : ProcCfg.S) = struct
     proc_name_of_expr expr |> Option.exists ~f:CheckerMode.is_dangerous_proc_name
 
 
-  let exec_instr ((aliases, passed_by_ref), escaped) () _ _ (instr : Sil.instr) =
+  let is_constructor f = Option.exists (proc_name_of_expr f) ~f:Procname.is_constructor
+
+  let is_destructor f = Option.exists (proc_name_of_expr f) ~f:Procname.is_destructor
+
+  let exec_instr ((aliases, passed_by_ref), escaped) is_array _ _ (instr : Sil.instr) =
+    let exposed =
+      (* The aggregates that the callee, or the code the address escapes to, may reach without
+         going through the pointer cells: their slots are no longer known. As for passing by
+         reference, "this" does not count in constructors. *)
+      match instr with
+      | Call (_, f, _, _, _) when is_skip f ->
+          VarSet.empty
+      | Call (_, f, actuals, _, _) ->
+          let actuals =
+            if is_constructor f then List.tl actuals |> Option.value ~default:[] else actuals
+          in
+          List.fold actuals ~init:VarSet.empty ~f:(fun exposed (actual, _) ->
+              add_actual aliases actual exposed )
+      | Store {e1; e2} when LocalAliases.store_escapes aliases escaped e1 ->
+          LocalAliases.reachable_exp aliases e2
+      | _ ->
+          VarSet.empty
+    in
     let passed_by_ref, escaped =
       match instr with
       | Call (_, f, actuals, _, _) when is_skip f ->
@@ -490,7 +763,7 @@ module PassedByRefTransferFunctions (CFG : ProcCfg.S) = struct
           , escaped )
       | Call (_ret, f, actuals, _loc, _flags) when not (is_dangerous f) ->
           let actuals =
-            if Option.exists (proc_name_of_expr f) ~f:Procname.is_constructor then
+            if is_constructor f then
               (* Skip "this" in constructors, assuming constructors are less likely to have global
                  side effects that store "this" in the global state. We could also skip "this" in
                  all (non-static) methods but this becomes less clear: constructing an object then
@@ -521,7 +794,7 @@ module PassedByRefTransferFunctions (CFG : ProcCfg.S) = struct
     let aliases =
       match instr with
       | Load {id; e; typ} ->
-          if LocalAliases.Domain.mem (Var.of_id id) aliases then
+          if LocalAliases.has_cell aliases (Var.of_id id) then
             let value =
               match typ.Typ.desc with
               | Tptr _ ->
@@ -529,27 +802,54 @@ module PassedByRefTransferFunctions (CFG : ProcCfg.S) = struct
               | _ ->
                   LocalAliases.unknown
             in
-            LocalAliases.Domain.add (Var.of_id id) value aliases
+            LocalAliases.set_cell aliases (Var.of_id id) value
           else aliases
       | Store {e1; e2; typ} ->
-          LocalAliases.store aliases e1 e2 typ
+          LocalAliases.store ~is_array aliases e1 e2 typ
       | Call (_, f, _, _, _) when is_skip f ->
           aliases
-      | Call ((id, _), _, _, _, _) ->
+      | Call ((id, _), f, actuals, _, _) -> (
           (* A call can change pointer cells whose addresses escaped, including earlier calls. *)
-          VarSet.fold
-            (fun var aliases ->
-              if LocalAliases.Domain.mem var aliases then
-                LocalAliases.Domain.add var LocalAliases.unknown aliases
-              else aliases )
-            escaped aliases
-          |> fun aliases ->
-          if LocalAliases.Domain.mem (Var.of_id id) aliases then
-            LocalAliases.Domain.add (Var.of_id id) LocalAliases.unknown aliases
-          else aliases
+          let aliases =
+            VarSet.fold
+              (fun var aliases ->
+                if LocalAliases.has_cell aliases var then
+                  LocalAliases.set_cell aliases var LocalAliases.unknown
+                else aliases )
+              escaped aliases
+            |> fun aliases ->
+            if LocalAliases.has_cell aliases (Var.of_id id) then
+              LocalAliases.set_cell aliases (Var.of_id id) LocalAliases.unknown
+            else aliases
+          in
+          match actuals with
+          | (this, _) :: _ when is_constructor f ->
+              let designations = LocalAliases.designate ~is_array aliases this in
+              let tracked =
+                List.filter_map designations ~f:(function
+                    | LocalAliases.Exact (pvar, _) | LocalAliases.Inexact pvar ->
+                    Option.some_if (LocalAliases.is_tracked aliases (Var.of_pvar pvar)) pvar )
+              in
+              if List.is_empty tracked then aliases
+              else if
+                Option.exists (proc_name_of_expr f) ~f:(constructor_keeps_no_alias_to_this ~depth:3)
+              then
+                (* a constructor writes the object it builds *)
+                List.fold designations ~init:aliases ~f:(fun aliases designation ->
+                    match designation with
+                    | LocalAliases.Exact (pvar, path) ->
+                        LocalAliases.forget ~path (Var.of_pvar pvar) aliases
+                    | LocalAliases.Inexact pvar ->
+                        LocalAliases.forget (Var.of_pvar pvar) aliases )
+              else
+                (* it may keep the object's address where later writes are not seen *)
+                LocalAliases.expose (VarSet.of_list (List.map tracked ~f:Var.of_pvar)) aliases
+          | _ ->
+              aliases )
       | _ ->
           aliases
     in
+    let aliases = LocalAliases.expose (VarSet.union exposed captured) aliases in
     ((aliases, passed_by_ref), escaped)
 
 
@@ -560,9 +860,9 @@ module AliasCFG = ProcCfg.OneInstrPerNode (ProcCfg.Exceptional)
 module RefTransferFunctions = PassedByRefTransferFunctions (AliasCFG)
 module PassedByRefAnalyzer = AbstractInterpreter.MakeRPO (RefTransferFunctions)
 
-let get_passed_by_ref_invariant_map proc_desc =
+let get_passed_by_ref_invariant_map ~is_array proc_desc =
   let cfg = AliasCFG.from_pdesc proc_desc in
-  PassedByRefAnalyzer.exec_cfg cfg ()
+  PassedByRefAnalyzer.exec_cfg cfg is_array
     ~initial:((LocalAliases.initial proc_desc, VarSet.empty), VarSet.empty)
 
 
@@ -598,13 +898,17 @@ module CheckerTransferFunctions = struct
   include Base
 
   type analysis_data =
-    Procdesc.t * PassedByRefAnalyzer.invariant_map * AliasCFG.Node.IdSet.t * Pvar.Set.t Lazy.t
+    Procdesc.t
+    * PassedByRefAnalyzer.invariant_map
+    * AliasCFG.Node.IdSet.t
+    * Pvar.Set.t Lazy.t
+    * (Pvar.t -> bool)
 
-  let exec_instr astate (proc_desc, aliases_map, infeasible_switches, read_pvars) node index
-      (instr : Sil.instr) =
+  let exec_instr astate (proc_desc, aliases_map, infeasible_switches, read_pvars, is_array) node
+      index (instr : Sil.instr) =
     let aliases, escaped =
       PassedByRefAnalyzer.extract_pre (alias_node_id node) aliases_map
-      |> Option.value_map ~default:(LocalAliases.Domain.empty, VarSet.empty)
+      |> Option.value_map ~default:(LocalAliases.empty, VarSet.empty)
            ~f:(fun ((aliases, _), escaped) -> (aliases, escaped) )
     in
     let astate =
@@ -657,7 +961,18 @@ module CheckerTransferFunctions = struct
                 actuals
           else actuals
         in
-        List.fold actuals ~init:astate ~f:(fun astate (exp, _) -> add_reachable exp astate)
+        let astate =
+          List.fold actuals ~init:astate ~f:(fun astate (exp, _) -> add_reachable exp astate)
+        in
+        (* The destructor of a local aggregate reads the locals whose addresses its fields
+           definitely hold when it runs. Other callees are not assumed to read them. *)
+        if RefTransferFunctions.is_destructor call_exp then
+          match actuals with
+          | (this, _) :: _ ->
+              VarSet.fold Domain.add (LocalAliases.held_by_whole ~is_array aliases this) astate
+          | [] ->
+              astate
+        else astate
     | Store {e1; e2; _} when LocalAliases.store_escapes aliases escaped e1 ->
         add_reachable e2 astate
     | Metadata (UnevaluatedMention {pvars}) ->
@@ -811,7 +1126,8 @@ let names_read_by_closures proc_desc =
 
 
 let checker {IntraproceduralAnalysis.proc_desc; err_log} =
-  let passed_by_ref_invariant_map = get_passed_by_ref_invariant_map proc_desc in
+  let is_array = LocalAliases.is_array proc_desc in
+  let passed_by_ref_invariant_map = get_passed_by_ref_invariant_map ~is_array proc_desc in
   let infeasible_switches = LivenessOutParameters.infeasible_switches proc_desc in
   let cfg = CFG.from_pdesc proc_desc in
   let invariant_map =
@@ -819,7 +1135,8 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
       ( proc_desc
       , passed_by_ref_invariant_map
       , infeasible_switches
-      , lazy (pvars_read_anywhere proc_desc) )
+      , lazy (pvars_read_anywhere proc_desc)
+      , is_array )
       ~initial:ExtendedDomain.bottom
   in
   (* Integer negation uses the captured target widths: unsigned values wrap, while signed
