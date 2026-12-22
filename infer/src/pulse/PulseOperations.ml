@@ -777,10 +777,32 @@ let is_this_equal_to_param_in_constructor pdesc ~negated bop lhs_op rhs_op astat
     promoted to [int]), so the comparison is split on the sign of [x]. A negative [x] converts to
     [x + 2^n], at least [2^(n-1)]; unless it is a constant, the other operand is assumed to be below
     [2^(n-1)], which decides the comparison for a negative [x]. The cast of the other operand stays
-    the identity. *)
-let unsigned_comparison_cases condition : Exp.t list list =
+    the identity.
+
+    A constant [c] of at least [2^(n-1)] is compared with the converted value itself. When [x] is
+    known to be a constant, the cast converts it exactly, whatever its width, and the comparison is
+    not split. Any other negative [x] is compared as [x + 2^n], except at [c = 2^(n-1)]: there only
+    [x = -2^(n-1)] converts to [c] itself, which a narrower operand cannot hold, and the type of [x]
+    is not known here. So when the converted value is to be at most [c], a negative [x] keeps the
+    rule above; otherwise it is compared as [x + 2^n] only when [x >= -2^(n-1)], and a lower [x]
+    keeps the rule above: it may be the unconverted value of an operand narrowed earlier. A [c] of
+    at least [2^n] is compared in a wider type, and is above every converted value of an [x] that
+    reads no memory. *)
+let unsigned_comparison_cases ~is_known_constant condition : Exp.t list list =
   let rec strip_negations negated (exp : Exp.t) =
     match exp with UnOp (LNot, exp', _) -> strip_negations (not negated) exp' | _ -> (negated, exp)
+  in
+  (* evaluating such an operand performs no access check, so not evaluating it loses no report *)
+  let rec reads_no_memory (exp : Exp.t) =
+    match exp with
+    | Var _ | Const _ | Sizeof _ ->
+        true
+    | Cast (_, exp) | UnOp (_, exp, _) ->
+        reads_no_memory exp
+    | BinOp (_, exp1, exp2) ->
+        reads_no_memory exp1 && reads_no_memory exp2
+    | Exn _ | Closure _ | Lvar _ | Lfield _ | Lindex _ ->
+        false
   in
   let unsigned_cast (exp : Exp.t) =
     match exp with
@@ -799,18 +821,26 @@ let unsigned_comparison_cases condition : Exp.t list list =
       let lhs_below = Bool.(is_lower <> negated) in
       let cases x two_to_the_n ~below ~other ~negative_comparison =
         let is_negative = Exp.BinOp (Lt, x, Exp.zero) in
-        let negative_case =
-          match (other : Exp.t) with
-          | Const (Cint c) when Z.(gt (IntLit.to_big_int c) (two_to_the_n / of_int 2)) ->
-              let x_converted =
-                Exp.BinOp (PlusA None, x, Exp.int (IntLit.of_big_int two_to_the_n))
-              in
-              let comparison = negative_comparison x_converted in
-              [[is_negative; (if negated then Exp.UnOp (LNot, comparison, None) else comparison)]]
-          | _ ->
-              if below then [] else [[is_negative]]
-        in
-        negative_case @ [[Exp.BinOp (Ge, x, Exp.zero); condition]]
+        let non_negative_case = [Exp.BinOp (Ge, x, Exp.zero); condition] in
+        match (other : Exp.t) with
+        | Const (Cint c) when Z.(geq (IntLit.to_big_int c) (two_to_the_n / of_int 2)) ->
+            let c = IntLit.to_big_int c in
+            let half = Z.(two_to_the_n / of_int 2) in
+            if Z.geq c two_to_the_n && reads_no_memory x then if below then [[]] else []
+            else if is_known_constant x then [[condition]]
+            else if Z.equal c half && below then [non_negative_case]
+            else
+              let int z = Exp.int (IntLit.of_big_int z) in
+              let comparison = negative_comparison (Exp.BinOp (PlusA None, x, int two_to_the_n)) in
+              let comparison = if negated then Exp.UnOp (LNot, comparison, None) else comparison in
+              if Z.equal c half then
+                let minus_half = int (Z.neg half) in
+                [ [is_negative; Exp.BinOp (Ge, x, minus_half); comparison]
+                ; [Exp.BinOp (Lt, x, minus_half)]
+                ; non_negative_case ]
+              else [[is_negative; comparison]; non_negative_case]
+        | _ ->
+            (if below then [] else [[is_negative]]) @ [non_negative_case]
       in
       match (unsigned_cast lhs, unsigned_cast rhs) with
       | Some (x, two_to_the_n), _ ->
@@ -901,7 +931,19 @@ let prune pdesc path location ~condition astate =
         let** astate, _ = result in
         prune_aux ~negated:false condition astate )
   in
-  List.map (unsigned_comparison_cases condition) ~f:prune_all
+  (* read-only: evaluating [exp] would allocate values, which renames the later ones *)
+  let is_known_constant (exp : Exp.t) =
+    match exp with
+    | Const (Cint _) ->
+        true
+    | Var id ->
+        Stack.find_opt (Var.of_id id) astate
+        |> Option.bind ~f:(fun vo -> PulseArithmetic.as_constant_q astate (ValueOrigin.value vo))
+        |> Option.exists ~f:(fun q -> Z.equal (Q.den q) Z.one)
+    | _ ->
+        false
+  in
+  List.map (unsigned_comparison_cases ~is_known_constant condition) ~f:prune_all
 
 
 let degrade_mode_exp path ?volatile_access location exp astate mode =
