@@ -192,6 +192,35 @@ let check_expr_for_array_access :
         cond_set
 
 
+(** A row [a[i]] of a local or global array passed to a function decays to a pointer to its first
+    element and evaluates to the row itself, so accesses through it are checked against the row's
+    length only: check its indices here, as for a row on the right-hand side of a store. The address
+    [&a[i]], which may point one past the last row, is written as [a[i]] too, so only an argument of
+    exactly the decayed type is taken to be a row: not one converted to [void*], nor a cast, nor
+    pointer arithmetic on it. A call through a C function pointer is a call to
+    [__call_c_function_ptr] and is checked too. The row indices are checked as row conditions:
+    reported only when out of range on every path, and never merged with the conditions of accesses.
+    Only the indices that select the row are row indices: [a[i][j]] checks [i] and [j], but not the
+    arrays inside [i] or [j], such as [&t[n]] in [a[&t[n] - t - n]], which may point one past the
+    end of [t]. *)
+let check_args_for_decayed_rows integer_type_widths args location mem cond_set =
+  let rec check_row_indices (exp : Exp.t) cond_set =
+    match exp with
+    | Lindex (array_exp, index_exp) ->
+        check_row_indices array_exp cond_set
+        |> BoUtils.Check.lindex ~row:true integer_type_widths ~array_exp ~index_exp
+             ~last_included:false mem location
+    | _ ->
+        cond_set
+  in
+  List.fold args ~init:cond_set ~f:(fun cond_set ((exp : Exp.t), typ) ->
+      match exp with
+      | Lindex _ when Sem.is_row_of_array_with_decayed_type ~typ exp mem ->
+          check_row_indices exp cond_set
+      | _ ->
+          cond_set )
+
+
 let check_binop_for_integer_overflow integer_type_widths pname bop ~lhs ~rhs location mem cond_set =
   match bop with
   | Binop.MinusA (Some typ) when Typ.ikind_is_unsigned typ && Exp.is_zero lhs && Exp.is_const rhs ->
@@ -411,6 +440,7 @@ let check_call get_checks_summary get_summary get_formals pname tenv integer_typ
   let cond_set =
     List.fold args ~init:cond_set ~f:(fun cond_set (exp, _) ->
         check_expr_for_integer_overflow integer_type_widths pname exp location mem cond_set )
+    |> check_args_for_decayed_rows integer_type_widths args location mem
   in
   let fun_arg_list = List.map args ~f:(fun (exp, typ) -> {FuncArg.exp; typ; arg_payload= ()}) in
   match Models.Call.dispatch tenv callee_pname fun_arg_list with

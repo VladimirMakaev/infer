@@ -20,7 +20,10 @@ module Condition : sig
         ; idx: ItvPure.t
         ; size: ItvPure.t
         ; last_included: bool
-        ; void_ptr: bool  (** the access goes through a [void *]: reported at low confidence *) }
+        ; void_ptr: bool  (** the access goes through a [void *]: reported at low confidence *)
+        ; row: bool
+              (** the index of a row of an array decaying as it is passed to a function: reported
+                  only when out of range on every path *) }
     | VBinaryOperation of
         {binop: [`Plus | `Minus | `Mult]; typ: Typ.ikind; lhs: ItvPure.t; rhs: ItvPure.t}
 
@@ -48,6 +51,7 @@ module ConditionSet : sig
 
   val add_array_access :
        ?report_symbolic:bool
+    -> ?row:bool
     -> Location.t
     -> offset:ItvPure.t
     -> idx:ItvPure.t
