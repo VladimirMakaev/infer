@@ -9,7 +9,7 @@ TESTS_DIR = ../../..
 CLANG_OPTIONS = -x c++ -std=c++17 -nostdinc++ -isystem$(CLANG_INCLUDES)/c++/v1/ -c
 
 # no --debug-exceptions: it turns filtering off, and what this directory tests is which reports
-# survive the de-duplication that filtering does
+# survive filtering: its de-duplication, and the issue types that are disabled by default
 INFER_OPTIONS = --pulse-only --project-root $(TESTS_DIR)
 
 INFERPRINT_OPTIONS = \
