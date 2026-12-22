@@ -260,6 +260,11 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | ElementOf of AbstractValue.t
+      (** this address is an element of the [std::array] at the given address, as returned by one of
+          its non-const element accessors, which is not itself recorded as a write to the array, or
+          a field or array element of one: a write to this address is a write to the array.
+          Intra-procedural only; appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -343,6 +348,8 @@ module Attributes : sig
   val remove_propagate_taint_from : t -> t
 
   val get_returned_from_unknown : t -> AbstractValue.t list option
+
+  val get_element_of : t -> AbstractValue.t option
 
   val get_taint_sanitized : t -> TaintSanitizedSet.t
 

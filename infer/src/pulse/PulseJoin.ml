@@ -236,7 +236,10 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | StdVectorReserve
   (* harsh, but biased towards reporting more taint errors *)
   | TaintSanitized _
-  | UnreachableAt _ ->
+  | UnreachableAt _
+  (* a value that is an element on one side only may be something else on the other one: forgetting
+     the container only keeps writes to it from being seen *)
+  | ElementOf _ ->
       None
   | Allocated _
   | AwaitedAwaitable
@@ -394,6 +397,8 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       let vs2 = List.sort ~compare:AbstractValue.compare vs2 in
       let vs = List.merge ~compare:AbstractValue.compare vs1 vs2 in
       Some (ReturnedFromUnknown vs)
+  | ElementOf container1, ElementOf container2 ->
+      mk_from_joined_values container1 container2 ~f:(fun container -> ElementOf container)
   | ( SourceOriginOfCopy {source= source1; is_unmovable_source= unmovable1}
     , SourceOriginOfCopy {source= source2; is_unmovable_source= unmovable2} ) ->
       if Bool.equal unmovable1 unmovable2 then

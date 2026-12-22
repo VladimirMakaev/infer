@@ -293,6 +293,25 @@ let is_container_storing_call callee_pname_opt =
               false ) )
 
 
+(** [std::array] and its element accessors: a non-const one returns a pointer or reference into the
+    array's own inline storage, so writing the element modifies the array. Other containers are not
+    listed: their elements live in storage that can change owners (e.g. a [std::forward_list] node
+    after a swap, a move or a splice), while references to them stay valid. *)
+let std_array = QualifiedCppName.Match.of_fuzzy_qual_names ["std::array"]
+
+let std_array_element_accessors = ["at"; "back"; "data"; "front"; "operator[]"]
+
+let is_std_array_element_accessor callee_pname_opt =
+  Option.exists callee_pname_opt ~f:(fun pname ->
+      List.mem std_array_element_accessors (Procname.get_method pname) ~equal:String.equal
+      && Option.exists (Procname.get_class_type_name pname) ~f:(fun (name : Typ.Name.t) ->
+          match name with
+          | CppClass {name} ->
+              QualifiedCppName.Match.match_qualifiers std_array name
+          | _ ->
+              false ) )
+
+
 (** Is the formal at [index] an owning class taken BY VALUE?
 
     The formal TYPE alone cannot say: the frontend gives a by-value [std::unique_ptr<T>] parameter
@@ -526,7 +545,17 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
             Option.exists formal_opt ~f:(fun (formal, _) -> Pvar.is_this formal)
             && Option.exists callee_pname_opt ~f:(is_const_version_available tenv)
           in
-          if is_const_version_available then astate
+          if is_const_version_available then
+            (* the call is not a write to the receiver, but what an element accessor of
+               [std::array] returns is part of it: remember that, so that a write to the element is
+               one to the array *)
+            let ret_typ = snd ret in
+            if
+              Typ.is_pointer ret_typ
+              && (not (Typ.is_ptr_to_const ret_typ))
+              && is_std_array_element_accessor callee_pname_opt
+            then AddressAttributes.add_element_of ret_val ~container:actual astate
+            else astate
           else
             (* record the [WrittenTo] attribute for all reachable values
                starting from actual argument so that we don't assume

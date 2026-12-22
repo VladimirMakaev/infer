@@ -797,6 +797,35 @@ module Internal = struct
       BaseAddressAttributes.get_written_to addr (astate.post :> base_domain).attrs
 
 
+    let add_element_of addr ~container astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.add_element_of addr ~container)
+
+
+    let get_element_of addr astate =
+      BaseAddressAttributes.get_element_of addr (astate.post :> base_domain).attrs
+
+
+    let set_written_to addr timestamp trace astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.set_written_to addr timestamp trace)
+
+
+    (** a write to [addr] is also one to the array it is (a part of) an element of, and to the
+        arrays that array is in turn an element of *)
+    let write_containers addr timestamp trace astate =
+      let rec write_container visited addr astate =
+        match get_element_of addr astate with
+        | None ->
+            astate
+        | Some container ->
+            let container = CanonValue.canon' astate container in
+            if CanonValue.Set.mem container visited then astate
+            else
+              set_written_to container timestamp trace astate
+              |> write_container (CanonValue.Set.add container visited) container
+      in
+      write_container CanonValue.Set.empty addr astate
+
+
     let is_copied_from_unmovable_source addr astate =
       BaseAddressAttributes.is_copied_from_unmovable_source addr (astate.post :> base_domain).attrs
 
@@ -810,8 +839,13 @@ module Internal = struct
 
 
     let add_one value (attribute : Attribute.t) astate =
-      let astate = match attribute with WrittenTo _ -> initialize value astate | _ -> astate in
-      map_post_attrs astate ~f:(BaseAddressAttributes.add_one value attribute)
+      match attribute with
+      | WrittenTo (timestamp, trace) ->
+          initialize value astate
+          |> map_post_attrs ~f:(BaseAddressAttributes.add_one value attribute)
+          |> write_containers value timestamp trace
+      | _ ->
+          map_post_attrs astate ~f:(BaseAddressAttributes.add_one value attribute)
 
 
     let add_all value attrs astate =
@@ -884,11 +918,11 @@ module Internal = struct
 
 
     let add_edge {PathContext.timestamp} (addr, history) access new_addr_hist location astate =
+      let trace = Trace.Immediate {location; history} in
       map_post_heap astate ~f:(BaseMemory.add_edge addr access new_addr_hist)
       |> SafeAttributes.map_post_attrs
-           ~f:
-             (BaseAddressAttributes.add_one addr
-                (WrittenTo (timestamp, Trace.Immediate {location; history})) )
+           ~f:(BaseAddressAttributes.add_one addr (WrittenTo (timestamp, trace)))
+      |> SafeAttributes.write_containers addr timestamp trace
 
 
     let find_edge_opt pre_or_post address access astate =
@@ -987,15 +1021,23 @@ module Internal = struct
               | Dereference ->
                   (* the pointer was copied away, not what it points at *)
                   astate
-              | FieldAccess _ | ArrayAccess _ ->
+              | FieldAccess _ | ArrayAccess _ -> (
+                  let attrs_src = SafeAttributes.find_opt `Post addr_src astate in
                   (* a copy of the whole object copied each of its parts, so a write over just
                      one part may not conclude its memory is leaked either *)
                   let copied_away =
-                    SafeAttributes.find_opt `Post addr_src astate
-                    |> Option.exists ~f:Attributes.is_copied_somewhere_unseen
+                    Option.exists attrs_src ~f:Attributes.is_copied_somewhere_unseen
                   in
-                  if copied_away then SafeAttributes.add_one addr_dst CopiedSomewhereUnseen astate
-                  else astate
+                  let astate =
+                    if copied_away then SafeAttributes.add_one addr_dst CopiedSomewhereUnseen astate
+                    else astate
+                  in
+                  (* likewise, a part of an array element is part of the array *)
+                  match Option.bind attrs_src ~f:Attributes.get_element_of with
+                  | Some container ->
+                      SafeAttributes.add_one addr_dst (ElementOf container) astate
+                  | None ->
+                      astate )
             in
             let astate =
               match (access : Access.t) with
@@ -3642,6 +3684,12 @@ module AddressAttributes = struct
 
 
   let get_written_to v astate = SafeAttributes.get_written_to (CanonValue.canon' astate v) astate
+
+  let add_element_of v ~container astate =
+    SafeAttributes.add_element_of (CanonValue.canon' astate v)
+      ~container:(CanonValue.canon' astate container)
+      astate
+
 
   let is_copied_from_unmovable_source v astate =
     SafeAttributes.is_copied_from_unmovable_source (CanonValue.canon' astate v) astate

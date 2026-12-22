@@ -369,6 +369,11 @@ module AddressAttributes : sig
 
   val get_written_to : AbstractValue.t -> t -> (Timestamp.t * Trace.t) option
 
+  val add_element_of : AbstractValue.t -> container:AbstractValue.t -> t -> t
+  (** [add_element_of v ~container astate] records that [v] points to an element of the [std::array]
+      [container], as returned by one of its non-const element accessors: a later write to the
+      element, or to one of its fields or array elements, is a write to [container] *)
+
   val is_copied_from_unmovable_source : AbstractValue.t -> t -> bool
 
   val is_std_moved : AbstractValue.t -> t -> bool

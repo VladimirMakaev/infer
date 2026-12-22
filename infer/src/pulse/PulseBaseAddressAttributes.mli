@@ -91,6 +91,13 @@ module type S = sig
 
   val get_returned_from_unknown : key -> t -> AbstractValue.t list option
 
+  val get_element_of : key -> t -> AbstractValue.t option
+
+  val add_element_of : key -> container:key -> t -> t
+
+  val set_written_to : key -> Timestamp.t -> Trace.t -> t -> t
+  (** record a write at [timestamp], replacing an earlier [WrittenTo] *)
+
   val get_must_be_initialized : key -> t -> (Timestamp.t * Trace.t) option
 
   val add_dict_contain_const_keys : key -> t -> t

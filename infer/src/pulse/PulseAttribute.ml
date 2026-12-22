@@ -354,6 +354,13 @@ module Attribute = struct
       (* Read out of an object by a copy that gave its destination unknown contents, so
          nothing records that the copy holds it. Post-only, payload-free; appended to
          preserve existing ranks. *)
+    | ElementOf of AbstractValue.t
+      (* [r -> ElementOf c]: [r] is an element of the [std::array] at [c], as returned by one of
+         its non-const element accessors, which is not itself recorded as a write to [c], or a
+         field or array element of one: the cells reached from [r] through field and index
+         offsets get the attribute when created. A write to [r] is a write to [c]; what the
+         element points to is not part of [c]. Intra-procedural only; appended to preserve
+         existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -427,6 +434,8 @@ module Attribute = struct
   let propagate_taint_from_rank = Variants.propagatetaintfrom.rank
 
   let returned_from_unknown = Variants.returnedfromunknown.rank
+
+  let element_of_rank = Variants.elementof.rank
 
   let static_type_rank = Variants.statictype.rank
 
@@ -552,6 +561,8 @@ module Attribute = struct
           (Pp.seq ~sep:";" pp_taint_in) taints_in
     | ReturnedFromUnknown values ->
         F.fprintf f "ReturnedFromUnknown([%a])" (Pp.seq ~sep:";" AbstractValue.pp) values
+    | ElementOf container ->
+        F.fprintf f "ElementOf(%a)" AbstractValue.pp container
     | SourceOriginOfCopy {source; is_unmovable_source} ->
         F.fprintf f "copied of source %a" AbstractValue.pp source ;
         if is_unmovable_source then F.pp_print_string f " (unmovable)"
@@ -632,6 +643,7 @@ module Attribute = struct
     | CSharpResourceReleased
     | AwaitedAwaitable
     | HackBuilder _ (* TODO: right choice? Planning on doing on the outside in pulse call/return *)
+    | ElementOf _
     | PropagateTaintFrom _
     | ReturnedFromUnknown _
     | SourceOriginOfCopy _
@@ -692,6 +704,7 @@ module Attribute = struct
     | CSharpResourceReleased
     | AwaitedAwaitable
     | HackBuilder _ (* TODO: right choice again? *)
+    | ElementOf _
     | PropagateTaintFrom _
     | ReturnedFromUnknown _
     | SourceOriginOfCopy _
@@ -715,7 +728,7 @@ module Attribute = struct
 
   let make_suitable_for_summary attr =
     match attr with
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | ElementOf _ | SourceOriginOfCopy _ ->
         None
     | Tainted tainted ->
         let tainted' =
@@ -864,7 +877,7 @@ module Attribute = struct
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
         WrittenTo (timestamp, add_call_to_trace trace)
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | ElementOf _ | SourceOriginOfCopy _ ->
         L.die InternalError "Unexpected attribute %a in the summary of %a" pp attr Procname.pp
           proc_name
     | UsedAsBranchCond (pname, location, trace) ->
@@ -976,7 +989,10 @@ module Attribute = struct
       else Some (Hashtbl.to_seq_keys to_keep |> Stdlib.List.of_seq)
     in
     match attr with
-    | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
+    | ConfigUsage (StringParam {v= source})
+    | CopiedReturn {source}
+    | DerivedFrom source
+    | ElementOf source ->
         Option.some_if (f_keep source) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
@@ -1201,6 +1217,11 @@ module Attributes = struct
   let get_returned_from_unknown =
     get_by_rank Attribute.returned_from_unknown ~dest:(function[@warning "-partial-match"]
         | ReturnedFromUnknown values -> values )
+
+
+  let get_element_of =
+    get_by_rank Attribute.element_of_rank ~dest:(function[@warning "-partial-match"]
+        | ElementOf container -> container )
 
 
   let is_java_resource_released = mem_by_rank Attribute.java_resource_released_rank

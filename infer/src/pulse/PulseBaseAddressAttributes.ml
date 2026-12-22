@@ -332,6 +332,18 @@ let get_written_to = get_attribute Attributes.get_written_to
 
 let get_returned_from_unknown = get_attribute Attributes.get_returned_from_unknown
 
+let get_element_of = get_attribute Attributes.get_element_of
+
+let add_element_of address ~container memory = add_one address (ElementOf container) memory
+
+let set_written_to address timestamp trace memory =
+  let attr = Attribute.WrittenTo (timestamp, trace) in
+  Graph.update address
+    (fun attrs ->
+      Some (Option.value_map attrs ~default:(Attributes.singleton attr) ~f:(Attributes.update attr)) )
+    memory
+
+
 let add_dict_contain_const_keys address memory = add_one address DictContainConstKeys memory
 
 let remove_dict_contain_const_keys = remove_attribute Attributes.remove_dict_contain_const_keys
@@ -538,6 +550,12 @@ module type S = sig
   val add_tainted : key -> Attribute.TaintedSet.t -> t -> t
 
   val get_returned_from_unknown : key -> t -> AbstractValue.t list option
+
+  val get_element_of : key -> t -> AbstractValue.t option
+
+  val add_element_of : key -> container:key -> t -> t
+
+  val set_written_to : key -> Timestamp.t -> Trace.t -> t -> t
 
   val get_must_be_initialized : key -> t -> (Timestamp.t * Trace.t) option
 
