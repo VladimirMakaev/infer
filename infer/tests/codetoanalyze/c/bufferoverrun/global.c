@@ -152,6 +152,20 @@ void strcpy_global_2d_arr_row_Bad() {
   strcpy(global_2d_char_arr[3], "12345678");
 }
 
+void strcpy_global_2d_arr_row_out_of_range_Bad() {
+  strcpy(global_2d_char_arr[4], "1");
+}
+
+static void write_first_char(char* p) { p[0] = 0; }
+
+void pass_global_2d_arr_last_row_Good() {
+  write_first_char(global_2d_char_arr[3]);
+}
+
+void pass_global_2d_arr_row_out_of_range_Bad() {
+  write_first_char(global_2d_char_arr[4]);
+}
+
 void store_global_2d_arr_row_Bad() {
   int* row = global_2d_arr[4];
   row[3] = 0;
