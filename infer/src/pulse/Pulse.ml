@@ -1745,8 +1745,11 @@ module PulseTransferFunctions = struct
       | NoModel ->
           PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse interproc call" ())) ;
           let r =
-            interprocedural_call disjunct_limit analysis_data path ret ~unresolved_reason
-              ~call_as_unknown callee_pname call_exp func_args call_loc call_flags astate non_disj
+            PulseModelsThread.call path call_loc callee_pname func_args ~ret
+              ~call:
+                (interprocedural_call disjunct_limit analysis_data path ret ~unresolved_reason
+                   ~call_as_unknown callee_pname call_exp func_args call_loc call_flags )
+              astate non_disj
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
           r
