@@ -891,6 +891,8 @@ module Internal = struct
                 (WrittenTo (timestamp, Trace.Immediate {location; history})) )
 
 
+    let is_in_pre address astate = BaseMemory.mem address (astate.pre :> base_domain).heap
+
     let find_edge_opt pre_or_post address access astate =
       let get_var_repr v = Formula.get_var_repr astate.path_condition v in
       BaseMemory.find_edge_opt ~get_var_repr address access (select pre_or_post astate)
@@ -3328,6 +3330,8 @@ module Memory = struct
       astate
     |> Option.map ~f:downcast_fst
 
+
+  let is_in_pre address astate = SafeMemory.is_in_pre (CanonValue.canon' astate address) astate
 
   let exists_edge ?(pre_or_post = `Post) addr astate ~f =
     SafeMemory.exists_edge pre_or_post (CanonValue.canon' astate addr) astate

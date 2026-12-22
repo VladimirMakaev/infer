@@ -5213,6 +5213,206 @@ let nullable_model args : model =
       (results, non_disj)
 
 
+module StdArray = struct
+  (** [std::array<T, N>] keeps its elements in a single inline C-array member. The reference
+      accessors [operator[]], [at], [front] and [back] return the address of [this->elements[i]],
+      exactly what the frontend emits for a C-array member, so two accesses of the same element name
+      the same cell and a write through one is seen by the next.
+
+      The member is located BY TYPE, as the unique field of array type: libstdc++ calls it
+      [_M_elems] and libc++ [__elems_]. Its extent must be the class's template argument [N > 0] and
+      its elements must be objects of class type; any other shape is not matched at all, so the call
+      is dispatched as if there were no model (a zero-extent [std::array] holds no element: libc++
+      keeps an aligned buffer of another element type there, libstdc++ an empty struct).
+
+      The scope is narrow on purpose. Pulse names [p[k]] and [*(p + k)] as different cells, and what
+      a callee does through one element's address does not reach the other elements. A model that
+      also gave [data()], [begin()] or [end()] a stable value, or that applied to elements code
+      walks with pointer arithmetic, would keep stale values in those cells. So:
+      - the pointer accessors stay unmodelled: a pointer-form access goes through the unknown call,
+        which havocs the array;
+      - the elements are of class type, which code reaches through their members, not as a cursor
+        over the array;
+      - a procedure that uses an element's address as a value (stores it, passes it, compares or
+        offsets it) is left to the unmodelled calls, since that address can be such a cursor;
+      - an array that is part of the procedure's pre-condition (reached from a parameter, a global
+        or [this]) is left to the unmodelled call: its elements stay values the call returns, not
+        values read from the caller, so a dereference the caller cannot guard keeps being reported
+        as before. The model applies to arrays the procedure owns: locals, local copies and
+        temporaries. *)
+
+  type storage = {field: Fieldname.t; elt: Typ.t; extent: IntLit.t}
+
+  let storage tenv callee_procname =
+    let open IOption.Let_syntax in
+    let* class_name = Procname.get_class_type_name callee_procname in
+    let* extent =
+      match Typ.Name.get_template_spec_info class_name with
+      | Some (Template {args}) ->
+          List.find_map args ~f:(function Typ.TInt extent -> Some extent | _ -> None)
+      | Some NoTemplate | None ->
+          None
+    in
+    let* {Struct.fields} = Tenv.lookup tenv class_name in
+    match
+      List.filter fields ~f:(fun ({typ} : Struct.field) ->
+          match typ.Typ.desc with Tarray _ -> true | _ -> false )
+    with
+    | [ ({ name= field
+         ; typ= {desc= Tarray {elt= {desc= Tstruct (CppClass _)} as elt; length= Some length}} } :
+          Struct.field ) ]
+      when Int64.is_positive extent && IntLit.eq length (IntLit.of_int64 extent) ->
+        Some {field; elt; extent= length}
+    | _ ->
+        None
+
+
+  (** matches the [array] component of a [std::array] whose storage the model can address *)
+  let is_addressable (tenv, callee_procname) name =
+    String.equal name "array" && Option.is_some (storage tenv callee_procname)
+
+
+  let accessors =
+    QualifiedCppName.Match.of_fuzzy_qual_names
+      ["std::array::operator[]"; "std::array::at"; "std::array::front"; "std::array::back"]
+
+
+  (** Whether [proc_desc] uses an element address that an accessor returned for anything but reading
+      or writing the element through a field path, or as the receiver of a method call: an address
+      that is stored, passed as an argument, compared, offset or indexed can serve as a cursor over
+      the array, and the cells of this model do not follow cursors. *)
+  let element_address_escapes proc_desc =
+    let instrs =
+      Procdesc.fold_instrs proc_desc ~init:[] ~f:(fun instrs _node instr -> instr :: instrs)
+    in
+    let ids =
+      List.fold instrs ~init:Ident.Set.empty ~f:(fun ids (instr : Sil.instr) ->
+          match instr with
+          | Call ((id, _), Const (Cfun callee), _, _, _)
+            when QualifiedCppName.Match.match_qualifiers accessors (Procname.get_qualifiers callee)
+            ->
+              Ident.Set.add id ids
+          | _ ->
+              ids )
+    in
+    let mentions e = Sequence.exists (Exp.free_vars e) ~f:(fun id -> Ident.Set.mem id ids) in
+    let rec is_path (e : Exp.t) =
+      match e with
+      | Var id ->
+          Ident.Set.mem id ids
+      | Lfield ({exp}, _, _) | Cast (_, exp) ->
+          is_path exp
+      | Lindex ((Lfield _ as member), _) ->
+          (* an array member of the element *)
+          is_path member
+      | _ ->
+          false
+    in
+    let used_as_value e = mentions e && not (is_path e) in
+    (not (Ident.Set.is_empty ids))
+    && List.exists instrs ~f:(fun (instr : Sil.instr) ->
+        match instr with
+        | Load {e} ->
+            used_as_value e
+        | Store {e1; e2} ->
+            used_as_value e1 || mentions e2
+        | Call (_, Const (Cfun callee), _, _, _)
+          when Procname.equal callee BuiltinDecl.__infer_skip_discard_value ->
+            (* [(void)a.at(i)]: the value is discarded *)
+            false
+        | Call (_, (Const (Cfun callee) as fun_exp), (receiver, _) :: args, _, _)
+          when Procname.is_cpp_method callee ->
+            mentions fun_exp || used_as_value receiver
+            || List.exists args ~f:(fun (arg, _) -> mentions arg)
+        | Call (_, fun_exp, args, _, _) ->
+            mentions fun_exp || List.exists args ~f:(fun (arg, _) -> mentions arg)
+        | Prune (e, _, _, _) ->
+            mentions e
+        | Metadata _ ->
+            false )
+
+
+  let element_address_escapes_dls = DLS.new_key (fun () -> lazy false)
+
+  let () =
+    if Config.is_checker_enabled Pulse then
+      AnalysisGlobalState.register_dls_with_proc_desc_and_tenv element_address_escapes_dls
+        ~init:(fun proc_desc _ -> lazy (element_address_escapes proc_desc) )
+
+
+  (** what the call does without this model: its captured body if there is one, else the unknown
+      call *)
+  let call_unmodelled args : model =
+   fun {analysis_data; path; location; callee_procname; ret; call_flags} astate non_disj ->
+    let actuals = List.map args ~f:(fun FuncArg.{arg_payload; typ} -> (arg_payload, typ)) in
+    let formals_opt =
+      IRAttributes.load callee_procname |> Option.map ~f:ProcAttributes.get_pvar_formals
+    in
+    let results, non_disj, _, _ =
+      PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+        ~formals_opt ResolvedCall call_flags astate non_disj
+    in
+    (results, non_disj)
+
+
+  (** [ret] = the address of [this->elements[index]] *)
+  let return_element ~desc ({field; elt} : storage) this index : model_no_non_disj =
+   fun {path; location; ret= ret_id, _} astate ->
+    let event = Hist.call_event path location desc in
+    let<*> astate, elements =
+      PulseOperations.eval_access path Read location this (FieldAccess field) astate
+    in
+    let<+> astate, (addr, hist) =
+      PulseOperations.eval_access path Read location elements (ArrayAccess (elt, index)) astate
+    in
+    PulseOperations.write_id ret_id (addr, Hist.add_event event hist) astate
+
+
+  let return_constant_element ~desc storage this value : model_no_non_disj =
+   fun model_data astate ->
+    let index = AbstractValue.mk_fresh () in
+    let<**> astate = PulseArithmetic.and_eq_int index value astate in
+    return_element ~desc storage this index model_data astate
+
+
+  (** run [access] on an array the procedure owns, else the unmodelled call *)
+  let on_owned_array (FuncArg.{arg_payload= this} as this_arg) other_args
+      ~(access : storage -> AbstractValue.t * ValueHistory.t -> model_no_non_disj) : model =
+   fun ({callee_procname; analysis_data= {tenv}} as model_data) astate non_disj ->
+    match storage tenv callee_procname with
+    | Some storage
+      when (not (AbductiveDomain.Memory.is_in_pre (fst this) astate))
+           && not (Lazy.force (DLS.get element_address_escapes_dls)) ->
+        (access storage this model_data astate, non_disj)
+    | Some _ | None ->
+        call_unmodelled (this_arg :: other_args) model_data astate non_disj
+
+
+  let subscript ~desc this (FuncArg.{arg_payload= index, _} as index_arg) : model =
+    on_owned_array this [index_arg] ~access:(fun storage this ->
+        return_element ~desc storage this index )
+
+
+  (** [at] returns only for an index below the extent: past it, it throws *)
+  let at ~desc this (FuncArg.{arg_payload= index, _} as index_arg) : model =
+    on_owned_array this [index_arg] ~access:(fun storage this model_data astate ->
+        let<**> astate =
+          PulseArithmetic.prune_binop ~negated:false Lt (AbstractValueOperand index)
+            (ConstOperand (Cint storage.extent)) astate
+        in
+        return_element ~desc storage this index model_data astate )
+
+
+  let front ~desc this : model =
+    on_owned_array this [] ~access:(fun storage this ->
+        return_constant_element ~desc storage this IntLit.zero )
+
+
+  let back ~desc this : model =
+    on_owned_array this [] ~access:(fun storage this ->
+        return_constant_element ~desc storage this (IntLit.sub storage.extent IntLit.one) )
+end
+
 let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ +BuiltinDecl.(match_builtin __delete) <>$ capt_arg $--> delete
@@ -5797,6 +5997,20 @@ let simple_matchers =
       $--> Vector.at ~desc:"std::vector::at()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.subscript.1"
+    ; (* [std::array]'s reference accessors name a cell of its inline element array; see
+         [StdArray] *)
+      -"std" &::+ StdArray.is_addressable &:: "operator[]" <>$ capt_arg $+ capt_arg
+      $--> StdArray.subscript ~desc:"std::array::operator[]()"
+      |> observe_matcher ~rule:"std.array.subscript.1"
+    ; -"std" &::+ StdArray.is_addressable &:: "at" <>$ capt_arg $+ capt_arg
+      $--> StdArray.at ~desc:"std::array::at()"
+      |> observe_matcher ~rule:"std.array.at.1"
+    ; -"std" &::+ StdArray.is_addressable &:: "front" <>$ capt_arg
+      $--> StdArray.front ~desc:"std::array::front()"
+      |> observe_matcher ~rule:"std.array.front.1"
+    ; -"std" &::+ StdArray.is_addressable &:: "back" <>$ capt_arg
+      $--> StdArray.back ~desc:"std::array::back()"
+      |> observe_matcher ~rule:"std.array.back.1"
     ; -"std" &:: "vector" &:: "shrink_to_fit" <>$ capt_arg_payload
       $--> Vector.invalidate_references ShrinkToFit
       |> with_non_disj

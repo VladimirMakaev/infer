@@ -169,6 +169,10 @@ module Memory : sig
   val find_edge_opt :
     AbstractValue.t -> PulseAccess.t -> t -> (AbstractValue.t * ValueHistory.t) option
 
+  val is_in_pre : AbstractValue.t -> t -> bool
+  (** whether the address belongs to the heap of the pre-condition, i.e. what it holds is read from
+      the caller's state *)
+
   val exists_edge :
        ?pre_or_post:[`Pre | `Post]
     -> AbstractValue.t
