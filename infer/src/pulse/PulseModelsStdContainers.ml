@@ -34,6 +34,92 @@ let node_field = Fieldname.make PulseOperations.pulse_model_type "__infer_node"
 
 let token_field = Fieldname.make PulseOperations.pulse_model_type "__infer_iterators_token"
 
+(* Whether a key is in an associative container is the term [__infer_contains_key(epoch, key)],
+   for [contains()], for [count()] when the keys are unique, and for [find()], whose iterator keeps
+   the term in [key_presence_field]. The epoch is a field of the container that every change of its
+   keys replaces with a fresh value, so the term relates two lookups of the same key only when
+   nothing in between can have inserted or erased it. Comparing the iterator of [find()] with
+   [end()] then assumes whether the term is zero: an assumption rather than a pruned condition,
+   since a condition on the pre would make an unguarded lookup latent in the callers. The epoch is
+   a ghost field, which writing changes nothing the program can observe. *)
+let keys_epoch_field = PulseOperations.ModeledField.container_keys_epoch
+
+let key_presence_field = Fieldname.make PulseOperations.pulse_model_type "__infer_key_presence"
+
+let key_presence_access = Access.FieldAccess key_presence_field
+
+let contains_key_function = Formula.Procname (Procname.from_string_c_fun "__infer_contains_key")
+
+(* like the name matchers of [ProcnameDispatcher], ignore the template arguments that the frontend
+   appends to some names *)
+let strip_template_args name = String.lsplit2 name ~on:'<' |> Option.value_map ~f:fst ~default:name
+
+let is_std_name name ~last =
+  match QualifiedCppName.to_rev_list name with
+  | name_last :: qualifiers -> (
+      String.equal (strip_template_args name_last) last
+      &&
+      match List.rev qualifiers with
+      | "std" :: inline_namespaces ->
+          List.for_all inline_namespaces ~f:(String.is_prefix ~prefix:"__")
+      | _ ->
+          false )
+  | [] ->
+      false
+
+
+(** [arg] is [std::<function_object><key_typ>] *)
+let is_std_function_object function_object (key_typ : Typ.t) (arg : Typ.template_arg) =
+  match arg with
+  | TType {desc= Tstruct (CppClass {name; template_spec_info= Template {args= [TType typ]}})} ->
+      is_std_name name ~last:function_object && Typ.equal_desc typ.desc key_typ.desc
+  | _ ->
+      false
+
+
+(** The epoch is kept, and lookups are related, only for the containers whose keys must compare the
+    same way at every lookup: scalar keys, compared by [std::less<K>], or hashed by [std::hash<K>]
+    and compared by [std::equal_to<K>]. These compare the values of the keys, and take nothing but
+    the key type, so that no lookup by another type can reach a different comparison. A custom or
+    transparent comparator, or a class key, keeps the former models, with no epoch at all. SIL
+    lowers an enumeration to [int], so an enumeration key is taken for its value too, even though
+    [std::less] and [std::equal_to] would call comparison operators the program defines for it. *)
+let has_tracked_keys (name : Typ.Name.t) =
+  match name with
+  | CppClass {name; template_spec_info= Template {args= TType key_typ :: args}}
+    when Typ.is_int key_typ || Typ.is_pointer key_typ -> (
+      let is_std = is_std_function_object in
+      match QualifiedCppName.extract_last name with
+      | Some (last, _) when is_std_name name ~last:(strip_template_args last) -> (
+        match (strip_template_args last, args) with
+        (* the mapped type comes first in the maps *)
+        | ("map" | "multimap"), _ :: compare :: _ | ("set" | "multiset"), compare :: _ ->
+            is_std "less" key_typ compare
+        | ("unordered_map" | "unordered_multimap"), _ :: hash :: equal :: _
+        | ("unordered_set" | "unordered_multiset"), hash :: equal :: _ ->
+            is_std "hash" key_typ hash && is_std "equal_to" key_typ equal
+        | _ ->
+            false )
+      | _ ->
+          false )
+  | _ ->
+      false
+
+
+let tracks_keys callee_procname =
+  Procname.get_class_type_name callee_procname |> Option.exists ~f:has_tracked_keys
+
+
+(** a lookup relates to the other lookups of the same key: a method of a container with tracked keys
+    that is not a template, as the overloads for the transparent comparators are *)
+let relates_lookups callee_procname =
+  match callee_procname with
+  | Procname.ObjC_Cpp {Procname.ObjC_Cpp.template_args= NoTemplate; class_name} ->
+      has_tracked_keys class_name
+  | _ ->
+      false
+
+
 let desc class_name name = Printf.sprintf "std::%s::%s()" class_name name
 
 let has_token (container : Invalidation.std_container) =
@@ -129,21 +215,125 @@ let set_size_positive path location event container astate =
   PulseArithmetic.and_positive size astate
 
 
-let make_iterator ~has_token path location event container iter elem astate =
+(** the value of a key passed by reference to a lookup that [relates_lookups], when the key has
+    exactly the key type of the container. The value of a scalar identifies it, unlike an object,
+    which could change between two lookups at the same address. *)
+let scalar_key_value path location callee_procname ({FuncArg.arg_payload; typ} : _ FuncArg.t) astate
+    =
+  let is_key_type (arg_typ : Typ.t) =
+    match Procname.get_class_type_name callee_procname with
+    | Some (CppClass {template_spec_info= Template {args= TType key_typ :: _}}) ->
+        Typ.equal_desc key_typ.desc arg_typ.desc
+    | _ ->
+        false
+  in
+  match typ.Typ.desc with
+  | Tptr (key_typ, (Pk_lvalue_reference | Pk_rvalue_reference))
+    when is_key_type key_typ && relates_lookups callee_procname ->
+      let+ astate, (key, _) =
+        PulseOperations.eval_access path Read location arg_payload Dereference astate
+      in
+      (astate, Some key)
+  | _ ->
+      Ok (astate, None)
+
+
+(** whether the scalar [key] is in [this] at the current epoch of its keys: zero exactly when it is
+    not. No bound is added: a bound makes the term a restricted variable, and a pre heap holding
+    one, as when the term is zero like a null pointer of the pre, would make the issues latent. *)
+let key_presence path location callee_procname this key astate =
+  let=* astate, key = scalar_key_value path location callee_procname key astate in
+  match key with
+  | None ->
+      Sat (Ok (astate, None))
+  | Some key ->
+      let=* astate, arr = Collection.eval path Read location this astate in
+      let=* astate, (epoch, _) = load_field path location arr keys_epoch_field astate in
+      let=* astate, (size, _) = Collection.to_internal_size_deref path Read location this astate in
+      let presence = AbstractValue.mk_fresh () in
+      let** astate =
+        PulseArithmetic.and_equal (AbstractValueOperand presence)
+          (FunctionApplicationOperand {f= contains_key_function; actuals= [epoch; key]})
+          astate
+      in
+      let++ astate =
+        if PulseArithmetic.is_known_zero astate size then
+          PulseArithmetic.and_eq_int presence IntLit.zero astate
+        else Sat (Ok astate)
+      in
+      (astate, Some presence)
+
+
+(** start a new epoch of the keys of [this], in which nothing is known of the presence of a key. The
+    epoch is kept with the keys, in the backing array of the container, which every iterator into
+    the container keeps too. *)
+let new_keys_epoch path location hist this astate =
+  let* astate, arr = Collection.eval path Read location this astate in
+  PulseOperations.write_deref_field path location ~ref:arr keys_epoch_field
+    ~obj:(AbstractValue.mk_fresh (), hist)
+    astate
+
+
+(** start a new epoch of the keys held in the backing array [arr] of an iterator, checking nothing
+    of it, as the iteration that needs it checks the iterator itself *)
+let new_keys_epoch_of_array path location hist arr astate =
+  let astate, cell = Memory.eval_edge arr (FieldAccess keys_epoch_field) astate in
+  Memory.add_edge path cell Dereference (AbstractValue.mk_fresh (), hist) location astate
+
+
+(** the value [store_field] gave to [field] of [obj], if any: unlike [load_field], this adds nothing
+    to the pre *)
+let stored_field_value astate (obj, _) field =
+  Memory.find_edge_opt obj (FieldAccess field) astate
+  |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+  |> Option.map ~f:fst
+
+
+(** An iterator that names another element than the one [find()] returned must not keep the presence
+    of its key. Removing the field would not do when the iterator belongs to a caller, as when a
+    callee steps or reassigns it by reference: the caller would keep its own. The field of such an
+    iterator is pointed at a fresh cell holding nothing instead, an edge of the post that the
+    callers apply too, when the iterator is [keyed], one of an associative container. *)
+let forget_key_presence ~keyed path location iter astate =
+  if
+    Option.is_some (Memory.find_edge_opt (fst iter) key_presence_access astate)
+    || (keyed && Memory.exists_edge ~pre_or_post:`Pre (fst iter) astate ~f:(fun _ -> true))
+  then
+    Memory.add_edge path iter key_presence_access
+      (AbstractValue.mk_fresh (), snd iter)
+      location astate
+  else astate
+
+
+let set_key_presence ~keyed path location event iter presence astate =
+  match presence with
+  | Some presence ->
+      store_field path location event iter key_presence_field (presence, snd iter) astate
+  | None ->
+      Ok (forget_key_presence ~keyed path location iter astate)
+
+
+(** the iterators made here are returned, so none from the pre is reassigned *)
+let make_iterator ?presence ~has_token path location event container iter elem astate =
   let* astate, arr = Collection.eval path Read location container astate in
   let* astate = store_field path location event iter Collection.field arr astate in
   let* astate = store_field path location event iter node_field elem astate in
+  let* astate = set_key_presence ~keyed:false path location event iter presence astate in
   if has_token then
     let* astate, token = load_field path location container token_field astate in
     store_field path location event iter token_field token astate
   else Ok astate
 
 
-let copy_iterator ~has_token path location event ~src ~dst astate =
+let copy_iterator ~has_token ~keyed path location event ~src ~dst astate =
   let fields = Collection.field :: node_field :: (if has_token then [token_field] else []) in
-  PulseResult.list_fold fields ~init:astate ~f:(fun astate field ->
-      let* astate, value = load_field path location src field astate in
-      store_field path location event dst field value astate )
+  let* astate =
+    PulseResult.list_fold fields ~init:astate ~f:(fun astate field ->
+        let* astate, value = load_field path location src field astate in
+        store_field path location event dst field value astate )
+  in
+  let presence = stored_field_value astate src key_presence_field in
+  set_key_presence ~keyed path location event dst presence astate
 
 
 (** check that [iter] is valid, and that it is not the end iterator unless [allow_end], then return
@@ -197,22 +387,49 @@ let invalidate_element path location cause elem astate =
   invalidate_fields (AbstractValue.Set.singleton (fst elem), astate) elem |> snd
 
 
+(** whether an iterator class of the containers modelled here is one of an associative container,
+    the only ones that can name the element of a key *)
+let is_keyed_iterator name =
+  not
+    (List.mem
+       [ "__deque_iterator"
+       ; "__list_const_iterator"
+       ; "__list_iterator"
+       ; "_Deque_iterator"
+       ; "_List_const_iterator"
+       ; "_List_iterator" ]
+       (strip_template_args name) ~equal:String.equal )
+
+
+let is_keyed_iterator_typ (typ : Typ.t) =
+  match typ.desc with
+  | Tptr ({desc= Tstruct (CppClass {name})}, _) ->
+      QualifiedCppName.extract_last name
+      |> Option.exists ~f:(fun (last, _) -> is_keyed_iterator last)
+  | _ ->
+      false
+
+
 module Iterator = struct
-  let constructor this other ~has_token ~desc : model_no_non_disj =
+  let constructor this other ~has_token ~keyed ~desc : model_no_non_disj =
    fun {path; location} astate ->
     let event = Hist.call_event path location desc in
-    let<+> astate = copy_iterator ~has_token path location event ~src:other ~dst:this astate in
+    let<+> astate =
+      copy_iterator ~has_token ~keyed path location event ~src:other ~dst:this astate
+    in
     astate
 
 
-  let operator_assign this other ~has_token ~desc : model_no_non_disj =
+  let operator_assign this other ~has_token ~keyed ~desc : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let event = Hist.call_event path location desc in
-    let<+> astate = copy_iterator ~has_token path location event ~src:other ~dst:this astate in
+    let<+> astate =
+      copy_iterator ~has_token ~keyed path location event ~src:other ~dst:this astate
+    in
     PulseOperations.write_id ret_id (fst this, Hist.add_event event (snd this)) astate
 
 
-  let operator_star iter ~has_token ~desc : model_no_non_disj =
+  let operator_star iter ~has_token ~keyed:_ ~desc : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let event = Hist.call_event path location desc in
     let<+> astate, (elem, hist), _ =
@@ -221,7 +438,12 @@ module Iterator = struct
     PulseOperations.write_id ret_id (elem, Hist.add_event event hist) astate
 
 
-  let step ~has_token step path location event iter astate =
+  (** An iteration can erase keys through its iterators on paths that depend on the elements, which
+      the analysis cannot tell apart, and wherever the iterators come from: cached before a lookup,
+      from a const view of a container that the program changes through another name, or from a
+      callee. Stepping a [keyed] iterator, and comparing two (see [operator_compare]), which every
+      iteration does on all its paths, therefore start a new epoch of the keys it iterates over. *)
+  let step ~has_token ~keyed step path location event iter astate =
     let allow_end = match step with `PlusPlus -> false | `MinusMinus -> true in
     let* astate, _, arr =
       check_iterator ~elem_storage_only:true ~has_token ~allow_end path location iter astate
@@ -229,32 +451,82 @@ module Iterator = struct
     let* astate, elem =
       Collection.eval_element path location arr (AbstractValue.mk_fresh ()) astate
     in
-    store_field path location event iter node_field elem astate
+    let+ astate = store_field path location event iter node_field elem astate in
+    let astate =
+      if keyed then new_keys_epoch_of_array path location (snd iter) arr astate else astate
+    in
+    forget_key_presence ~keyed path location iter astate
 
 
-  let operator_step step_ iter ~has_token ~desc : model_no_non_disj =
+  let operator_step step_ iter ~has_token ~keyed ~desc : model_no_non_disj =
    fun {path; location; ret= ret_id, _} astate ->
     let event = Hist.call_event path location desc in
-    let<+> astate = step ~has_token step_ path location event iter astate in
+    let<+> astate = step ~has_token ~keyed step_ path location event iter astate in
     PulseOperations.write_id ret_id (fst iter, Hist.add_event event (snd iter)) astate
 
 
   (** [it++] and [it--] return a copy of the iterator before the step *)
-  let operator_step_postfix step_ iter ret_iter ~has_token ~desc : model_no_non_disj =
+  let operator_step_postfix step_ iter ret_iter ~has_token ~keyed ~desc : model_no_non_disj =
    fun {path; location} astate ->
     let event = Hist.call_event path location desc in
     let<+> astate =
-      let* astate = copy_iterator ~has_token path location event ~src:iter ~dst:ret_iter astate in
-      step ~has_token step_ path location event iter astate
+      let* astate =
+        copy_iterator ~has_token ~keyed path location event ~src:iter ~dst:ret_iter astate
+      in
+      step ~has_token ~keyed step_ path location event iter astate
     in
     astate
 
 
-  let operator_compare comparison ~desc iter_lhs iter_rhs : model_no_non_disj =
+  (** the presence of the key of [found], an iterator from [find()], when [other] is the [end()] of
+      the same container *)
+  let presence_against_end astate ~found ~other elem_other =
+    let open IOption.Let_syntax in
+    let* () = Option.some_if (AddressAttributes.is_end_of_collection elem_other astate) () in
+    let* presence = stored_field_value astate found key_presence_field in
+    let* found_array = stored_field_value astate found Collection.field in
+    let* other_array = stored_field_value astate other Collection.field in
+    let same_container =
+      PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand found_array)
+        (AbstractValueOperand other_array) astate
+      |> SatUnsat.sat |> Option.is_none
+    in
+    Option.some_if same_container presence
+
+
+  (** a comparison that is not the check of the iterator of [find()] against [end()] is a step of an
+      iteration (see [step]) *)
+  let operator_compare comparison ~desc (lhs : _ FuncArg.t) (rhs : _ FuncArg.t) : model_no_non_disj
+      =
    fun ({path; location} as model_data) astate ->
+    let iter_lhs = lhs.arg_payload and iter_rhs = rhs.arg_payload in
     let<*> astate, (elem_lhs, _) = load_field path location iter_lhs node_field astate in
     let<*> astate, (elem_rhs, _) = load_field path location iter_rhs node_field astate in
-    Collection.Iterator.compare_values comparison ~desc elem_lhs elem_rhs model_data astate
+    let presence =
+      Option.first_some
+        (presence_against_end astate ~found:iter_lhs ~other:iter_rhs elem_rhs)
+        (presence_against_end astate ~found:iter_rhs ~other:iter_lhs elem_lhs)
+    in
+    let<*> astate =
+      if Option.is_some presence then Ok astate
+      else
+        PulseResult.list_fold [lhs; rhs] ~init:astate ~f:(fun astate {FuncArg.arg_payload; typ} ->
+            if is_keyed_iterator_typ typ then
+              let+ astate, arr = load_field path location arg_payload Collection.field astate in
+              new_keys_epoch_of_array path location (snd arg_payload) arr astate
+            else Ok astate )
+    in
+    let assume ~equal astate =
+      match presence with
+      | None ->
+          Sat (Ok astate)
+      | Some presence when equal ->
+          PulseArithmetic.and_eq_int presence IntLit.zero astate
+      | Some presence ->
+          PulseArithmetic.and_not_equal (AbstractValueOperand presence)
+            (ConstOperand (Cint IntLit.zero)) astate
+    in
+    Collection.Iterator.compare_values ~assume comparison ~desc elem_lhs elem_rhs model_data astate
 end
 
 (* The containers whose elements have positions. Only for these does naming a cell mean anything:
@@ -273,6 +545,37 @@ let is_sequence_container : Invalidation.std_container -> bool = function
   | UnorderedMultiset
   | UnorderedSet ->
       false
+
+
+(** inserting or erasing keys of a container that [tracks_keys] starts a new epoch of its keys *)
+let change_keys callee_procname path location hist this astate =
+  if tracks_keys callee_procname then new_keys_epoch path location hist this astate else Ok astate
+
+
+(** An iterator into a container that the program may change reaches every key, and the program can
+    erase one through it on paths that depend on the elements, which the analysis cannot tell apart.
+    A call that returns one through a non-const receiver therefore starts a new epoch of the keys
+    once [model] is done, and so after [find()] has related its own key: were only the paths that
+    erase to end the epoch, an issue reachable after such an iteration would be latent at best.
+    Through a const receiver the call starts no epoch, but stepping or comparing the iterators does
+    (see [Iterator.step]). *)
+let then_new_keys_epoch_if_mutable (this : _ FuncArg.t) (model : model_no_non_disj) :
+    model_no_non_disj =
+ fun ({path; location; callee_procname} as model_data) astate ->
+  let results = model model_data astate in
+  let is_const_receiver =
+    match this.typ.Typ.desc with Tptr ({quals}, _) -> Typ.is_const quals | _ -> false
+  in
+  if is_const_receiver || not (tracks_keys callee_procname) then results
+  else
+    let hist = Hist.single_call path location (Procname.to_simplified_string callee_procname) in
+    List.map results ~f:(fun result ->
+        PulseResult.bind result ~f:(function
+          | ExecutionDomain.ContinueProgram astate ->
+              new_keys_epoch path location hist this.arg_payload astate
+              |> PulseResult.map ~f:ExecutionDomain.continue
+          | exec_state ->
+              Ok exec_state ) )
 
 
 (* Which cell of the backing array an accessor names. The ends of a sequence container are the
@@ -304,7 +607,7 @@ let index_of_end which path location this astate =
     same one [front()] names, so a reference taken through it and the pop that removes the front
     meet on one address; an iterator with no positional meaning, such as the one [find()] returns,
     keeps naming a fresh cell. *)
-let bind_iterator ~which ~has_token path location event container iter astate =
+let bind_iterator ?presence ~which ~has_token path location event container iter astate =
   let=* astate, (size, _) = Collection.to_internal_size_deref path Read location container astate in
   let** astate, elem =
     if PulseArithmetic.is_known_zero astate size then eval_end path location container astate
@@ -312,7 +615,7 @@ let bind_iterator ~which ~has_token path location event container iter astate =
       let** astate, index = index_of_end which path location container astate in
       Sat (Collection.element path location container index astate)
   in
-  Sat (make_iterator ~has_token path location event container iter elem astate)
+  Sat (make_iterator ?presence ~has_token path location event container iter elem astate)
 
 
 let begin_or_find ~which this iter container ~desc : model_no_non_disj =
@@ -321,6 +624,18 @@ let begin_or_find ~which this iter container ~desc : model_no_non_disj =
   let which = if is_sequence_container container then which else Unspecified in
   let<++> astate =
     bind_iterator ~which ~has_token:(has_token container) path location event this iter astate
+  in
+  astate
+
+
+(** [find()] of a scalar key: its iterator keeps whether the key is present *)
+let find_key this key iter container ~desc : model_no_non_disj =
+ fun {path; location; callee_procname} astate ->
+  let event = Hist.call_event path location desc in
+  let<++> astate =
+    let** astate, presence = key_presence path location callee_procname this key astate in
+    bind_iterator ?presence ~which:Unspecified ~has_token:(has_token container) path location event
+      this iter astate
   in
   astate
 
@@ -356,11 +671,14 @@ let forget_array_if_front_erased path location this container elem ~desc astate 
 
 
 let erase this pos ret_iter container ~desc : model_no_non_disj =
- fun {path; location} astate ->
+ fun {path; location; callee_procname} astate ->
   let event = Hist.call_event path location desc in
   let has_token = has_token container in
   let<++> astate =
     let=* astate = forget_ordered_map_cache path location this astate in
+    let=* astate =
+      change_keys callee_procname path location (Hist.single_event event) this astate
+    in
     let=* astate, elem, _ = check_iterator ~has_token ~allow_end:false path location pos astate in
     let astate = invalidate_element path location (StdContainer (container, Erase)) elem astate in
     let** astate = forget_array_if_front_erased path location this container elem ~desc astate in
@@ -376,9 +694,12 @@ let erase this pos ret_iter container ~desc : model_no_non_disj =
 
 
 let clear this container ~desc : model_no_non_disj =
- fun {path; location} astate ->
+ fun {path; location; callee_procname} astate ->
   let cause = Invalidation.StdContainer (container, Clear) in
   let<++> astate =
+    let=* astate =
+      change_keys callee_procname path location (Hist.single_call path location desc) this astate
+    in
     let=* astate, arr = Collection.eval path NoAccess location this astate in
     let astate =
       Memory.fold_edges (fst arr) astate ~init:astate ~f:(fun astate (access, elem) ->
@@ -400,18 +721,28 @@ let clear this container ~desc : model_no_non_disj =
   astate
 
 
-(** [count()] and [contains()] return 0 when the container is known to be empty *)
-let count ~desc this : model_no_non_disj =
- fun {path; location; ret= ret_id, _} astate ->
-  let ret_val = AbstractValue.mk_fresh () in
+(** [count()] and [contains()] return 0 when the container is known to be empty. [contains()], and
+    [count()] when the keys are unique, return whether a scalar key of the key type is present. *)
+let count ~desc ~returns_presence this key : model_no_non_disj =
+ fun {path; location; callee_procname; ret= ret_id, _} astate ->
+  let hist = Hist.single_call path location desc in
   let<++> astate =
-    let=* astate, (size, _) = Collection.to_internal_size_deref path Read location this astate in
-    let astate =
-      PulseOperations.write_id ret_id (ret_val, Hist.single_call path location desc) astate
+    let** astate, presence =
+      if returns_presence then key_presence path location callee_procname this key astate
+      else Sat (Ok (astate, None))
     in
-    if PulseArithmetic.is_known_zero astate size then
-      PulseArithmetic.and_eq_int ret_val IntLit.zero astate
-    else PulseArithmetic.and_nonnegative ret_val astate
+    match presence with
+    | Some presence ->
+        Sat (Ok (PulseOperations.write_id ret_id (presence, hist) astate))
+    | None ->
+        let ret_val = AbstractValue.mk_fresh () in
+        let=* astate, (size, _) =
+          Collection.to_internal_size_deref path Read location this astate
+        in
+        let astate = PulseOperations.write_id ret_id (ret_val, hist) astate in
+        if PulseArithmetic.is_known_zero astate size then
+          PulseArithmetic.and_eq_int ret_val IntLit.zero astate
+        else PulseArithmetic.and_nonnegative ret_val astate
   in
   astate
 
@@ -480,6 +811,11 @@ let mapped_value_reference ~inserts ~desc this : model_no_non_disj =
  fun {path; location; callee_procname; ret= ret_id, _} astate ->
   let event = Hist.call_event path location desc in
   let<++> astate =
+    let=* astate =
+      if inserts then
+        change_keys callee_procname path location (Hist.single_event event) this astate
+      else Ok astate
+    in
     let=* astate, elem = fresh_element path location this astate in
     let=* astate, (value, hist) =
       match Procname.get_class_type_name callee_procname with
@@ -542,9 +878,12 @@ let is_map_like : Invalidation.std_container -> bool = function
       false
 
 
-(* like the name matchers of [ProcnameDispatcher], ignore the template arguments that the frontend
-   appends to some names *)
-let strip_template_args name = String.lsplit2 name ~on:'<' |> Option.value_map ~f:fst ~default:name
+let has_unique_keys : Invalidation.std_container -> bool = function
+  | Map | Set | UnorderedMap | UnorderedSet ->
+      true
+  | Deque | List | Multimap | Multiset | UnorderedMultimap | UnorderedMultiset ->
+      false
+
 
 let is_iterator name =
   let name = strip_template_args name in
@@ -862,10 +1201,13 @@ let write_inserted_into path location this elem args astate =
 (** insertions into a node-based container invalidate nothing; one that returns an iterator inserts
     an element, or finds an equal one *)
 let node_insertion ~desc this args : model_no_non_disj =
- fun {path; location} astate ->
+ fun {path; location; callee_procname} astate ->
   let event = Hist.call_event path location desc in
   let<++> astate =
     let=* astate = forget_ordered_map_cache ~insertion:true path location this astate in
+    let=* astate =
+      change_keys callee_procname path location (Hist.single_event event) this astate
+    in
     match returned_iterator path location event (List.last args) astate with
     | Some result ->
         let=* astate, ret_iter = result in
@@ -896,6 +1238,7 @@ let on_iterator model : model_no_non_disj =
   let iterator = callee_class_name callee_procname |> Option.value ~default:"" in
   model
     ~has_token:(List.mem ["__deque_iterator"; "_Deque_iterator"] iterator ~equal:String.equal)
+    ~keyed:(is_keyed_iterator iterator)
     ~desc:(callee_desc callee_procname iterator)
     model_data astate
 
@@ -1168,6 +1511,12 @@ module OrderedMap = struct
         matches @ fallback
     | Some key -> (
         let<*> astate, known = presence path location this key astate in
+        (* a key known to be present is not inserted again *)
+        let<*> astate =
+          if inserts && not (Option.equal Bool.equal known (Some true)) then
+            change_keys callee_procname path location (Hist.single_event event) this astate
+          else Ok astate
+        in
         let finish known existing astate =
           let<**> astate, elem =
             match existing with
@@ -1228,15 +1577,18 @@ module OrderedMap = struct
             finish known None astate )
 
 
-  let find this key iter : model_no_non_disj =
+  let find this key_arg iter : model_no_non_disj =
    fun ({path; location; callee_procname} as model_data) astate ->
     let desc = callee_desc callee_procname "map" in
     let event = Hist.call_event path location desc in
-    let<*> astate, constant = key_value path location key astate in
+    let<*> astate, constant = key_value path location key_arg astate in
     match constant with
     | None ->
-        begin_or_find ~which:Unspecified this iter Map ~desc model_data astate
+        find_key this key_arg iter Map ~desc model_data astate
     | Some key ->
+        let<**> astate, presence_term =
+          key_presence path location callee_procname this key_arg astate
+        in
         let<*> astate, known = presence path location this key astate in
         let<**> astate, elem =
           if Option.equal Bool.equal known (Some false) then eval_end path location this astate
@@ -1254,13 +1606,21 @@ module OrderedMap = struct
                     |> write_flag path location cache (lookup_valid_key key) true
                   , elem ) )
         in
-        let<+> astate = make_iterator ~has_token:false path location event this iter elem astate in
+        let<+> astate =
+          make_iterator ?presence:presence_term ~has_token:false path location event this iter elem
+            astate
+        in
         astate
 
 
   let erase (this : _ FuncArg.t) (key : _ FuncArg.t) : model_no_non_disj =
    fun ({path; location; callee_procname; ret= ret_id, _} as model_data) astate ->
     let desc = callee_desc callee_procname "map" in
+    let<*> astate =
+      change_keys callee_procname path location
+        (Hist.single_call path location desc)
+        this.arg_payload astate
+    in
     let<*> astate, constant = key_value path location key astate in
     match constant with
     | None ->
@@ -1344,7 +1704,12 @@ let is_move_constructor callee_procname =
     without emptying the source, destroying the moved-from container invalidates the elements the
     destination now owns. *)
 let move_constructor ~desc this other : model_no_non_disj =
- fun {path; location} astate ->
+ fun {path; location; callee_procname} astate ->
+  let<*> astate =
+    let hist = Hist.single_call path location desc in
+    let* astate = change_keys callee_procname path location hist this astate in
+    change_keys callee_procname path location hist other astate
+  in
   let<*> astate, other_array =
     PulseOperations.eval_deref_access path Read location other (FieldAccess Collection.field) astate
   in
@@ -1371,22 +1736,105 @@ let move_constructor ~desc this other : model_no_non_disj =
   astate
 
 
+let model_error_result error non_disj =
+  ([PulseResult.map error ~f:ExecutionDomain.continue], non_disj)
+
+
+let is_translated callee_procname =
+  Option.exists (IRAttributes.load callee_procname) ~f:(fun {ProcAttributes.is_defined} ->
+      is_defined )
+
+
+(** a container constructed where another one lived does not hold the keys of that one *)
 let default_constructor ({FuncArg.arg_payload= this; typ} : _ FuncArg.t) : model =
  fun ({analysis_data; path; location; callee_procname; ret} as model_data) astate non_disj ->
-  let is_translated =
-    Option.exists (IRAttributes.load callee_procname) ~f:(fun {ProcAttributes.is_defined} ->
-        is_defined )
+  let is_translated = is_translated callee_procname in
+  let new_epoch =
+    change_keys callee_procname path location
+      (Hist.single_call path location "constructor")
+      this astate
   in
-  if is_translated then
-    let astates, non_disj, _, _ =
-      PulseCallOperations.call analysis_data path location callee_procname ~ret
-        ~actuals:[(this, typ)]
-        ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
-    in
-    (astates, non_disj)
-  else
-    ( on_container (fun _ ~desc -> Collection.default_constructor ~desc this) model_data astate
-    , non_disj )
+  match new_epoch with
+  | (Recoverable _ | FatalError _) as error ->
+      model_error_result error non_disj
+  | Ok astate when is_translated ->
+      let astates, non_disj, _, _ =
+        PulseCallOperations.call analysis_data path location callee_procname ~ret
+          ~actuals:[(this, typ)]
+          ~formals_opt:None ResolvedCall CallFlags.default astate non_disj
+      in
+      (astates, non_disj)
+  | Ok astate ->
+      ( on_container (fun _ ~desc -> Collection.default_constructor ~desc this) model_data astate
+      , non_disj )
+
+
+(** the arguments that the translated callee takes by non-const reference to a container that
+    [tracks_keys], such as the other container of [swap()] and [merge()], or the source of a move
+    assignment; [args] are the arguments from the formal at [first_formal] on *)
+let is_mutable_tracked_container (typ : Typ.t) =
+  match typ.desc with
+  | Tptr ({desc= Tstruct name; quals}, _) ->
+      (not (Typ.is_const quals)) && has_tracked_keys name
+  | _ ->
+      false
+
+
+let mutable_tracked_containers ~first_formal callee_procname args =
+  let formals = IRAttributes.load_formal_types callee_procname in
+  List.filteri args ~f:(fun i _ ->
+      List.nth formals (first_formal + i) |> Option.exists ~f:is_mutable_tracked_container )
+
+
+(** [merge()] moves keys out of its argument, which can be a container of another type than [this]
+    and track its keys when [this] does not *)
+let takes_mutable_tracked_container callee_procname =
+  List.tl (IRAttributes.load_formal_types callee_procname)
+  |> Option.exists ~f:(List.exists ~f:is_mutable_tracked_container)
+
+
+(** A translated call that can insert or erase keys and has no model of its own applies its summary
+    as it would without a model, after a new epoch of the keys of the containers in [changed]: the
+    library's body changes the library's own fields and never the epoch. The new epoch is not left
+    to the models the body reaches, as the summary need not keep every path of the body that does.
+*)
+let call_in_new_epochs changed actuals : model =
+ fun {analysis_data; path; location; callee_procname; ret; call_flags} astate non_disj ->
+  let hist = Hist.single_call path location (Procname.to_simplified_string callee_procname) in
+  match
+    PulseResult.list_fold changed ~init:astate ~f:(fun astate {FuncArg.arg_payload} ->
+        new_keys_epoch path location hist arg_payload astate )
+  with
+  | (Recoverable _ | FatalError _) as error ->
+      model_error_result error non_disj
+  | Ok astate ->
+      let actuals = List.map actuals ~f:(fun {FuncArg.arg_payload; typ} -> (arg_payload, typ)) in
+      let formals_opt =
+        Option.map (IRAttributes.load callee_procname) ~f:ProcAttributes.get_pvar_formals
+      in
+      let astates, non_disj, _, _ =
+        PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+          ~formals_opt ResolvedCall call_flags astate non_disj
+      in
+      (astates, non_disj)
+
+
+(** the methods without a model of their own that can insert or erase keys, such as [erase(key)] or
+    [swap()], change the keys of [this], and of the containers they take by non-const reference *)
+let change_keys_then_call (this : _ FuncArg.t) args : model =
+ fun ({callee_procname} as model_data) astate non_disj ->
+  call_in_new_epochs
+    ( (if tracks_keys callee_procname then [this] else [])
+    @ mutable_tracked_containers ~first_formal:1 callee_procname args )
+    (this :: args) model_data astate non_disj
+
+
+(** [std::erase_if] erases keys of its container, through the container's [erase] *)
+let erase_if_then_call container args : model =
+ fun ({callee_procname} as model_data) astate non_disj ->
+  call_in_new_epochs
+    (mutable_tracked_containers ~first_formal:0 callee_procname [container])
+    (container :: args) model_data astate non_disj
 
 
 let matchers : matcher list =
@@ -1410,8 +1858,9 @@ let matchers : matcher list =
   let ordered_map_matchers =
     [ ordered_map_method "operator[]" <>$ capt_arg_payload $+ capt_arg
       $--> OrderedMap.mapped_reference ~inserts:true
-    ; ordered_map_method "find" <>$ capt_arg_payload $+ capt_arg $+ capt_arg_payload
-      $--> OrderedMap.find
+    ; ( ordered_map_method "find" <>$ capt_arg $+ capt_arg $+ capt_arg_payload
+      $--> fun this key iter ->
+      then_new_keys_epoch_if_mutable this (OrderedMap.find this.FuncArg.arg_payload key iter) )
     ; ordered_map_method "erase" <>$ capt_arg $+ capt_arg $--> OrderedMap.erase
     ; ordered_map_method "clear" <>$ capt_arg_payload $--> OrderedMap.clear ]
   in
@@ -1445,19 +1894,20 @@ let matchers : matcher list =
       [-"std"; detail ()]
       ~f:(fun namespace ->
         [ namespace &:: "operator=="
-          $ capt_arg_payload_of_typ_exists (compared_typs ())
-          $+ capt_arg_payload_of_typ_exists (compared_typs ())
+          $ capt_arg_of_typ_exists (compared_typs ())
+          $+ capt_arg_of_typ_exists (compared_typs ())
           $--> Iterator.operator_compare `Equal ~desc:"iterator operator=="
         ; namespace &:: "operator!="
-          $ capt_arg_payload_of_typ_exists (compared_typs ())
-          $+ capt_arg_payload_of_typ_exists (compared_typs ())
+          $ capt_arg_of_typ_exists (compared_typs ())
+          $+ capt_arg_of_typ_exists (compared_typs ())
           $--> Iterator.operator_compare `NotEqual ~desc:"iterator operator!=" ] )
   in
   let container_method ?f name = -"std" &::+ is_container ?f &:: name in
   let returns_iterator name model =
-    container_method name <>$ capt_arg_payload
+    container_method name <>$ capt_arg
     $+ capt_arg_payload_of_typ_exists (iterator_typs ())
-    $--> fun this iter -> on_container (model this iter)
+    $--> fun this iter ->
+    then_new_keys_epoch_if_mutable this (on_container (model this.FuncArg.arg_payload iter))
   in
   let is_node_based : Invalidation.std_container -> bool = function Deque -> false | _ -> true in
   (* the element of these is the value itself, so a one-argument [emplace] is an [insert]; the
@@ -1478,12 +1928,13 @@ let matchers : matcher list =
          would be a gap of exactly the kind this fixes, and the containers without them, the
          unordered ones, simply never match *)
     ]
-    @ List.concat_map ["rbegin"; "crbegin"] ~f:(fun method_name ->
-        [ ( container_method method_name <>$ capt_arg_payload $+ capt_arg
-          $--> fun this ret -> on_container (reverse_begin_or_end ~over_end:true this ret) ) ] )
-    @ List.concat_map ["rend"; "crend"] ~f:(fun method_name ->
-        [ ( container_method method_name <>$ capt_arg_payload $+ capt_arg
-          $--> fun this ret -> on_container (reverse_begin_or_end ~over_end:false this ret) ) ] )
+    @ List.concat_map
+        [("rbegin", true); ("crbegin", true); ("rend", false); ("crend", false)]
+        ~f:(fun (method_name, over_end) ->
+          [ ( container_method method_name <>$ capt_arg $+ capt_arg
+            $--> fun this ret ->
+            then_new_keys_epoch_if_mutable this
+              (on_container (reverse_begin_or_end ~over_end this.FuncArg.arg_payload ret)) ) ] )
     @ [ ( container_method "erase" <>$ capt_arg_payload
         $+ capt_arg_payload_of_typ_exists (iterator_typs ())
         $+ capt_arg_payload
@@ -1525,20 +1976,53 @@ let matchers : matcher list =
     (* [lower_bound] and [upper_bound] return an iterator to an element of the container, as
        [find] does, so they take the same model. Without one the returned iterator is unrelated
        to the container, and a value stored through it is reachable from nothing. *)
-    List.map ["find"; "lower_bound"; "upper_bound"] ~f:(fun method_name ->
+    ( container_method ~f:is_associative "find"
+    $ capt_arg $+ capt_arg
+    $+ capt_arg_payload_of_typ_exists (iterator_typs ())
+    $--> fun this key iter ->
+    then_new_keys_epoch_if_mutable this (on_container (find_key this.FuncArg.arg_payload key iter))
+    )
+    :: List.map ["lower_bound"; "upper_bound"] ~f:(fun method_name ->
         container_method ~f:is_associative method_name
-        $ capt_arg_payload $+ any_arg
+        $ capt_arg $+ any_arg
         $+ capt_arg_payload_of_typ_exists (iterator_typs ())
-        $--> fun this iter -> on_container (begin_or_find ~which:Unspecified this iter) )
+        $--> fun this iter ->
+        then_new_keys_epoch_if_mutable this
+          (on_container (begin_or_find ~which:Unspecified this.FuncArg.arg_payload iter)) )
     @ [ ( container_method ~f:is_map_like "equal_range"
-        $ capt_arg_payload $+ any_arg $+ capt_arg
-        $--> fun this ret -> on_container (equal_range this ret) ) ]
+        $ capt_arg $+ any_arg $+ capt_arg
+        $--> fun this ret ->
+        then_new_keys_epoch_if_mutable this
+          (on_container (equal_range this.FuncArg.arg_payload ret)) ) ]
     @ [ ( container_method ~f:is_associative "count"
-        $ capt_arg_payload $+ any_arg
-        $--> fun this -> on_container (fun _ ~desc -> count ~desc this) )
+        $ capt_arg_payload $+ capt_arg
+        $--> fun this key ->
+        on_container (fun container ~desc ->
+            count ~desc ~returns_presence:(has_unique_keys container) this key ) )
       ; ( container_method ~f:is_associative "contains"
-        $ capt_arg_payload $+ any_arg
-        $--> fun this -> on_container (fun _ ~desc -> count ~desc this) ) ]
+        $ capt_arg_payload $+ capt_arg
+        $--> fun this key ->
+        on_container (fun _ ~desc -> count ~desc ~returns_presence:true this key) ) ]
+  in
+  (* the calls that can insert or erase keys and that no model above matches, e.g. [erase(key)],
+     [swap()] or the assignments, when their bodies are translated: an unknown call already havocs
+     the epoch along with everything else the container reaches *)
+  let changing_keys_matchers =
+    let translated_method ?(changes_argument = fun _ -> false) name =
+      -"std"
+      &::+ (fun (_, procname) _ ->
+      (tracks_keys procname || changes_argument procname) && is_translated procname )
+      &:: name
+    in
+    ( -"std"
+    &::+ (fun (_, procname) name ->
+    String.equal (strip_template_args name) "erase_if" && is_translated procname )
+    $ capt_arg $++$--> erase_if_then_call )
+    :: ( translated_method ~changes_argument:takes_mutable_tracked_container "merge"
+       $ capt_arg $++$--> change_keys_then_call )
+    :: List.map ["erase"; "swap"; "operator="; "extract"; "emplace"; "emplace_hint"; "insert_range"]
+         ~f:(fun method_name ->
+           translated_method method_name $ capt_arg $++$--> change_keys_then_call )
   in
   let front_back_matchers =
     [ ( container_method ~f:is_sequence_container "front"
@@ -1609,6 +2093,7 @@ let matchers : matcher list =
   @ iterator_matchers ~in_detail:true @ comparison_matchers @ container_matchers @ lookup_matchers
   @ front_back_matchers @ map_matchers @ deque_matchers @ adapter_matchers @ destructor_matchers
   |> List.map ~f:(ProcnameDispatcher.Call.map_matcher ~f:lift_model)
+  |> Fn.flip List.append changing_keys_matchers
   |> List.cons (-"std" &::+ is_container &::+ is_container <>$ capt_arg $--> default_constructor)
   |> List.cons
        ( -"std" &::+ is_container &::+ is_container_move_constructor <>$ capt_arg_payload

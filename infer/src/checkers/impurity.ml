@@ -12,6 +12,19 @@ open PulseDomainInterface
 
 let debug fmt = L.debug Analysis Verbose fmt
 
+(** the edges of an address, but for the ghost fields of the models: the program cannot read those,
+    so writing one is no effect *)
+let observable_edges edges =
+  UnsafeMemory.Edges.bindings edges
+  |> List.filter ~f:(fun ((access : Access.t), _) ->
+      match access with
+      | FieldAccess field ->
+          not (PulseOperations.ModeledField.is_ghost field)
+      | ArrayAccess _ | Dereference ->
+          true )
+  |> List.sort ~compare:[%compare: Access.t * _]
+
+
 let get_matching_dest_addr_opt ~edges_pre ~edges_post : (Access.t * AbstractValue.t) list option =
   match
     List.fold2 ~init:(Some [])
@@ -19,8 +32,7 @@ let get_matching_dest_addr_opt ~edges_pre ~edges_post : (Access.t * AbstractValu
         if AbstractValue.equal addr_dest_pre addr_dest_post then
           Option.map acc ~f:(fun acc -> (access, addr_dest_pre) :: acc)
         else None )
-      (UnsafeMemory.Edges.bindings edges_pre |> List.sort ~compare:[%compare: Access.t * _])
-      (UnsafeMemory.Edges.bindings edges_post |> List.sort ~compare:[%compare: Access.t * _])
+      (observable_edges edges_pre) (observable_edges edges_post)
   with
   | Unequal_lengths ->
       debug "Mismatch in pre and post.\n" ;
