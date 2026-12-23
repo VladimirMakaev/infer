@@ -371,6 +371,38 @@ let may_denote_distinct_objects = function
       false
 
 
+let has_stable_identity tenv t =
+  let field_type typ field =
+    Option.bind typ ~f:(Struct.get_field_type_and_annotation ~lookup:(Tenv.lookup tenv) field)
+    |> Option.map ~f:fst
+  in
+  (* [`Object rebindable]: an object at a fixed location, which a store may change if [rebindable]
+     and it is a pointer; [`Address]: the fixed location of an object *)
+  let rec stable position (typ : Typ.t option) (accesses : access_list) =
+    match (position, accesses) with
+    | `Address, [] ->
+        true
+    | `Object rebindable, [] ->
+        not rebindable
+    | `Object _, TakeAddress :: rest ->
+        stable `Address (Option.map typ ~f:(fun typ -> Typ.mk (Tptr (typ, Pk_pointer)))) rest
+    | (`Address | `Object false), Dereference :: rest ->
+        stable (`Object true) (Option.bind typ ~f:get_pointee_typ) rest
+    | `Object _, FieldAccess field :: rest ->
+        let field_typ = field_type typ field in
+        stable (`Object (not (Option.exists field_typ ~f:Typ.is_reference))) field_typ rest
+    | _, _ ->
+        false
+  in
+  match t with
+  | Global {path= (_, typ), accesses} ->
+      stable (`Object (not (Typ.is_reference typ))) (Some typ) accesses
+  | Parameter {path= (var, typ), accesses} ->
+      stable (`Object (not (Var.is_this var || Typ.is_reference typ))) (Some typ) accesses
+  | Opaque _ | Class _ ->
+      false
+
+
 let get_last_field_or_global = function
   | Global {path= (var, _), accesses}
   | Parameter {path= (var, _), accesses}

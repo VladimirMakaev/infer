@@ -15,6 +15,12 @@
       "lock": ["acquire"],
       "unlock": ["release"],
       "recursive": true
+    },
+    {
+      "classname": "retake_released_lock::ConfiguredMutex",
+      "lock": ["lock"],
+      "unlock": ["unlock"],
+      "recursive": false
     }
   ],
   "starvation-skip-analysis" : [ 

@@ -93,6 +93,12 @@ val may_denote_distinct_objects : t -> bool
 (** may two objects have this address? Array indices are not part of addresses, and opaque addresses
     of distinct objects are equal if their types and accesses are. *)
 
+val has_stable_identity : Tenv.t -> t -> bool
+(** does the address name the same object whatever the program stores? It may take sub-objects and
+    addresses, but may only go through a pointer that cannot be rebound, [this] or a reference, and
+    not through an array index or a pointer kept in memory, which a store can change between two
+    uses of the address *)
+
 val global_key : Pvar.t -> Mangled.t * Typ.template_spec_info * SourceFile.t option
 (** identifies a global across translation units: static globals are distinct in each one *)
 

@@ -95,3 +95,6 @@ val is_lazy_coroutine_task_type : Typ.t -> bool
 
 val is_coroutine_blocking_wait : Procname.t -> bool
 (** [folly::coro::blockingWait], which runs the task on the calling thread *)
+
+val is_unlock_of_owned_mutex : Procname.t -> bool
+(** an unlock that returns only if the thread held the mutex, so that it gave a hold up *)

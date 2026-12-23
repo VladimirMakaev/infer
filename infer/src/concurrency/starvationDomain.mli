@@ -118,6 +118,10 @@ end
 module LockState : sig
   include AbstractDomain.WithTop
 
+  (** The holds a procedure took back after giving up a hold of its caller itself. Analysis state
+      only: they are the caller's holds, so a summary leaves them out. *)
+  module Retaken : AbstractDomain.WithTop
+
   val get_single_held_lock : t -> Lock.t option
   (** the lock held, if exactly one lock is held once and no lock is released *)
 
@@ -241,6 +245,7 @@ type t =
   ; guard_map: GuardToLockMap.t
   ; reverse_guard_map: GuardToLockMap.t
   ; lock_state: LockState.t
+  ; retaken: LockState.Retaken.t
   ; critical_pairs: NullLocsCriticalPairs.t
   ; attributes: AttributeDomain.t
   ; thread: ThreadDomain.t
@@ -259,8 +264,13 @@ val initial : t
 val acquire : tenv:Tenv.t -> t -> procname:Procname.t -> loc:Location.t -> Lock.t list -> t
 (** simultaneously acquire a number of locks, no-op if list is empty *)
 
-val release : t -> Lock.t list -> t
-(** simultaneously release a number of locks, no-op if list is empty *)
+val release : ?proven:bool -> t -> Lock.t list -> t
+(** simultaneously release a number of locks, no-op if list is empty; [proven]: each release surely
+    gives up a hold of the caller's, so that taking the lock again later hands that hold back *)
+
+val unnamed_acquisition : t -> t
+(** a lock may be acquired that the analysis cannot name, or does not count, as a trylock: no hold
+    can be told apart from it as taken back any more *)
 
 val acquire_or_restore : tenv:Tenv.t -> t -> procname:Procname.t -> loc:Location.t -> Lock.t -> t
 (** acquire a lock that cannot be held twice, eg through a guard: if it was released without being

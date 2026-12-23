@@ -503,3 +503,27 @@ let is_coroutine_blocking_wait procname =
         false )
   | _ ->
       false
+
+
+(** The unlocks of the standard mutexes, whose precondition is that the calling thread owns the
+    mutex. A POSIX unlock may fail instead and leave the mutex alone, eg with [EPERM] on an
+    error-checking mutex the thread does not own, and the other models, configured ones included,
+    promise nothing either way. *)
+let is_unlock_of_owned_mutex =
+  let matcher =
+    QualifiedCppName.Match.of_fuzzy_qual_names
+      [ "std::mutex::unlock"
+      ; "std::recursive_mutex::unlock"
+      ; "std::recursive_timed_mutex::unlock"
+      ; "std::shared_mutex::unlock"
+      ; "std::shared_mutex::unlock_shared"
+      ; "std::shared_timed_mutex::unlock"
+      ; "std::shared_timed_mutex::unlock_shared"
+      ; "std::timed_mutex::unlock" ]
+  in
+  fun procname ->
+    match (procname : Procname.t) with
+    | ObjC_Cpp _ ->
+        QualifiedCppName.Match.match_qualifiers matcher (Procname.get_qualifiers procname)
+    | _ ->
+        false

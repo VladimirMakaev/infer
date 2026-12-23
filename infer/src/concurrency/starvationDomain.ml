@@ -691,14 +691,28 @@ end
 module LockState : sig
   include AbstractDomain.WithTop
 
-  val acquire : procname:Procname.t -> loc:Location.t -> Lock.t -> t -> t
+  (** The holds a procedure took back after giving up a hold of its caller itself. Analysis state
+      only: they are the caller's holds, so a summary leaves them out. *)
+  module Retaken : AbstractDomain.WithTop
+
+  val acquire : procname:Procname.t -> loc:Location.t -> Lock.t -> t * Retaken.t -> t * Retaken.t
 
   val integrate_summary :
-    procname:Procname.t -> callsite:CallSite.t -> subst:AbstractAddress.subst -> other:t -> t -> t
+       procname:Procname.t
+    -> callsite:CallSite.t
+    -> subst:AbstractAddress.subst
+    -> other:t
+    -> t * Retaken.t
+    -> t * Retaken.t
 
-  val release : Lock.t -> t -> t
+  val release : ?proven:bool -> Lock.t -> t * Retaken.t -> t * Retaken.t
+  (** [proven]: the release surely gives up a hold of the caller's, so a later acquisition may take
+      it back *)
 
-  val restore : Lock.t -> t -> t option
+  val restore : Lock.t -> t * Retaken.t -> (t * Retaken.t) option
+
+  val without_retaken : t -> Retaken.t -> t
+  (** what the procedure leaves its caller: the holds it took back are the caller's own *)
 
   val get_acquisitions : t -> Acquisitions.t
 
@@ -814,7 +828,55 @@ end = struct
 
   let is_top {held} = HeldMap.is_top held
 
-  let acquire' acquisition lock {held; acquisitions; unlocked; may_unlocked} =
+  (* A procedure that gives up a hold of its caller and later takes the lock again hands the caller
+     its hold back: the caller holds the lock once after the call, as before it. Counting that
+     acquisition as a hold of the procedure's own as well would make its summary acquire the lock,
+     and its callers then pair that acquisition with their own hold of it. The hold is still a
+     hold for the rest of the procedure, which does hold the lock again; only what the procedure
+     leaves held, and what [CriticalPair.is_balanced] reads, leave it out.
+
+     Taking a release back needs proof that the hold it gave up was the caller's, and not one the
+     procedure took itself on some path. [restorable] has the locks whose every release in
+     [unlocked] gave up a caller's hold for sure (see [release]). [retaken] counts, per lock, the
+     holds in [held] that took such a release back. Once a release can be taken back, an
+     acquisition of any other kind, or one the analysis cannot name, may be a hold of the
+     procedure's own of the same mutex, so it drops both and the procedure keeps the base
+     accounting from there on. A hold taken back is given up with the base accounting as well: the
+     caller is not told of a release. Both join by intersection: an acquisition that takes back a
+     release on one path only acquires the lock on the other one. *)
+  module Retaken = struct
+    module Restorable = AbstractDomain.InvertedSet (Lock)
+
+    type t = {restorable: Restorable.t; retaken: HeldMap.t}
+
+    let top = {restorable= Restorable.top; retaken= HeldMap.top}
+
+    let is_top {restorable; retaken} = Restorable.is_top restorable && HeldMap.is_top retaken
+
+    let leq ~lhs ~rhs =
+      Restorable.leq ~lhs:lhs.restorable ~rhs:rhs.restorable
+      && HeldMap.leq ~lhs:lhs.retaken ~rhs:rhs.retaken
+
+
+    let join lhs rhs =
+      if phys_equal lhs rhs then lhs
+      else
+        { restorable= Restorable.join lhs.restorable rhs.restorable
+        ; retaken= HeldMap.join lhs.retaken rhs.retaken }
+
+
+    let widen ~prev ~next ~num_iters:_ = join prev next
+
+    let pp fmt {restorable; retaken} =
+      F.fprintf fmt "{@[restorable= %a;@;retaken= %a@]}" Restorable.pp restorable HeldMap.pp retaken
+  end
+
+  let count_of lock map =
+    HeldMap.find_opt lock map
+    |> Option.value_map ~default:0 ~f:(fun (c : LockCount.t) -> (c :> int))
+
+
+  let take acquisition lock {held; acquisitions; unlocked; may_unlocked} =
     let should_add_acquisition = ref false in
     let held =
       HeldMap.update lock
@@ -843,12 +905,36 @@ end = struct
     {held; unlocked; may_unlocked; acquisitions}
 
 
+  let acquire' acquisition lock ((lock_state, (retaken : Retaken.t)) as state) =
+    let takes_back =
+      UnlockedMap.mem lock lock_state.unlocked && Retaken.Restorable.mem lock retaken.restorable
+    in
+    let lock_state = take acquisition lock lock_state in
+    if takes_back then
+      let restorable =
+        if UnlockedMap.mem lock lock_state.unlocked then retaken.restorable
+        else Retaken.Restorable.remove lock retaken.restorable
+      in
+      let retaken =
+        HeldMap.update lock
+          (function
+            | None ->
+                Some LockCount.(increment top)
+            | Some count ->
+                Some (LockCount.increment count) )
+          retaken.retaken
+      in
+      (lock_state, {Retaken.restorable; retaken})
+    else if Retaken.is_top retaken then (lock_state, snd state)
+    else (lock_state, Retaken.top)
+
+
   let acquire ~procname ~loc lock =
     let maybe_added_acquisition = Acquisition.make ~procname ~loc lock in
     acquire' maybe_added_acquisition lock
 
 
-  let release lock {held; unlocked; may_unlocked; acquisitions} =
+  let give_up lock {held; unlocked; may_unlocked; acquisitions} =
     let unbalanced_unlock = ref true in
     let should_remove_acquisition = ref false in
     let held =
@@ -888,60 +974,110 @@ end = struct
     {held; unlocked; may_unlocked; acquisitions}
 
 
-  let restore lock ({unlocked} as lock_state) =
+  (* Every release keeps the base accounting. While the procedure holds the lock, the holds it has
+     are the ones it took back, so a release gives one of them up, and the caller is told of no
+     release. Otherwise the release gives up a caller's hold, which a later acquisition may take
+     back only if [proven] says that it surely did and the count of releases did not saturate. *)
+  let release ?(proven = false) lock ((lock_state, (retaken : Retaken.t)) as state) =
+    let held = count_of lock lock_state.held in
+    let was_released = UnlockedMap.mem lock lock_state.unlocked in
+    let lock_state = give_up lock lock_state in
+    if held > 0 then
+      if HeldMap.mem lock retaken.retaken then
+        ( lock_state
+        , { retaken with
+            retaken=
+              HeldMap.update lock
+                (Option.bind ~f:(fun count ->
+                     let count = LockCount.decrement count in
+                     Option.some_if (not (LockCount.is_top count)) count ) )
+                retaken.retaken } )
+      else (lock_state, snd state)
+    else
+      let saturated =
+        UnlockedMap.find_opt lock lock_state.unlocked |> Option.exists ~f:UnlockCount.is_top
+      in
+      let restorable =
+        if
+          proven && (not saturated)
+          && ((not was_released) || Retaken.Restorable.mem lock retaken.restorable)
+        then Retaken.Restorable.add lock retaken.restorable
+        else Retaken.Restorable.remove lock retaken.restorable
+      in
+      (lock_state, {retaken with restorable})
+
+
+  let restore lock (({unlocked} as lock_state), (retaken : Retaken.t)) =
     UnlockedMap.find_opt lock unlocked
     |> Option.map ~f:(fun count ->
         let count = UnlockCount.decrement count in
-        let unlocked =
-          if UnlockCount.is_bottom count then UnlockedMap.remove lock unlocked
-          else UnlockedMap.add lock count unlocked
-        in
-        {lock_state with unlocked} )
+        if UnlockCount.is_bottom count then
+          ( {lock_state with unlocked= UnlockedMap.remove lock unlocked}
+          , {retaken with Retaken.restorable= Retaken.Restorable.remove lock retaken.restorable} )
+        else ({lock_state with unlocked= UnlockedMap.add lock count unlocked}, retaken) )
 
 
-  let integrate_summary ~procname ~callsite ~subst ~other lock_state =
+  let without_retaken lock_state (retaken : Retaken.t) =
+    HeldMap.fold
+      (fun lock (taken_back : LockCount.t) ({held; acquisitions} as lock_state) ->
+        let rec drop n count = if n <= 0 then count else drop (n - 1) (LockCount.decrement count) in
+        match HeldMap.find_opt lock held with
+        | None ->
+            lock_state
+        | Some count ->
+            let count = drop (taken_back :> int) count in
+            if LockCount.is_top count then
+              { lock_state with
+                held= HeldMap.remove lock held
+              ; acquisitions= Acquisitions.remove (Acquisition.make_dummy lock) acquisitions }
+            else {lock_state with held= HeldMap.add lock count held} )
+      retaken.retaken lock_state
+
+
+  let integrate_summary ~procname ~callsite ~subst ~other state =
     (* Release all locks that were unlocked by summary *)
-    let rec unlocked_folder lock other_count lock_state =
-      if UnlockCount.is_bottom other_count then lock_state
-      else unlocked_folder lock (UnlockCount.decrement other_count) (release lock lock_state)
+    let rec unlocked_folder lock other_count state =
+      if UnlockCount.is_bottom other_count then state
+      else unlocked_folder lock (UnlockCount.decrement other_count) (release lock state)
     in
     (* callee locks that cannot be expressed in the caller, eg locks of local objects, are ignored
        here and below: their paths are relative to the callee's formals *)
-    let lock_state =
+    let state =
       UnlockedMap.fold
-        (fun lock other_count lock_state ->
+        (fun lock other_count state ->
           Lock.apply_subst subst lock
-          |> Option.value_map ~default:lock_state ~f:(fun lock ->
-              unlocked_folder lock other_count lock_state ) )
-        other.unlocked lock_state
+          |> Option.value_map ~default:state ~f:(fun lock -> unlocked_folder lock other_count state) )
+        other.unlocked state
     in
     (* acquire all locks that are held in the summary, adding the callsite to the acquisitions *)
-    let rec held_folder (acquisition : Acquisition.t) other_count lock_state =
-      if LockCount.is_top other_count then lock_state
+    let rec held_folder (acquisition : Acquisition.t) other_count state =
+      if LockCount.is_top other_count then state
       else
-        let lock_state = acquire' acquisition acquisition.elem.lock lock_state in
-        held_folder acquisition (LockCount.decrement other_count) lock_state
+        let state = acquire' acquisition acquisition.elem.lock state in
+        held_folder acquisition (LockCount.decrement other_count) state
     in
     (* a destructor that only delegates to [__infer_inner_destructor_~C] must inherit its
        may-release set, or the class is still not recognised as a guard *)
-    let lock_state =
-      { lock_state with
-        may_unlocked=
-          MayUnlockedSet.fold
-            (fun lock may_unlocked ->
-              Lock.apply_subst subst lock
-              |> Option.value_map ~default:may_unlocked ~f:(fun lock ->
-                  MayUnlockedSet.add lock may_unlocked ) )
-            other.may_unlocked lock_state.may_unlocked }
+    let state =
+      let lock_state, retaken = state in
+      ( { lock_state with
+          may_unlocked=
+            MayUnlockedSet.fold
+              (fun lock may_unlocked ->
+                Lock.apply_subst subst lock
+                |> Option.value_map ~default:may_unlocked ~f:(fun lock ->
+                    MayUnlockedSet.add lock may_unlocked ) )
+              other.may_unlocked lock_state.may_unlocked }
+      , retaken )
     in
     HeldMap.fold
-      (fun lock other_count lock_state ->
+      (fun lock other_count state ->
         Acquisitions.find (Acquisition.make_dummy lock) other.acquisitions
         |> Acquisition.apply_subst subst
-        |> Option.value_map ~default:lock_state ~f:(fun acquisition ->
+        |> Option.value_map ~default:state ~f:(fun acquisition ->
             let acquisition = Acquisition.with_callsite_at_proc ~procname acquisition callsite in
-            held_folder acquisition other_count lock_state ) )
-      other.held lock_state
+            held_folder acquisition other_count state ) )
+      other.held state
 end
 
 module CriticalPairElement = struct
@@ -1091,7 +1227,9 @@ module CriticalPair = struct
     else
       apply_subst subst callee_pair
       |> Option.bind ~f:(fun callee_pair ->
-          let lock_state =
+          (* the callee's release of a hold the caller took back proves nothing, see
+             [LockState.release] *)
+          let lock_state, _ =
             List.fold callee_pair.elem.released ~init:lock_state ~f:(fun acc lock ->
                 LockState.release lock acc )
           in
@@ -1326,6 +1464,7 @@ type t =
   ; guard_map: GuardToLockMap.t
   ; reverse_guard_map: GuardToLockMap.t
   ; lock_state: LockState.t
+  ; retaken: LockState.Retaken.t
   ; critical_pairs: NullLocsCriticalPairs.t
   ; attributes: AttributeDomain.t
   ; thread: ThreadDomain.t
@@ -1342,6 +1481,7 @@ let initial =
   ; guard_map= GuardToLockMap.empty
   ; reverse_guard_map= GuardToLockMap.empty
   ; lock_state= LockState.top
+  ; retaken= LockState.Retaken.top
   ; critical_pairs= NullLocsCriticalPairs.empty
   ; attributes= AttributeDomain.empty
   ; thread= ThreadDomain.bottom
@@ -1357,6 +1497,7 @@ let pp fmt astate =
   F.fprintf fmt
     "{@[guard_map= %a;@;\
      lock_state= %a;@;\
+     retaken= %a;@;\
      critical_pairs= %a;@;\
      attributes= %a;@;\
      thread= %a;@;\
@@ -1367,11 +1508,11 @@ let pp fmt astate =
      lazily_initialized= %a\n\
      return_alias= %a\n\
     \     @]}"
-    GuardToLockMap.pp astate.guard_map LockState.pp astate.lock_state NullLocsCriticalPairs.pp
-    astate.critical_pairs AttributeDomain.pp astate.attributes ThreadDomain.pp astate.thread
-    ScheduledWorkDomain.pp astate.scheduled_work VarDomain.pp astate.var_state FieldAliases.pp
-    astate.field_aliases NullLocs.pp astate.null_locs LazilyInitialized.pp astate.lazily_initalized
-    ReturnAliasDomain.pp astate.return_alias
+    GuardToLockMap.pp astate.guard_map LockState.pp astate.lock_state LockState.Retaken.pp
+    astate.retaken NullLocsCriticalPairs.pp astate.critical_pairs AttributeDomain.pp
+    astate.attributes ThreadDomain.pp astate.thread ScheduledWorkDomain.pp astate.scheduled_work
+    VarDomain.pp astate.var_state FieldAliases.pp astate.field_aliases NullLocs.pp astate.null_locs
+    LazilyInitialized.pp astate.lazily_initalized ReturnAliasDomain.pp astate.return_alias
 
 
 let add_critical_pair ~tenv_opt lock_state null_locs event ~loc acc =
@@ -1400,32 +1541,48 @@ let interproc_acquire ~tenv ~procname ~callsite ~subst ~release_held_locks summa
               astate.lock_state astate.null_locs event ~loc acc ) )
       new_acquisitions astate.critical_pairs
   in
+  (* the callee leaves a lock held that the caller does not count as held: no hold of the caller
+     can be told apart from it as taken back *)
+  let uncounted_hold =
+    Acquisitions.exists
+      (fun acquisition ->
+        release_held_locks || Option.is_none (Lock.apply_subst subst acquisition.elem.lock) )
+      new_acquisitions
+  in
   let summary_lock_state =
     if release_held_locks then LockState.forget_held summary_lock_state else summary_lock_state
   in
-  let lock_state =
+  let lock_state, retaken =
     LockState.integrate_summary ~procname ~callsite ~subst ~other:summary_lock_state
-      astate.lock_state
+      (astate.lock_state, astate.retaken)
   in
-  {astate with critical_pairs; lock_state}
+  let retaken = if uncounted_hold then LockState.Retaken.top else retaken in
+  {astate with critical_pairs; lock_state; retaken}
 
 
-let acquire ~tenv ({lock_state; critical_pairs; null_locs} as astate) ~procname ~loc locks =
+let acquire ~tenv ({lock_state; retaken; critical_pairs; null_locs} as astate) ~procname ~loc locks
+    =
+  let lock_state, retaken =
+    List.fold locks ~init:(lock_state, retaken) ~f:(fun acc lock ->
+        LockState.acquire ~procname ~loc lock acc )
+  in
   { astate with
     critical_pairs=
       (let event = Event.make_acquire locks astate.thread in
        add_critical_pair
          ~tenv_opt:(Some (tenv, procname))
-         lock_state null_locs event ~loc critical_pairs )
-  ; lock_state=
-      List.fold locks ~init:lock_state ~f:(fun acc lock ->
-          LockState.acquire ~procname ~loc lock acc ) }
+         astate.lock_state null_locs event ~loc critical_pairs )
+  ; lock_state
+  ; retaken }
 
 
 let acquire_or_restore ~tenv astate ~procname ~loc lock =
   let astate' = acquire ~tenv astate ~procname ~loc [lock] in
-  LockState.restore lock astate.lock_state
-  |> Option.value_map ~default:astate' ~f:(fun lock_state -> {astate' with lock_state})
+  LockState.restore lock (astate.lock_state, astate.retaken)
+  |> Option.value_map ~default:astate' ~f:(fun (lock_state, retaken) ->
+      (* cancelling a release it cannot take back still acquires the mutex *)
+      let retaken = if LockState.Retaken.is_top astate'.retaken then astate'.retaken else retaken in
+      {astate' with lock_state; retaken} )
 
 
 let make_call_with_event new_event ~loc astate =
@@ -1486,9 +1643,16 @@ let arbitrary_code_execution ~callee ~loc astate =
   make_call_with_event new_event ~loc astate
 
 
-let release ({lock_state} as astate) locks =
-  { astate with
-    lock_state= List.fold locks ~init:lock_state ~f:(fun acc l -> LockState.release l acc) }
+let release ?proven ({lock_state; retaken} as astate) locks =
+  let lock_state, retaken =
+    List.fold locks ~init:(lock_state, retaken) ~f:(fun acc l -> LockState.release ?proven l acc)
+  in
+  {astate with lock_state; retaken}
+
+
+let unnamed_acquisition astate =
+  if LockState.Retaken.is_top astate.retaken then astate
+  else {astate with retaken= LockState.Retaken.top}
 
 
 let add_guard ~acquire_now ~procname ~loc tenv astate guard locks =
@@ -1554,9 +1718,11 @@ let unlock_guard astate guard =
 
 
 let lock_guard ~procname ~loc tenv astate guard =
-  GuardToLockMap.find_opt guard astate.guard_map
-  |> Option.value_map ~default:astate ~f:(fun locks_opt ->
-      FlatLocks.get locks_opt |> Option.value ~default:[] |> acquire ~tenv astate ~procname ~loc )
+  match GuardToLockMap.find_opt guard astate.guard_map |> Option.bind ~f:FlatLocks.get with
+  | Some locks ->
+      acquire ~tenv astate ~procname ~loc locks
+  | None ->
+      unnamed_acquisition astate
 
 
 let schedule_work loc thread_constraint astate procname =
@@ -1627,8 +1793,8 @@ let integrate_summary ?(release_held_locks = false) ~tenv ~procname ~lhs ~subst 
     (astate : t) (summary : summary) =
   let critical_pairs' =
     NullLocsCriticalPairs.with_callsite summary.critical_pairs ~tenv ~procname ~subst
-      astate.lock_state astate.null_locs callsite astate.thread
-      ~ignore_blocking_calls:astate.ignore_blocking_calls
+      (astate.lock_state, astate.retaken)
+      astate.null_locs callsite astate.thread ~ignore_blocking_calls:astate.ignore_blocking_calls
   in
   (* apply summary held locks *)
   let astate =
@@ -1724,11 +1890,13 @@ let summary_of_astate : Procdesc.t -> t -> summary =
   in
   { is_lazy_coroutine
   ; critical_pairs=
-      NullLocsCriticalPairs.to_critical_pairs astate.lock_state astate.lazily_initalized
-        astate.critical_pairs
+      NullLocsCriticalPairs.to_critical_pairs
+        (LockState.without_retaken astate.lock_state astate.retaken)
+        astate.lazily_initalized astate.critical_pairs
   ; thread= astate.thread
   ; scheduled_work= astate.scheduled_work
-  ; lock_state= astate_without_guard.lock_state
+  ; lock_state=
+      LockState.without_retaken astate_without_guard.lock_state astate_without_guard.retaken
   ; attributes
   ; return_attribute
   ; return_alias= ReturnAliasDomain.to_summary proc_desc astate.return_alias }

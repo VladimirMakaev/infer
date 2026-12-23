@@ -14,12 +14,67 @@ module Domain = StarvationDomain
 let pname_pp = MF.wrap_monospaced Procname.pp
 
 (* [escaped_formals]: the formals whose value or address the procedure stores in memory or passes
-   to calls other than methods of their own class *)
+   to calls other than methods of their own class. [catches_exceptions]: the procedure has an
+   exception handler, so an exception it catches may skip one of its unlocks. [after_call]: the
+   nodes that some path from the entry reaches after a call, see [get_after_call]. *)
 type analysis_data =
   { interproc: StarvationDomain.summary InterproceduralAnalysis.t
   ; formals: FormalMap.t
   ; escaped_formals: Var.Set.t Lazy.t
-  ; restoring_guard_formals: Var.Set.t Lazy.t }
+  ; restoring_guard_formals: Var.Set.t Lazy.t
+  ; catches_exceptions: bool Lazy.t
+  ; after_call: (Procdesc.Node.t -> bool) Lazy.t }
+
+(* A call may acquire a lock, perhaps one the analysis cannot name, as through a native handle, or
+   in a callee whose summary cannot express it. Builtins do not, other than calls through function
+   pointers, and neither do the unlocks of standard mutexes. *)
+let is_call_that_may_acquire (instr : Sil.instr) =
+  match instr with
+  | Call (_, Const (Cfun callee), _, _, _) ->
+      Procname.equal callee BuiltinDecl.__call_c_function_ptr
+      || not (BuiltinDecl.is_declared callee || StarvationModels.is_unlock_of_owned_mutex callee)
+  | Call _ ->
+      true
+  | _ ->
+      false
+
+
+let get_after_call proc_desc =
+  let after_call = Procdesc.NodeHash.create 16 in
+  let rec mark = function
+    | [] ->
+        ()
+    | node :: todo when Procdesc.NodeHash.mem after_call node ->
+        mark todo
+    | node :: todo ->
+        Procdesc.NodeHash.add after_call node () ;
+        mark (List.rev_append (Procdesc.Node.get_succs node) todo)
+  in
+  Procdesc.iter_nodes
+    (fun node ->
+      if Instrs.exists (Procdesc.Node.get_instrs node) ~f:is_call_that_may_acquire then
+        mark (Procdesc.Node.get_succs node) )
+    proc_desc ;
+  fun node -> Procdesc.NodeHash.mem after_call node
+
+
+(* whether some path from the entry reaches instruction [idx] of [node] after a call *)
+let is_after_call {after_call} node idx =
+  Lazy.force after_call node
+  || Instrs.foldi (Procdesc.Node.get_instrs node) ~init:false ~f:(fun i found instr ->
+      found || (i < idx && is_call_that_may_acquire instr) )
+
+
+let get_catches_exceptions proc_desc =
+  let exit_node = Procdesc.get_exit_node proc_desc in
+  let is_handler node =
+    not
+      ( Procdesc.Node.equal node exit_node
+      || Procdesc.Node.equal_nodekind (Procdesc.Node.get_kind node) Procdesc.Node.exn_sink_kind )
+  in
+  Procdesc.fold_nodes proc_desc ~init:false ~f:(fun found node ->
+      found || List.exists (Procdesc.Node.get_exn node) ~f:is_handler )
+
 
 let get_escaped_formals proc_desc =
   let formals = Procdesc.get_pvar_formals proc_desc in
@@ -814,15 +869,23 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
 
 
   let exec_instr (astate : Domain.t)
-      ( {interproc= {proc_desc; tenv}; formals; escaped_formals; restoring_guard_formals} as
-        analysis_data ) _ _ instr =
+      ( { interproc= {proc_desc; tenv}
+        ; formals
+        ; escaped_formals
+        ; restoring_guard_formals
+        ; catches_exceptions } as analysis_data ) node idx instr =
     let open ConcurrencyModels in
     let open StarvationModels in
     let get_lock_path = Domain.Lock.make_normalised tenv formals in
     let procname = Procdesc.get_proc_name proc_desc in
     let is_java = Procname.is_java procname in
     let do_lock locks loc astate =
-      List.filter_map ~f:get_lock_path locks |> Domain.acquire ~tenv astate ~procname ~loc
+      let lock_paths = List.filter_map ~f:get_lock_path locks in
+      let astate =
+        if List.length lock_paths < List.length locks then Domain.unnamed_acquisition astate
+        else astate
+      in
+      Domain.acquire ~tenv astate ~procname ~loc lock_paths
     in
     let do_unlock locks astate = List.filter_map ~f:get_lock_path locks |> Domain.release astate in
     (* a guard passed by reference stands for its lock, which callers substitute, unless the
@@ -895,13 +958,15 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
             Domain.lock_guard tenv astate guard ~procname ~loc
         | Lock [guard] when is_guard_parameter guard ->
             get_lock_path guard
-            |> Option.value_map ~default:astate
+            |> Option.value_map
+                 ~default:(Domain.unnamed_acquisition astate)
                  ~f:(Domain.acquire_or_restore ~tenv astate ~procname ~loc)
         | Lock locks ->
             do_lock locks loc astate
         | GuardLock guard when is_guard_parameter guard ->
             get_lock_path guard
-            |> Option.value_map ~default:astate
+            |> Option.value_map
+                 ~default:(Domain.unnamed_acquisition astate)
                  ~f:(Domain.acquire_or_restore ~tenv astate ~procname ~loc)
         | GuardLock guard ->
             Domain.lock_guard tenv astate guard ~procname ~loc
@@ -909,14 +974,30 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
             Domain.transfer_guard astate ~guard ~from
         | GuardConstruct {guard; locks; acquire_now} ->
             let lock_paths = List.filter_map locks ~f:get_lock_path in
-            if List.length lock_paths < List.length locks then
-              log_parse_error "Couldn't parse lock in guard constructor" callee actuals ;
+            let astate =
+              if List.length lock_paths < List.length locks then (
+                log_parse_error "Couldn't parse lock in guard constructor" callee actuals ;
+                if acquire_now then Domain.unnamed_acquisition astate else astate )
+              else astate
+            in
             if List.is_empty lock_paths then astate
             else Domain.add_guard tenv astate guard lock_paths ~acquire_now ~procname ~loc
         | Unlock [guard] when Domain.is_guard astate guard ->
             Domain.unlock_guard astate guard
         | Unlock locks ->
-            do_unlock locks astate
+            (* An unlock of the lock itself, as opposed to a guard's, which depends on what the
+               guard owns. It surely gives up a hold of the caller's if it returns only when the
+               thread held the lock, the lock names the same object throughout, nothing can skip
+               the unlock, and the procedure cannot have taken a hold of its own before it: no call
+               precedes it. *)
+            let locks = List.filter_map ~f:get_lock_path locks in
+            let proven =
+              StarvationModels.is_unlock_of_owned_mutex callee
+              && List.for_all locks ~f:(Domain.Lock.has_stable_identity tenv)
+              && (not (Lazy.force catches_exceptions))
+              && not (is_after_call analysis_data (CFG.Node.underlying_node node) idx)
+            in
+            Domain.release ~proven astate locks
         | GuardUnlock guard when is_guard_parameter guard ->
             do_unlock [guard] astate
         | GuardUnlock guard ->
@@ -924,7 +1005,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         | GuardDestroy guard ->
             Domain.remove_guard astate guard
         | LockedIfTrue _ | LockedIfZero _ | GuardLockedIfTrue _ ->
-            astate
+            Domain.unnamed_acquisition astate
         | NoEffect when is_synchronized_library_call tenv callee ->
             (* model a synchronized call without visible internal behaviour *)
             let locks = List.hd actuals |> Option.to_list in
@@ -1026,7 +1107,11 @@ let analyze_procedure ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let formals = FormalMap.make (Procdesc.get_attributes proc_desc) in
     let escaped_formals = lazy (get_escaped_formals proc_desc) in
     let restoring_guard_formals = lazy (get_restoring_guard_formals proc_desc) in
-    let proc_data = {interproc; formals; escaped_formals; restoring_guard_formals} in
+    let catches_exceptions = lazy (get_catches_exceptions proc_desc) in
+    let after_call = lazy (get_after_call proc_desc) in
+    let proc_data =
+      {interproc; formals; escaped_formals; restoring_guard_formals; catches_exceptions; after_call}
+    in
     let loc = Procdesc.get_loc proc_desc in
     let locks_for_synchronized_proc =
       if Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc then
