@@ -63,6 +63,14 @@ module ModeledField : sig
 
   val vector_search_index : Fieldname.t
 
+  val past_the_end : Fieldname.t
+  (** Modeled field of a collection leading to the position of its [end()] *)
+
+  val known_nonempty_end : Fieldname.t
+  (** Modeled field of the cell holding the position of a vector's [end()] when that position was
+      made different from the first element because the size was known not to be zero, see
+      [forget_known_nonempty_ends] *)
+
   val internal_ref_count : Fieldname.t
   (** Modeled field for reference_counting *)
 
@@ -97,6 +105,16 @@ module ModeledField : sig
   (** Pointer to the reference count of the object observed by a [std::weak_ptr], shared with the
       [std::shared_ptr]s owning the object *)
 end
+
+val forget_known_nonempty_ends :
+  PathContext.t -> Location.t -> AbstractValue.t list -> t -> t option
+(** The models of [std::vector] make the position of [end()] different from the first element when
+    they leave a known positive size, which rules out the summaries of callees that iterate zero
+    times over the vector. Those summaries may be the only ones that reach a bug that the callee's
+    other paths reach only under conditions on the caller (or not at all, if its loops are unrolled
+    fewer times than needed): [forget_known_nonempty_ends path location values astate] gives such a
+    vector among [values] a fresh position, as if its size were unknown, or returns [None] when none
+    of [values] is such a vector. *)
 
 val conservatively_initialize_args : AbstractValue.t list -> t -> t
 (** Set all reachable values from the given list as initialized conservatively. *)

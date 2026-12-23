@@ -1795,12 +1795,15 @@ module Vector = struct
     |> Option.bind ~f:(fun (pointer, _) -> Memory.find_edge_opt pointer Dereference astate)
 
 
+  let known_positive_size vector astate =
+    Option.exists (post_size GenericArrayBackedCollection.size_field vector astate)
+      ~f:(fun (size, _) ->
+        Option.exists (PulseArithmetic.as_constant_q astate size) ~f:(fun size ->
+            Q.compare size Q.zero > 0 ) )
+
+
   let tracked_positions vector astate =
-    Option.is_some (capacity_lower_bound vector astate)
-    && Option.exists (post_size GenericArrayBackedCollection.size_field vector astate)
-         ~f:(fun (size, _) ->
-           Option.exists (PulseArithmetic.as_constant_q astate size) ~f:(fun size ->
-               Q.compare size Q.zero > 0 ) )
+    Option.is_some (capacity_lower_bound vector astate) && known_positive_size vector astate
 
 
   (* The container models keep folly's own storage -- [impl_.b_], [impl_.e_], [impl_.z_] --
@@ -1810,16 +1813,6 @@ module Vector = struct
      [impl_.z_] as read without initialization. [initialize_declared_fields] is the general form
      of that: see its comment. *)
   let initialize_backing_storage = initialize_declared_fields
-
-  let default_constructor vector ~desc : model_no_non_disj =
-   fun ({path; location; callee_procname} as model_data) astate ->
-    let<**> astate =
-      GenericArrayBackedCollection.assign_size_constant path location vector ~constant:IntLit.zero
-        ~desc astate
-    in
-    let astate = initialize_backing_storage vector callee_procname model_data astate in
-    record_capacity vector (Some Q.zero) astate |> Basic.ok_continue
-
 
   let invalidate_element path location cause element astate =
     let addresses =
@@ -2014,6 +2007,182 @@ module Vector = struct
       trace astate
 
 
+  (* A loop over a vector parameter that runs zero times leaves [end()] equal to the first element
+     in the precondition of its summary, and a caller that holds no position satisfies that
+     whatever its size. So a model that leaves a known positive size makes [end()] a fresh
+     position different from the first element: the zero-iteration summary no longer applies,
+     while those of loops that ran a few times still do, for any longer vector. Deriving [end()]
+     from the size instead would drop every path of a vector longer than the callee's loops are
+     unrolled. The cell of that position is marked so that a call whose other summaries all make
+     the path latent applies them as if the size were unknown, see
+     [PulseOperations.forget_known_nonempty_ends]. *)
+  let mark_nonempty_end path location vector ~desc astate =
+    if not (known_positive_size vector astate) then Sat (Ok astate)
+    else
+      let index_zero = AbstractValue.mk_fresh () in
+      let** astate = PulseArithmetic.and_eq_int index_zero IntLit.zero astate in
+      let=* astate, array =
+        GenericArrayBackedCollection.eval path NoAccess location vector astate
+      in
+      let=* astate, (first, _) =
+        PulseOperations.eval_access path NoAccess location array
+          (ArrayAccess (StdTyp.void, index_zero))
+          astate
+      in
+      let=* astate =
+        havoc_past_the_end path location vector (Hist.single_call path location desc) astate
+      in
+      let=* astate, pointer =
+        GenericArrayBackedCollection.eval_pointer_to_last_element path location vector astate
+      in
+      let=* astate, (position, _) =
+        PulseOperations.eval_access path NoAccess location pointer Dereference astate
+      in
+      let astate =
+        Memory.add_edge path pointer (FieldAccess PulseOperations.ModeledField.known_nonempty_end)
+          (AbstractValue.mk_fresh (), Hist.single_call path location desc)
+          location astate
+      in
+      PulseArithmetic.and_not_equal (AbstractValueOperand position) (AbstractValueOperand first)
+        astate
+
+
+  let provably_different astate left right =
+    PulseArithmetic.prune_binop ~negated:false Eq left right astate
+    |> SatUnsat.sat |> Option.is_none
+
+
+  (* the position of [end()] and that of the first element, when this state holds both, without
+     creating either *)
+  let end_and_first vector astate =
+    let deref (value, _) access =
+      Memory.find_edge_opt value access astate
+      |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+    in
+    let open IOption.Let_syntax in
+    let* pointer, _ = deref vector (FieldAccess GenericArrayBackedCollection.last_field) in
+    let* position, _ = Memory.find_edge_opt pointer Dereference astate in
+    let* array, _ = deref vector GenericArrayBackedCollection.access in
+    let+ first =
+      Memory.fold_edges array astate ~init:None ~f:(fun found (access, (element, _)) ->
+          match (found, (access : Access.t)) with
+          | None, ArrayAccess (_, index) when PulseArithmetic.is_known_zero astate index ->
+              Some element
+          | _ ->
+              found )
+    in
+    (position, first)
+
+
+  (* whether this state knows [end()] to differ from the first element *)
+  let end_apart_from_first vector astate =
+    Option.exists (end_and_first vector astate) ~f:(fun (position, first) ->
+        provably_different astate (AbstractValueOperand position) (AbstractValueOperand first) )
+
+
+  (* ... and from the second one too, as after a guard on [begin() != end()] and
+     [++begin() != end()]: the vector has at least two elements *)
+  let end_past_second vector astate =
+    Option.exists (end_and_first vector astate) ~f:(fun (position, first) ->
+        provably_different astate (AbstractValueOperand position) (AbstractValueOperand first)
+        &&
+        match
+          PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (PlusA None)
+            (AbstractValueOperand first) (ConstOperand (Cint IntLit.one)) astate
+        with
+        | Sat (Ok (astate, second)) ->
+            provably_different astate (AbstractValueOperand position) (AbstractValueOperand second)
+        | Sat (Recoverable _ | FatalError _) | Unsat _ ->
+            false )
+
+
+  (* Forget [end()] by giving the vector a fresh position cell in the post only: applying the
+     summary replaces the caller's position with it, without asking the caller for one. *)
+  let drop_past_the_end path location vector ~desc astate =
+    Memory.add_edge path vector (FieldAccess GenericArrayBackedCollection.last_field)
+      (AbstractValue.mk_fresh (), Hist.single_call path location desc)
+      location astate
+
+
+  let has_past_the_end vector astate =
+    Option.is_some
+      (Memory.find_edge_opt (fst vector) (FieldAccess GenericArrayBackedCollection.last_field)
+         astate )
+
+
+  (* a vector of the caller, which may hold [mark_nonempty_end]'s fact in the caller's state *)
+  let from_caller vector astate =
+    Memory.exists_edge ~pre_or_post:`Pre (fst vector) astate ~f:(fun _ -> true)
+
+
+  (* The reallocations refresh [end()] and give the vector a new first element, but a size change
+     that keeps the buffer has to forget [mark_nonempty_end]'s fact itself once the vector may be
+     empty, also for a vector of the caller, whose position this state may not hold. A vector
+     still known not to be empty, from its new size or from what a guard proved [keep], keeps its
+     position, and with it the guard's facts. *)
+  let forget_nonempty_end ?(keep = false) path location vector ~desc astate =
+    let nonempty =
+      keep
+      || Option.exists (post_size GenericArrayBackedCollection.size_field vector astate)
+           ~f:(fun (size, _) ->
+             provably_different astate (AbstractValueOperand size) (ConstOperand (Cint IntLit.zero)) )
+    in
+    if nonempty then astate
+    else if from_caller vector astate || end_apart_from_first vector astate then
+      drop_past_the_end path location vector ~desc astate
+    else astate
+
+
+  (* A move hands the buffer, and so the first element the fact names, to another vector, which can
+     empty it and give it back to this address later: the position of a vector whose buffer moves
+     out is forgotten. A construction forgets the position left at its address by a previous
+     object for the same reason, and so does a placement construction in storage of the caller,
+     which may hold such a position there. *)
+  let forget_detached_end path location vector ~desc astate =
+    if has_past_the_end vector astate || from_caller vector astate then
+      drop_past_the_end path location vector ~desc astate
+    else astate
+
+
+  let forget_previous_end path location vector ~desc astate =
+    let placement =
+      AddressAttributes.find_opt `Post (fst vector) astate
+      |> Option.exists ~f:Attributes.is_cpp_lifetime_begun
+    in
+    if placement || has_past_the_end vector astate then
+      drop_past_the_end path location vector ~desc astate
+    else astate
+
+
+  (* [mark_nonempty_end] on every state [model] continues with *)
+  let then_mark_nonempty_end vector ~desc (model : model_no_non_disj) : model_no_non_disj =
+   fun ({path; location} as model_data) astate ->
+    model model_data astate
+    |> List.concat_map ~f:(fun outcome ->
+        let mark astate =
+          let<++> astate = mark_nonempty_end path location vector ~desc astate in
+          astate
+        in
+        match outcome with
+        | Ok (ContinueProgram astate) ->
+            mark astate
+        | Recoverable (ContinueProgram astate, errors) ->
+            List.map (mark astate) ~f:(fun result -> PulseResult.append_errors errors result)
+        | _ ->
+            [outcome] )
+
+
+  let default_constructor vector ~desc : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let<**> astate =
+      GenericArrayBackedCollection.assign_size_constant path location vector ~constant:IntLit.zero
+        ~desc astate
+    in
+    let astate = forget_previous_end path location vector ~desc astate in
+    let astate = initialize_backing_storage vector callee_procname model_data astate in
+    record_capacity vector (Some Q.zero) astate |> Basic.ok_continue
+
+
   let reallocate_internal_array path trace vector (vector_f : Invalidation.std_vector_function)
       location astate =
     let* astate, array_address =
@@ -2073,7 +2242,9 @@ module Vector = struct
       Option.bind size ~f:(fun (size, _) -> PulseArithmetic.as_constant_q astate size)
     in
     let astate = record_capacity this capacity astate in
-    let<+> astate = shallow_copy_init_list path location this init_list ~desc astate in
+    let<*> astate = shallow_copy_init_list path location this init_list ~desc astate in
+    let astate = forget_previous_end path location this ~desc astate in
+    let<++> astate = mark_nonempty_end path location this ~desc astate in
     astate
 
 
@@ -2130,6 +2301,7 @@ module Vector = struct
         ~obj:(copy, Hist.add_call path location desc (snd init_list))
         astate
     in
+    let astate = forget_previous_end path location this ~desc astate in
     if move then
       let astate = record_capacity init_vector None astate in
       let<*> astate =
@@ -2138,6 +2310,7 @@ module Vector = struct
           (Hist.single_call path location desc)
           astate
       in
+      let astate = forget_detached_end path location init_vector ~desc astate in
       let<++> astate =
         GenericArrayBackedCollection.assign_size_constant path location init_vector
           ~constant:IntLit.zero ~desc astate
@@ -2189,9 +2362,10 @@ module Vector = struct
 
   let assign_initializer_list vector list : model_no_non_disj =
    fun model_data astate ->
+    let desc = "std::vector::assign()" in
     let size = post_size InitializerList.size_field list astate in
-    let<*> astate = assign_known_size vector size ~desc:"std::vector::assign()" model_data astate in
-    invalidate_references Assign vector model_data astate
+    let<*> astate = assign_known_size vector size ~desc model_data astate in
+    then_mark_nonempty_end vector ~desc (invalidate_references Assign vector) model_data astate
 
 
   let insert_count vector (count : _ FuncArg.t) : model_no_non_disj =
@@ -2297,6 +2471,10 @@ module Vector = struct
               (Hist.single_call path location "std::vector::operator=()")
               astate
           in
+          let astate =
+            forget_detached_end path location rhs.arg_payload ~desc:"std::vector::operator=()"
+              astate
+          in
           let<**> astate =
             GenericArrayBackedCollection.assign_size_constant path location rhs.arg_payload
               ~constant:IntLit.zero ~desc:"std::vector::operator=()" astate
@@ -2307,9 +2485,10 @@ module Vector = struct
       let rec object_typ typ =
         match typ.Typ.desc with Tptr (typ, _) -> object_typ typ | _ -> typ
       in
+      let desc = "std::vector::operator=()" in
+      let from_list = InitializerList.is_type (object_typ rhs.typ) in
       let size =
-        if InitializerList.is_type (object_typ rhs.typ) then
-          post_size InitializerList.size_field rhs.arg_payload astate
+        if from_list then post_size InitializerList.size_field rhs.arg_payload astate
         else if Option.is_some (capacity_lower_bound rhs.arg_payload astate) then
           post_size GenericArrayBackedCollection.size_field rhs.arg_payload astate
         else None
@@ -2317,12 +2496,17 @@ module Vector = struct
       let<*> astate =
         match size with
         | Some size ->
-            GenericArrayBackedCollection.assign_size path location vector size
-              ~desc:"std::vector::operator=()" astate
+            GenericArrayBackedCollection.assign_size path location vector size ~desc astate
         | None ->
             Ok astate
       in
-      lift_model (invalidate_references_with_ret Assign vector) model_data astate non_disj
+      let model = invalidate_references_with_ret Assign vector in
+      (* without the list's size the vector keeps its old one, which says nothing now *)
+      let model =
+        if from_list && Option.is_some size then then_mark_nonempty_end vector ~desc model
+        else model
+      in
+      lift_model model model_data astate non_disj
 
 
   let at ~desc vector index : model_no_non_disj =
@@ -2774,6 +2958,7 @@ module Vector = struct
 
   let pop_storage vector ~desc : model_no_non_disj =
    fun {path; location} astate ->
+    let nonempty = end_past_second vector astate in
     let<**> astate, last = last_index path location vector astate in
     let<*> astate, array = GenericArrayBackedCollection.eval path Read location vector astate in
     let<*> astate, element =
@@ -2787,7 +2972,7 @@ module Vector = struct
         location astate
     in
     let<++> astate = GenericArrayBackedCollection.decrease_size path location vector ~desc astate in
-    astate
+    forget_nonempty_end ~keep:nonempty path location vector ~desc astate
 
 
   let pop_back vector ~desc : model =
@@ -3282,10 +3467,17 @@ module Vector = struct
         reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
       else Ok astate
     in
+    (* resizing to the current size changes nothing *)
+    let same_size =
+      PulseArithmetic.prune_binop ~negated:true Eq
+        (AbstractValueOperand (fst size))
+        (AbstractValueOperand old_size) astate
+      |> SatUnsat.sat |> Option.is_none
+    in
     let<+> astate =
       GenericArrayBackedCollection.assign_size path location vector size ~desc astate
     in
-    astate
+    forget_nonempty_end ~keep:same_size path location vector ~desc astate
 
 
   (* Iterators store the position of [begin()] as the element at index 0 (see [vector_begin]) plus

@@ -13,7 +13,7 @@ open PulseModelsImport
 
 let field = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_array"
 
-let last_field = Fieldname.make PulseOperations.pulse_model_type "__infer_past_the_end"
+let last_field = PulseOperations.ModeledField.past_the_end
 
 let size_field = Fieldname.pulse_model_size
 

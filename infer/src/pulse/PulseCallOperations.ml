@@ -1109,8 +1109,8 @@ let tree_borrows_contradiction ~(formals : (Pvar.t * Typ.t) list) ~(tb_arg_exps 
   else None
 
 
-let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) path call_loc
-    callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
+let call_aux disjunct_limit ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data) path
+    call_loc callee_pname ret actuals call_kind call_flags (callee_proc_attrs : ProcAttributes.t)
     exec_states_callee non_disj_callee (astate_caller : AbductiveDomain.t) non_disj_caller
     ~(tb_arg_exps : Exp.t list) =
   let formals =
@@ -1152,7 +1152,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
           exec_states_callee @ [ContinueProgram astate_over_approx]
     else exec_states_callee
   in
-  let posts, contradiction =
+  let apply_pre_posts astate =
     List.fold ~init:([], None) exec_states_callee
       ~f:(fun (posts, contradiction) callee_exec_state ->
         if
@@ -1177,6 +1177,51 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
               (posts, PulseInterproc.merge_contradictions contradiction new_contradiction)
           | Sat post, new_contradiction ->
               (post :: posts, PulseInterproc.merge_contradictions contradiction new_contradiction) ) )
+  in
+  let posts, contradiction = apply_pre_posts astate in
+  (* A vector whose size is known not to be zero rules out the pre/posts where the callee iterates
+     zero times over it. If the path was manifest and the other pre/posts do not all continue it
+     manifestly, then the ruled-out one may have been the only manifest witness of what follows the
+     call, as when the callee's loops are cut before an iteration ends or its iterations depend on
+     the caller: apply the summary again as if that size were unknown. Being manifest is decided as
+     for an error reported at the call. *)
+  let posts, contradiction =
+    let is_manifest astate =
+      match AbductiveDomain.Summary.of_post (Procdesc.get_attributes proc_desc) call_loc astate with
+      | Sat
+          ( Ok summary
+          | Error
+              ( `MemoryLeak (summary, _, _, _, _)
+              | `JavaResourceLeak (summary, _, _, _, _)
+              | `UnawaitedAwaitable (summary, _, _, _)
+              | `HackUnfinishedBuilder (summary, _, _, _, _)
+              | `CSharpResourceLeak (summary, _, _, _, _)
+              | `PotentialInvalidAccessSummary (summary, _, _, _) ) ) ->
+          PulseArithmetic.is_manifest summary
+      | Unsat _ ->
+          false
+    in
+    let continues_manifestly () =
+      let continuations =
+        List.filter_map posts ~f:(fun (post : ExecutionDomain.t AccessResult.t) ->
+            match post with
+            | Ok (ContinueProgram post) | Recoverable (ContinueProgram post, _) ->
+                Some post
+            | _ ->
+                None )
+      in
+      (not (List.is_empty continuations)) && List.for_all continuations ~f:is_manifest
+    in
+    let actuals = List.map actuals ~f:(fun ((value, _), _) -> value) in
+    match
+      if path.PathContext.is_non_disj then None
+      else PulseOperations.forget_known_nonempty_ends path call_loc actuals astate
+    with
+    | Some astate_unknown_size when is_manifest astate && not (continues_manifestly ()) ->
+        L.d_printfln "no pre/post continues manifestly, forgetting known non-empty ends" ;
+        apply_pre_posts astate_unknown_size
+    | _ ->
+        (posts, contradiction)
   in
   (* We always apply the non-disj part of the summary from the current state, even if it we are
      inside a disjunct and not the non-disj part of the current state. We then put the result

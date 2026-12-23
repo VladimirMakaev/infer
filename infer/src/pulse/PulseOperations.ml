@@ -240,6 +240,10 @@ module ModeledField = struct
 
   let vector_search_index = Fieldname.make pulse_model_type "__infer_vector_search_index"
 
+  let past_the_end = Fieldname.make pulse_model_type "__infer_past_the_end"
+
+  let known_nonempty_end = Fieldname.make pulse_model_type "__infer_known_nonempty_end"
+
   let internal_ref_count = Fieldname.make pulse_model_type "__infer_model_reference_count"
 
   let shared_ptr_count = Fieldname.make pulse_model_type "__infer_backing_count"
@@ -304,6 +308,27 @@ let invalidate_string_contents_proofs astate =
         |> UnsafeMemory.Edges.add Dereference (unknown, hist)
       in
       AbductiveDomain.set_post_edges cell edges astate )
+
+
+let has_known_nonempty_end vector astate =
+  let open IOption.Let_syntax in
+  let* cell, _ = Memory.find_edge_opt vector (FieldAccess ModeledField.past_the_end) astate in
+  let* pointer, _ = Memory.find_edge_opt cell Dereference astate in
+  Memory.find_edge_opt pointer (FieldAccess ModeledField.known_nonempty_end) astate
+
+
+let forget_known_nonempty_ends path location values astate =
+  List.fold values ~init:None ~f:(fun forgotten vector ->
+      match Memory.find_edge_opt vector (FieldAccess ModeledField.past_the_end) astate with
+      | Some (_, hist) when Option.is_some (has_known_nonempty_end vector astate) ->
+          let astate = Option.value forgotten ~default:astate in
+          Some
+            (Memory.add_edge path (vector, ValueHistory.epoch)
+               (FieldAccess ModeledField.past_the_end)
+               (AbstractValue.mk_fresh (), hist)
+               location astate )
+      | _ ->
+          forgotten )
 
 
 let fold_reachable_from ~f args astate =
