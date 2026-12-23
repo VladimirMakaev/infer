@@ -1897,6 +1897,108 @@ module Vector = struct
         false
 
 
+  (* The [T] of a [std::unique_ptr<T, std::default_delete<T>>]: what its destructor does is known,
+     whereas a custom deleter may hold state that decides whether it deletes anything *)
+  let unique_ptr_with_default_delete_element =
+    let open ProcnameDispatcher.TypName in
+    let unique_ptr =
+      make_dispatcher
+        [ ( -"std" &:: "unique_ptr" < capt_typ &+ capt_typ
+          &+...>--> fun element deleter -> (element, deleter) ) ]
+    in
+    let default_delete = make_dispatcher [-"std" &:: "default_delete" &::.*--> ()] in
+    fun name ->
+      match unique_ptr () name with
+      | Some (element, {Typ.desc= Tstruct deleter}) when Option.is_some (default_delete () deleter)
+        ->
+          Some element
+      | _ ->
+          None
+
+
+  (* A class-specific [operator delete] decides what a delete expression does with the storage, and
+     the delete model does not run it: such an object is not known to be reclaimed. *)
+  let has_class_specific_operator_delete tenv (typ : Typ.t) =
+    let typ = match typ.desc with Tarray {elt} -> elt | Tptr (pointee, _) -> pointee | _ -> typ in
+    match typ.desc with
+    | Tstruct name ->
+        let is_operator_delete tenv_method =
+          let method_name = Procname.get_method (Struct.name_of_tenv_method tenv_method) in
+          String.is_prefix method_name ~prefix:"operator_delete"
+          || String.is_prefix method_name ~prefix:"operator delete"
+        in
+        Tenv.find_map_supers tenv name ~f:(fun _ struct_opt ->
+            Option.bind struct_opt ~f:(fun ({methods} : Struct.t) ->
+                Option.some_if (List.exists methods ~f:is_operator_delete) () ) )
+        |> Option.is_some
+    | _ ->
+        false
+
+
+  (* The raw pointer type behind a reference to it, which is how a container's forwarding
+     reference passes [new T] ([T*&&]) or a pointer variable ([T*&]). *)
+  let referenced_raw_pointer (typ : Typ.t) =
+    match typ.desc with
+    | Tptr
+        (({desc= Tptr (_, Pk_pointer)} as pointer_typ), (Pk_lvalue_reference | Pk_rvalue_reference))
+      ->
+        Some pointer_typ
+    | _ ->
+        None
+
+
+  (* An element that [construct_element_in_place] builds from a raw pointer owns it only while the
+     models can follow it. [data()], iterators, an index that is not a known constant and [swap]
+     reach the elements through cells or storage that the models keep apart from [v[i]], so a
+     [release()] through them does not reach the element the vector disposes of. Once a vector has
+     been reached that way, its elements built from raw pointers are no longer disposed of, which
+     keeps the leak that was reported before they were modelled. *)
+  let raw_pointer_owner_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_raw_pointer_owner"
+
+
+  let elements_escaped_field =
+    Fieldname.make PulseOperations.pulse_model_type "__infer_elements_escaped"
+
+
+  let may_hold_raw_pointer_owners callee =
+    has_standard_allocator callee
+    && Option.exists (element_type callee) ~f:(fun (typ : Typ.t) ->
+        match typ.desc with
+        | Tstruct name ->
+            Option.is_some (unique_ptr_with_default_delete_element name)
+        | _ ->
+            false )
+
+
+  let elements_escaped vector astate =
+    Option.is_some (Memory.find_edge_opt (fst vector) (FieldAccess elements_escaped_field) astate)
+
+
+  let mark_elements_escaped path location callee vector astate =
+    if may_hold_raw_pointer_owners callee && not (elements_escaped vector astate) then
+      Memory.add_edge path vector (FieldAccess elements_escaped_field)
+        (AbstractValue.mk_fresh (), snd vector)
+        location astate
+    else astate
+
+
+  (* a vector moved into another one takes its elements with it *)
+  let move_elements_escaped path location ~src ~dst astate =
+    match Memory.find_edge_opt (fst src) (FieldAccess elements_escaped_field) astate with
+    | Some escaped ->
+        Memory.add_edge path dst (FieldAccess elements_escaped_field) escaped location astate
+    | None ->
+        astate
+
+
+  let disposes_of vector element astate =
+    not
+      ( elements_escaped vector astate
+      && Option.is_some
+           (Memory.find_edge_opt (fst element) (FieldAccess raw_pointer_owner_field) astate) )
+
+
   (* Whether an insertion's source is one the element's move constructor can take. A container
      reaches its element through a FORWARDING reference, which performs no overload resolution of
      its own and keeps the argument's exact type, so [std::move] of a const source arrives as
@@ -1974,6 +2076,7 @@ module Vector = struct
                 | _ ->
                     elements )
             |> List.dedup_and_sort ~compare:(fun (a, _) (b, _) -> AbstractValue.compare a b)
+            |> List.filter ~f:(fun element -> disposes_of vector element astate)
           in
           let pointer_typ = Typ.mk (Tptr (typ, Pk_pointer)) in
           List.fold elements
@@ -2132,6 +2235,7 @@ module Vector = struct
     in
     if move then
       let astate = record_capacity init_vector None astate in
+      let astate = move_elements_escaped path location ~src:init_vector ~dst:this astate in
       let<*> astate =
         PulseOperations.havoc_deref_field path location init_vector
           GenericArrayBackedCollection.field
@@ -2291,6 +2395,9 @@ module Vector = struct
               ~desc:"std::vector::operator=()" astate
           in
           let astate = record_capacity rhs.arg_payload None astate in
+          let astate =
+            move_elements_escaped path location ~src:rhs.arg_payload ~dst:vector astate
+          in
           let<*> astate =
             PulseOperations.havoc_deref_field path location rhs.arg_payload
               GenericArrayBackedCollection.field
@@ -2334,6 +2441,37 @@ module Vector = struct
     PulseOperations.write_id (fst ret) (addr, Hist.add_event event hist) astate
 
 
+  let index_access ~desc vector index : model_no_non_disj =
+   fun ({path; location; callee_procname} as model_data) astate ->
+    let astate =
+      if Option.is_some (PulseArithmetic.as_constant_q astate (fst index)) then astate
+      else mark_elements_escaped path location callee_procname vector astate
+    in
+    at ~desc vector index model_data astate
+
+
+  (* [swap] has no model: the library's own body, or an unknown call when that body is not
+     translated, exchanges the vectors' real members while their elements stay where the models
+     keep them. The call is left as it was. *)
+  let swap (vector : _ FuncArg.t) (other : _ FuncArg.t) : model =
+   fun {analysis_data; path; location; callee_procname; ret; call_flags} astate non_disj ->
+    let astate =
+      mark_elements_escaped path location callee_procname vector.arg_payload astate
+      |> mark_elements_escaped path location callee_procname other.arg_payload
+    in
+    let actuals =
+      List.map [vector; other] ~f:(fun {FuncArg.arg_payload; typ} -> (arg_payload, typ))
+    in
+    let formals_opt =
+      Option.map (IRAttributes.load callee_procname) ~f:ProcAttributes.get_pvar_formals
+    in
+    let results, non_disj, _, _ =
+      PulseCallOperations.call analysis_data path location callee_procname ~ret ~actuals
+        ~formals_opt PulseOperations.ResolvedCall call_flags astate non_disj
+    in
+    (results, non_disj)
+
+
   let last_index path location vector astate =
     let=* astate, (size, _) =
       GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
@@ -2361,7 +2499,8 @@ module Vector = struct
 
 
   let data ~desc vector : model_no_non_disj =
-   fun {path; location; ret= ret_id, _} astate ->
+   fun {path; location; callee_procname; ret= ret_id, _} astate ->
+    let astate = mark_elements_escaped path location callee_procname vector astate in
     let event = Hist.call_event path location desc in
     let<+> astate, (arr_addr, arr_hist) =
       GenericArrayBackedCollection.eval path Read location vector astate
@@ -2382,6 +2521,7 @@ module Vector = struct
 
   let vector_begin ~desc vector iter : model_no_non_disj =
    fun {path; location; callee_procname} astate ->
+    let astate = mark_elements_escaped path location callee_procname vector astate in
     let event = Hist.call_event path location desc in
     let index_zero = AbstractValue.mk_fresh () in
     let<**> astate = PulseArithmetic.and_eq_int index_zero IntLit.zero astate in
@@ -2399,6 +2539,7 @@ module Vector = struct
 
   let vector_end ~desc vector iter : model_no_non_disj =
    fun {path; location; callee_procname} astate ->
+    let astate = mark_elements_escaped path location callee_procname vector astate in
     let event = Hist.call_event path location desc in
     let<*> astate, (arr_addr, _) =
       GenericArrayBackedCollection.eval path Read location vector astate
@@ -2801,13 +2942,15 @@ module Vector = struct
         let<*> astate, element =
           GenericArrayBackedCollection.element path location vector last astate
         in
-        let arg =
-          { FuncArg.arg_payload= ValueOrigin.unknown element
-          ; typ= Typ.mk (Tptr (typ, Pk_pointer))
-          ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
-        in
-        Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj
-        |> continue_with finish
+        if disposes_of vector element astate then
+          let arg =
+            { FuncArg.arg_payload= ValueOrigin.unknown element
+            ; typ= Typ.mk (Tptr (typ, Pk_pointer))
+            ; exp= Exp.Var (Ident.create_fresh Ident.kprimed) }
+          in
+          Basic.free_or_delete `Delete CppDelete arg model_data astate non_disj
+          |> continue_with finish
+        else finish astate non_disj
     | _ ->
         finish astate non_disj
 
@@ -2896,12 +3039,13 @@ module Vector = struct
            PulseOperations.write_deref path location ~ref:elem ~obj:v astate )
 
 
-  (* When the element could not be constructed -- its constructor is not captured, which is the
-     case for [std::unique_ptr], whose pointer-constructor libc++ never exposes to the frontend --
-     the model must not go on to claim that the arguments were dropped. With no model at all Pulse
-     reports nothing here, because an unknown callee may take ownership of a pointer handed to it;
-     a model that summarises the call and silently forgets a pointer argument is strictly LESS
-     sound than having none, and that is what reported the new'd object leaked. Keep such an
+  (* When the element could not be constructed -- its constructor is neither captured nor
+     modelled, as for a [std::unique_ptr] built from a pointer and a deleter, whose constructors
+     libc++ never exposes to the frontend -- the model must not go on to claim that the arguments
+     were dropped. With no model at all Pulse reports nothing here, because an unknown callee may
+     take ownership of a pointer handed to it; a model that summarises the call and silently
+     forgets a pointer argument is strictly LESS sound than having none, and that is what
+     reported the new'd object leaked. Keep such an
      argument reachable from the vector, which is the criterion the leak check actually uses --
      the same reasoning [tie_inserted_value] records for the insertions. A reference to a pointer
      and a reference to an object are tied: those are the arguments that can carry ownership, an
@@ -3050,6 +3194,7 @@ module Vector = struct
           ( Basic.ok_continue (PulseOperations.write_id (fst model_data.ret) ret_value astate)
           , non_disj )
         in
+        let standard_allocator = has_standard_allocator callee_procname in
         let constructor =
           let exact_reference formal actual =
             Typ.equal_ignore_quals formal actual
@@ -3058,8 +3203,7 @@ module Vector = struct
           (* A compatible const reference can bind an rvalue, but an exact rvalue-reference
              overload wins. Do not let method order select an undeclared copy constructor. *)
           let comparisons =
-            if has_standard_allocator callee_procname then
-              exact_reference :: Typ.overloading_resolution
+            if standard_allocator then exact_reference :: Typ.overloading_resolution
             else Typ.overloading_resolution
           in
           List.find_map comparisons ~f:(fun compare ->
@@ -3078,7 +3222,7 @@ module Vector = struct
           (* Extend construction only to implicit copies/moves of string records. Arbitrary
              user constructors, bases or members may run exception-handling code that the
              existing scalar fallback deliberately does not execute. *)
-          has_standard_allocator callee_procname
+          standard_allocator
           &&
           let standard_name expected name =
             String.is_prefix (QualifiedCppName.to_qual_string name) ~prefix:"std::"
@@ -3116,7 +3260,68 @@ module Vector = struct
           && Option.exists (Tenv.lookup tenv class_name) ~f:(fun (info : Struct.t) ->
               List.is_empty info.supers && List.for_all info.fields ~f:supported_field )
         in
-        if not supported then fallback model_data astate non_disj
+        (* A [std::unique_ptr] built from ONE raw pointer. When the library bodies are not
+           translated, the capture may hold neither its pointer constructor, a template that is
+           never instantiated, nor its destructor's procedure when the program never names it,
+           which makes [supported] false. The element then stayed empty and the pointer was only
+           tied at an unknown index, which the vector's destructor cannot dispose of:
+           [emplace_back(new T)] into a local vector read as a leak. The smart-pointer models know
+           what the constructor and the destructor do, whatever the capture recorded, so apply the
+           constructor's model -- but only with [std::default_delete], whose behaviour is known,
+           [std::allocator], which constructs the element from the argument as given, and no
+           class-specific [operator delete], which may keep the storage. The element is marked as
+           built that way: see [raw_pointer_owner_field]. *)
+        let unique_ptr_from_raw_pointer =
+          match (args, source_typs) with
+          | [arg], [source_typ] when standard_allocator && Option.is_none constructor ->
+              Option.bind (referenced_raw_pointer source_typ) ~f:(fun raw_pointer_typ ->
+                  match unique_ptr_with_default_delete_element class_name with
+                  | Some element
+                    when not
+                           ( has_class_specific_operator_delete tenv element
+                           || has_class_specific_operator_delete tenv raw_pointer_typ ) ->
+                      Some (arg, raw_pointer_typ)
+                  | _ ->
+                      None )
+          | _ ->
+              None
+        in
+        let construct_unique_ptr_from_raw_pointer (arg, raw_pointer_typ) =
+          let ( let<**> ) x f = bind_sat_result non_disj x f in
+          let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
+          (* the pointer is passed by forwarding reference: read it out *)
+          let<*> astate_read, pointer =
+            PulseOperations.eval_access path Read location arg.FuncArg.arg_payload Dereference
+              astate
+          in
+          let<**> astate_alloc, dst = Basic.alloc_value_address typ ~desc model_data astate_read in
+          let fake_exp = Exp.Var (Ident.create_fresh Ident.kprimed) in
+          let this_arg =
+            {FuncArg.arg_payload= ValueOrigin.unknown dst; typ= pointer_typ; exp= fake_exp}
+          in
+          let pointer_arg =
+            { FuncArg.arg_payload= ValueOrigin.unknown pointer
+            ; typ= raw_pointer_typ
+            ; exp= arg.FuncArg.exp }
+          in
+          match
+            PulseModelsSmartPointers.unique_ptr_constructor tenv this_arg [pointer_arg] ~desc
+          with
+          | Some constructor ->
+              lift_model constructor model_data astate_alloc non_disj
+              |> continue_with (fun astate non_disj ->
+                  let astate =
+                    Memory.add_edge path dst (FieldAccess raw_pointer_owner_field)
+                      (AbstractValue.mk_fresh (), snd dst)
+                      location astate
+                  in
+                  place_in_vector dst astate non_disj )
+          | None ->
+              fallback model_data astate non_disj
+        in
+        if Option.is_some unique_ptr_from_raw_pointer then
+          construct_unique_ptr_from_raw_pointer (Option.value_exn unique_ptr_from_raw_pointer)
+        else if not supported then fallback model_data astate non_disj
         else if Option.is_none constructor then
           (* The element's class is not in the tenv. For libstdc++ that is the normal state of
              affairs rather than an anomaly: captures routinely skip its headers. Pulse does model
@@ -5799,7 +6004,7 @@ let simple_matchers =
       $+...$--> Vector.invalidate_references_unknown_size Assign
       |> with_non_disj
     ; -"std" &:: "vector" &:: "at" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.at ~desc:"std::vector::at()"
+      $--> Vector.index_access ~desc:"std::vector::at()"
       |> with_non_disj
     ; -"std" &:: "vector" &:: "back" <>$ capt_arg_payload
       $--> Vector.back ~desc:"std::vector::back()"
@@ -5887,7 +6092,7 @@ let simple_matchers =
     ; -"std" &:: "vector" &:: "operator=" <>$ capt_arg_payload $+ capt_arg $+...$--> Vector.assign
       |> observe_matcher ~rule:"std.vector.assign.1"
     ; -"std" &:: "vector" &:: "operator[]" <>$ capt_arg_payload $+ capt_arg_payload
-      $--> Vector.at ~desc:"std::vector::at()"
+      $--> Vector.index_access ~desc:"std::vector::at()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.subscript.1"
     ; -"std" &:: "vector" &:: "shrink_to_fit" <>$ capt_arg_payload
@@ -5912,6 +6117,7 @@ let simple_matchers =
       $--> GenericArrayBackedCollection.size ~desc:"std::vector::size()"
       |> with_non_disj
       |> observe_matcher ~rule:"std.vector.size.1"
+    ; -"std" &:: "vector" &:: "swap" <>$ capt_arg $+ capt_arg $--> Vector.swap
       (* [folly::fbvector] is a drop-in replacement for [std::vector] with the same member
          interface, but it was not modelled, so its own storage pointer was analysed instead: a
          default-constructed one holds a literal null that survives any operation whose body
