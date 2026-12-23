@@ -11,9 +11,9 @@ open PulseDomainInterface
 open PulseOperationResult.Import
 open PulseModelsImport
 
-let field = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_array"
+let field = PulseOperations.ModeledField.internal_array
 
-let last_field = Fieldname.make PulseOperations.pulse_model_type "__infer_past_the_end"
+let last_field = PulseOperations.ModeledField.past_the_end
 
 let size_field = Fieldname.pulse_model_size
 
@@ -191,9 +191,7 @@ module Iterator = struct
          astate )
 
 
-  let vector_positions_field =
-    Fieldname.make PulseOperations.pulse_model_type "__infer_vector_positions"
-
+  let vector_positions_field = PulseOperations.ModeledField.vector_positions
 
   let vector_positions array astate =
     Memory.find_edge_opt array (FieldAccess vector_positions_field) astate
@@ -221,6 +219,31 @@ module Iterator = struct
         |> UnsafeMemory.Edges.add (ArrayAccess (StdTyp.void, position)) (position, history)
       in
       AbductiveDomain.set_post_edges registry edges astate
+
+
+  (* The internal pointer of an iterator is shared with its copies but not with a fresh iterator at
+     the same position, so it tells the iterators that existed at some point from the ones built
+     later, which a position cannot. A caller invalidates these when a callee erases before them
+     (see [PulseInterproc]). *)
+  let register_vector_iterator array (pointer, history) astate =
+    let set_edge src access dst astate =
+      let edges =
+        Memory.fold_edges src astate ~init:UnsafeMemory.Edges.empty ~f:(fun edges (access, value) ->
+            UnsafeMemory.Edges.add access value edges )
+        |> UnsafeMemory.Edges.add access dst
+      in
+      AbductiveDomain.set_post_edges src edges astate
+    in
+    let field = PulseOperations.ModeledField.vector_iterators in
+    let astate, registry =
+      match Memory.find_edge_opt array (FieldAccess field) astate with
+      | Some (registry, _) ->
+          (astate, registry)
+      | None ->
+          let registry = AbstractValue.mk_fresh () in
+          (set_edge array (FieldAccess field) (registry, history) astate, registry)
+    in
+    set_edge registry (ArrayAccess (StdTyp.void, pointer)) (pointer, history) astate
 
 
   let offset_vector_index path location old_position binop operand new_position history astate =
@@ -414,6 +437,16 @@ module Iterator = struct
       write_position path location ~iter:dst ~arr:arr_addr ~position:(position, pointer_hist)
         pointer_hist astate
     in
+    let astate =
+      match
+        ( vector_index position astate
+        , Memory.find_edge_opt (fst dst) (FieldAccess internal_pointer) astate )
+      with
+      | Some _, Some pointer ->
+          register_vector_iterator arr_addr pointer astate
+      | _ ->
+          astate
+    in
     let astate = propagate_taint ~src ~dst astate in
     write_own_fields tenv path location event (class_of_arg src_arg) ~offset:(binop, n) ~src ~dst
       astate
@@ -492,13 +525,22 @@ module Iterator = struct
 
   let operator_compare comparison ~desc iter_lhs iter_rhs : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
-    let<*> astate, _, (index_lhs, _) =
+    let<*> astate, pointer_lhs, (index_lhs, _) =
       to_internal_pointer_deref path Read location iter_lhs astate
     in
-    let<*> astate, _, (index_rhs, _) =
+    let<*> astate, pointer_rhs, (index_rhs, _) =
       to_internal_pointer_deref path Read location iter_rhs astate
     in
-    compare_values comparison ~desc index_lhs index_rhs model_data astate
+    let is_at_end pointer index =
+      AddressAttributes.is_end_of_collection (fst pointer) astate
+      || AddressAttributes.is_end_of_collection index astate
+    in
+    if is_at_end pointer_lhs index_lhs && is_at_end pointer_rhs index_rhs then
+      (* two past-the-end iterators of a collection are equal, even when one of them was reached by
+         steps from [begin()] (see [PulseInterproc]) and so has another position than [end()]:
+         comparing a position with itself leaves only the equal outcome *)
+      compare_values comparison ~desc index_lhs index_lhs model_data astate
+    else compare_values comparison ~desc index_lhs index_rhs model_data astate
 
 
   let distance ~desc first last : model_no_non_disj =
@@ -588,6 +630,9 @@ module Iterator = struct
       offset_vector_index path location index binop (ConstOperand (Cint IntLit.one)) index_new
         (snd pointer) astate
     in
+    (* the internal pointer is shared with the copies of the iterator, and with the other [end()]
+       iterators of the collection, so we replace it instead of writing through it *)
+    let pointer_new = (AbstractValue.mk_fresh (), snd pointer) in
     let<*> astate =
       match vector_index index_new astate with
       | None ->
@@ -595,10 +640,8 @@ module Iterator = struct
       | Some _ ->
           let+ astate, (array, _) = eval path Read location iter astate in
           register_vector_position array index_new (snd pointer) astate
+          |> register_vector_iterator array pointer_new
     in
-    (* the internal pointer is shared with the copies of the iterator, and with the other [end()]
-       iterators of the collection, so we replace it instead of writing through it *)
-    let pointer_new = (AbstractValue.mk_fresh (), snd pointer) in
     let<*> astate =
       PulseOperations.write_field path location ~ref:iter internal_pointer ~obj:pointer_new astate
       >>= PulseOperations.write_deref path location ~ref:pointer_new

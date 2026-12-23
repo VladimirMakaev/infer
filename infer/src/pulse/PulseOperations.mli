@@ -63,6 +63,28 @@ module ModeledField : sig
 
   val vector_search_index : Fieldname.t
 
+  val internal_array : Fieldname.t
+  (** Modeled field of a collection pointing to its internal array *)
+
+  val size_after_erase : Fieldname.t
+  (** Modeled field of the internal array that [std::vector::erase] creates, pointing to the size of
+      the vector after the erase *)
+
+  val erased_position : Fieldname.t
+  (** Modeled field of the internal array that [std::vector::erase] erased from, pointing to the
+      erased position *)
+
+  val vector_positions : Fieldname.t
+  (** Modeled field of the internal array of a [std::vector] holding the positions of its iterators
+      whose indices are known *)
+
+  val vector_iterators : Fieldname.t
+  (** Modeled field of the internal array of a [std::vector] holding the internal pointers of its
+      iterators whose indices are known, which their copies share and a fresh iterator does not *)
+
+  val past_the_end : Fieldname.t
+  (** Modeled field of a collection pointing to the internal pointer of its [end()] iterators *)
+
   val internal_ref_count : Fieldname.t
   (** Modeled field for reference_counting *)
 

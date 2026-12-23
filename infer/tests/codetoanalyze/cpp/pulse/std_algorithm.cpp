@@ -293,4 +293,16 @@ int advance_pointer_ok(int* p) {
   return 0;
 }
 
+void erase_remove_in_callee(std::vector<int>& vec, int x) {
+  vec.erase(std::remove(vec.begin(), vec.end(), x), vec.end());
+}
+
+// the callee erases every element, including the first one
+int first_after_erase_remove_all_in_callee_bad() {
+  std::vector<int> vec = {1, 1};
+  int& first = vec[0];
+  erase_remove_in_callee(vec, 1);
+  return first;
+}
+
 } // namespace std_algorithm

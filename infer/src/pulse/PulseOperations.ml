@@ -240,6 +240,18 @@ module ModeledField = struct
 
   let vector_search_index = Fieldname.make pulse_model_type "__infer_vector_search_index"
 
+  let internal_array = Fieldname.make pulse_model_type "__infer_backing_array"
+
+  let size_after_erase = Fieldname.make pulse_model_type "__infer_size_after_erase"
+
+  let erased_position = Fieldname.make pulse_model_type "__infer_erased_position"
+
+  let vector_positions = Fieldname.make pulse_model_type "__infer_vector_positions"
+
+  let vector_iterators = Fieldname.make pulse_model_type "__infer_vector_iterators"
+
+  let past_the_end = Fieldname.make pulse_model_type "__infer_past_the_end"
+
   let internal_ref_count = Fieldname.make pulse_model_type "__infer_model_reference_count"
 
   let shared_ptr_count = Fieldname.make pulse_model_type "__infer_backing_count"

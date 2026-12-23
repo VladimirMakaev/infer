@@ -378,8 +378,8 @@ void erase_tail_keep_front_ok(std::vector<int>& vec) {
   std::cout << elt << "\n";
 }
 
-// the position of end() is not related to the indices of the elements
-void FP_erase_empty_range_ok(std::vector<int>& vec) {
+// an empty range erases nothing
+void erase_empty_range_ok(std::vector<int>& vec) {
   int* elt = &vec[0];
   vec.erase(vec.end(), vec.end());
   std::cout << *elt << "\n";
@@ -766,7 +766,7 @@ void deref_vector_element_after_reserve_then_clear_in_callee_bad(
 
 void erase_last_in_callee(std::vector<int>& vec) { vec.erase(vec.end() - 1); }
 
-// a callee's erase invalidates all the elements known to the caller
+// a callee's erase invalidates the caller's elements that it does not access
 void FP_erase_last_in_callee_keeps_first_ok(std::vector<int>& vec) {
   if (vec.size() < 2) {
     return;
@@ -792,6 +792,550 @@ void deref_vector_element_after_erase_first_in_callee_bad(
   int* elt = &vec[1];
   erase_first_in_callee(vec);
   std::cout << *elt << "\n";
+}
+
+void erase_second_in_callee(std::vector<int>& vec) {
+  vec.erase(vec.begin() + 1);
+}
+
+void erase_second_in_nested_callee(std::vector<int>& vec) {
+  erase_second_in_callee(vec);
+}
+
+void erase_zeros_in_callee(std::vector<int>& vec) {
+  for (auto it = vec.begin(); it != vec.end();) {
+    if (*it == 0) {
+      it = vec.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+// the callee keeps the first element, which every later begin() points to
+void range_for_after_erase_second_in_callee_ok(std::vector<int>& vec) {
+  erase_second_in_callee(vec);
+  for (int x : vec) {
+    std::cout << x << "\n";
+  }
+}
+
+void begin_after_erase_second_in_callee_ok(std::vector<int>& vec) {
+  erase_second_in_callee(vec);
+  auto it = vec.begin();
+  if (it != vec.end()) {
+    std::cout << *it << "\n";
+  }
+}
+
+void range_for_after_erase_zeros_in_callee_ok(std::vector<int>& vec) {
+  erase_zeros_in_callee(vec);
+  for (int x : vec) {
+    std::cout << x << "\n";
+  }
+}
+
+void local_range_for_after_erase_second_in_callee_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  erase_second_in_callee(vec);
+  for (int x : vec) {
+    std::cout << x << "\n";
+  }
+}
+
+void range_for_after_erase_second_in_nested_callee_ok(std::vector<int>& vec) {
+  erase_second_in_nested_callee(vec);
+  for (int x : vec) {
+    std::cout << x << "\n";
+  }
+}
+
+void first_taken_before_erase_second_in_callee_ok(std::vector<int>& vec) {
+  if (vec.size() < 2) {
+    return;
+  }
+  int& first = vec[0];
+  erase_second_in_callee(vec);
+  std::cout << first << "\n";
+}
+
+void begin_taken_before_erase_second_in_callee_ok(std::vector<int>& vec) {
+  if (vec.size() < 2) {
+    return;
+  }
+  auto it = vec.begin();
+  erase_second_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+void begin_taken_before_erase_first_in_callee_bad(std::vector<int>& vec) {
+  auto it = vec.begin();
+  erase_first_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+int read_second_then_erase_it_in_callee(std::vector<int>& vec) {
+  int x = vec[1];
+  vec.erase(vec.begin() + 1);
+  return x;
+}
+
+// the callee invalidates the element it accessed itself
+void second_taken_before_read_second_then_erase_it_bad(std::vector<int>& vec) {
+  int& second = vec[1];
+  read_second_then_erase_it_in_callee(vec);
+  std::cout << second << "\n";
+}
+
+int read_second_then_erase_it_in_nested_callee(std::vector<int>& vec) {
+  int x = vec[1];
+  erase_second_in_callee(vec);
+  return x;
+}
+
+void second_taken_before_read_second_then_erase_it_in_nested_callee_bad(
+    std::vector<int>& vec) {
+  int& second = vec[1];
+  read_second_then_erase_it_in_nested_callee(vec);
+  std::cout << second << "\n";
+}
+
+void erase_second_then_grow_in_callee(std::vector<int>& vec) {
+  vec.erase(vec.begin() + 1);
+  vec.reserve(vec.capacity() + 1);
+}
+
+void first_taken_before_erase_second_then_grow_in_callee_bad(
+    std::vector<int>& vec) {
+  if (vec.size() < 2) {
+    return;
+  }
+  int& first = vec[0];
+  erase_second_then_grow_in_callee(vec);
+  std::cout << first << "\n";
+}
+
+void erase_second_then_shrink_in_callee(std::vector<int>& vec) {
+  vec.erase(vec.begin() + 1);
+  vec.resize(0);
+}
+
+void first_taken_before_erase_second_then_shrink_in_callee_bad(
+    std::vector<int>& vec) {
+  if (vec.size() < 2) {
+    return;
+  }
+  int& first = vec[0];
+  erase_second_then_shrink_in_callee(vec);
+  std::cout << first << "\n";
+}
+
+void erase_second_then_pop_back_in_callee(std::vector<int>& vec) {
+  vec.erase(vec.begin() + 1);
+  vec.pop_back();
+}
+
+void first_taken_before_erase_second_then_pop_back_in_callee_bad(
+    std::vector<int>& vec) {
+  if (vec.size() != 2) {
+    return;
+  }
+  int& first = vec[0];
+  erase_second_then_pop_back_in_callee(vec);
+  std::cout << first << "\n";
+}
+
+void local_first_taken_before_erase_second_then_pop_back_in_callee_bad() {
+  std::vector<int> vec = {1, 2};
+  int& first = vec[0];
+  erase_second_then_pop_back_in_callee(vec);
+  std::cout << first << "\n";
+}
+
+void erase_second_then_pop_back_pointer_in_callee(std::vector<int*>& vec) {
+  vec.erase(vec.begin() + 1);
+  vec.pop_back();
+}
+
+int* first_slot_taken_before_erase_second_then_pop_back_in_callee_bad(
+    std::vector<int*>& vec) {
+  if (vec.size() != 2) {
+    return nullptr;
+  }
+  int* const& first = vec[0];
+  erase_second_then_pop_back_pointer_in_callee(vec);
+  return first;
+}
+
+// the callee's summary does not say which element pop_back() destroys, so the
+// caller cannot tell that the first one is still there
+void FP_first_taken_before_erase_second_then_pop_back_in_callee_ok(
+    std::vector<int>& vec) {
+  if (vec.size() < 3) {
+    return;
+  }
+  int& first = vec[0];
+  erase_second_then_pop_back_in_callee(vec);
+  std::cout << first << "\n";
+}
+
+void erase_second_of_first_then_first_in_callee(
+    std::vector<std::vector<int>>& vecs) {
+  vecs[0].erase(vecs[0].begin() + 1);
+  vecs.erase(vecs.begin());
+}
+
+// erasing the inner vector destroys its elements
+void first_of_first_taken_before_erase_in_callee_bad(
+    std::vector<std::vector<int>>& vecs) {
+  if (vecs.size() != 1 || vecs[0].size() < 2) {
+    return;
+  }
+  int& first = vecs[0][0];
+  erase_second_of_first_then_first_in_callee(vecs);
+  std::cout << first << "\n";
+}
+
+void erase_second_of_first_then_shrink_in_callee(
+    std::vector<std::vector<int>>& vecs) {
+  if (vecs.size() == 1) {
+    vecs[0].erase(vecs[0].begin() + 1);
+    vecs.resize(0);
+  }
+}
+
+// shrinking the outer vector destroys the inner one
+void first_of_first_taken_before_erase_then_shrink_in_callee_bad(
+    std::vector<std::vector<int>>& vecs) {
+  if (vecs.size() != 1 || vecs[0].size() < 2) {
+    return;
+  }
+  int& first = vecs[0][0];
+  erase_second_of_first_then_shrink_in_callee(vecs);
+  std::cout << first << "\n";
+}
+
+// the lifetime of an inner vector depends on the outer one, so the caller keeps
+// invalidating its elements
+void FP_range_for_after_erase_second_of_first_in_callee_ok(
+    std::vector<std::vector<int>>& vecs) {
+  if (vecs.empty()) {
+    return;
+  }
+  erase_second_in_callee(vecs[0]);
+  for (int x : vecs[0]) {
+    std::cout << x << "\n";
+  }
+}
+
+struct VectorHolder {
+  std::vector<int> vec;
+};
+
+void erase_second_of_member_then_holder_in_callee(
+    std::vector<VectorHolder>& holders) {
+  holders[0].vec.erase(holders[0].vec.begin() + 1);
+  holders.erase(holders.begin());
+}
+
+// erasing the holder destroys its member vector
+void first_of_member_taken_before_erase_in_callee_bad(
+    std::vector<VectorHolder>& holders) {
+  if (holders.size() != 1 || holders[0].vec.size() < 2) {
+    return;
+  }
+  int& first = holders[0].vec[0];
+  erase_second_of_member_then_holder_in_callee(holders);
+  std::cout << first << "\n";
+}
+
+void range_for_after_erase_second_of_member_in_callee_ok(
+    VectorHolder& holder) {
+  erase_second_in_callee(holder.vec);
+  for (int x : holder.vec) {
+    std::cout << x << "\n";
+  }
+}
+
+void erase_second_then_shrink_and_regrow_in_callee(std::vector<int>& vec) {
+  vec.erase(vec.begin() + 1);
+  vec.resize(0);
+  vec.resize(1);
+}
+
+// the vector keeps its capacity, but resize(0) destroyed the first element
+void first_taken_before_erase_second_then_shrink_and_regrow_in_callee_bad() {
+  std::vector<int> vec;
+  vec.reserve(4);
+  vec.push_back(1);
+  vec.push_back(2);
+  int& first = vec[0];
+  erase_second_then_shrink_and_regrow_in_callee(vec);
+  std::cout << first << "\n";
+}
+
+void iterator_at_erased_position_taken_before_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin() + 1;
+  erase_second_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+void iterator_after_erased_position_taken_before_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin() + 2;
+  erase_second_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+void erase_third_in_callee(std::vector<int>& vec) { vec.erase(vec.begin() + 2); }
+
+void iterator_before_erased_position_taken_before_callee_erase_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin() + 1;
+  erase_third_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+std::vector<int>::iterator erase_second_return_next_in_callee(
+    std::vector<int>& vec) {
+  return vec.erase(vec.begin() + 1);
+}
+
+void result_of_callee_erase_with_old_iterator_saved_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto old = vec.begin() + 1;
+  auto fresh = erase_second_return_next_in_callee(vec);
+  std::cout << *fresh << "\n";
+}
+
+std::vector<int>::iterator erase_second_return_second_in_callee(
+    std::vector<int>& vec) {
+  vec.erase(vec.begin() + 1);
+  return vec.begin() + 1;
+}
+
+// a fresh iterator at the position of an invalidated one is valid
+void fresh_iterator_returned_at_old_position_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto old = vec.begin() + 1;
+  auto fresh = erase_second_return_second_in_callee(vec);
+  std::cout << *fresh << "\n";
+}
+
+void old_iterator_at_returned_position_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto old = vec.begin() + 1;
+  auto fresh = erase_second_return_second_in_callee(vec);
+  std::cout << *old << "\n";
+}
+
+void fresh_iterator_returned_without_old_one_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto fresh = erase_second_return_second_in_callee(vec);
+  std::cout << *fresh << "\n";
+}
+
+void fresh_iterator_built_at_old_position_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto old = vec.begin() + 1;
+  erase_second_in_callee(vec);
+  auto fresh = vec.begin() + 1;
+  std::cout << *fresh << "\n";
+}
+
+void erase_empty_range_in_callee(std::vector<int>& vec) {
+  auto pos = vec.begin() + 1;
+  vec.erase(pos, pos);
+}
+
+// an empty range erases nothing
+void iterator_at_empty_range_erased_in_callee_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin() + 1;
+  erase_empty_range_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+void iterator_after_empty_range_erased_in_callee_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin() + 2;
+  erase_empty_range_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+std::vector<int>::iterator erase_empty_range_return_in_callee(
+    std::vector<int>& vec) {
+  auto pos = vec.begin() + 1;
+  return vec.erase(pos, pos);
+}
+
+void result_of_empty_range_erased_in_callee_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = erase_empty_range_return_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+void erase_second_as_range_in_callee(std::vector<int>& vec) {
+  vec.erase(vec.begin() + 1, vec.begin() + 2);
+}
+
+void iterator_after_range_erased_in_callee_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin() + 2;
+  erase_second_as_range_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+// after the callee shrinks the vector, the second step reaches its end
+void advance_to_new_end_after_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin();
+  erase_second_in_callee(vec);
+  ++it;
+  ++it;
+  std::cout << *it << "\n";
+}
+
+void advance_within_new_size_after_callee_erase_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin();
+  erase_second_in_callee(vec);
+  ++it;
+  std::cout << *it << "\n";
+}
+
+void loop_over_old_size_after_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin();
+  erase_second_in_callee(vec);
+  for (int i = 0; i < 3; ++i, ++it) {
+    std::cout << *it << "\n";
+  }
+}
+
+void loop_over_saved_size_after_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin();
+  auto count = vec.size();
+  erase_second_in_callee(vec);
+  for (std::size_t i = 0; i < count; ++i, ++it) {
+    std::cout << *it << "\n";
+  }
+}
+
+void loop_over_new_size_after_callee_erase_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin();
+  erase_second_in_callee(vec);
+  for (std::size_t i = 0; i < vec.size(); ++i, ++it) {
+    std::cout << *it << "\n";
+  }
+}
+
+// erase invalidates the end() iterators
+void loop_to_saved_end_after_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto end = vec.end();
+  erase_second_in_callee(vec);
+  for (auto it = vec.begin(); it != end; ++it) {
+    std::cout << *it << "\n";
+  }
+}
+
+void loop_to_saved_last_position_after_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto end = vec.begin() + 3;
+  erase_second_in_callee(vec);
+  for (auto it = vec.begin(); it != end; ++it) {
+    std::cout << *it << "\n";
+  }
+}
+
+void loop_to_end_saved_after_callee_erase_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  erase_second_in_callee(vec);
+  auto end = vec.end();
+  for (auto it = vec.begin(); it != end; ++it) {
+    std::cout << *it << "\n";
+  }
+}
+
+void deref_new_end_after_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin();
+  erase_second_in_callee(vec);
+  std::cout << *(it + 2) << "\n";
+}
+
+void deref_last_after_callee_erase_ok() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin();
+  erase_second_in_callee(vec);
+  std::cout << *(it + 1) << "\n";
+}
+
+// only the end position is known to be past the end
+void FN_deref_past_new_end_after_callee_erase_bad() {
+  std::vector<int> vec = {1, 2, 3};
+  auto it = vec.begin();
+  erase_second_in_callee(vec);
+  std::cout << *(it + 3) << "\n";
+}
+
+void erase_at_in_callee(std::vector<int>& vec, std::vector<int>::iterator pos) {
+  vec.erase(pos);
+}
+
+void iterator_before_position_erased_in_callee_ok() {
+  std::vector<int> vec = {1, 2, 3, 4};
+  auto it = vec.begin() + 1;
+  auto erased = vec.begin() + 2;
+  erase_at_in_callee(vec, erased);
+  std::cout << *it << "\n";
+}
+
+void iterator_after_position_erased_in_callee_bad() {
+  std::vector<int> vec = {1, 2, 3, 4};
+  auto it = vec.begin() + 2;
+  auto erased = vec.begin() + 1;
+  erase_at_in_callee(vec, erased);
+  std::cout << *it << "\n";
+}
+
+void new_iterator_after_position_erased_in_callee_ok() {
+  std::vector<int> vec = {1, 2, 3, 4};
+  auto erased = vec.begin() + 1;
+  erase_at_in_callee(vec, erased);
+  std::cout << *(vec.begin() + 1) << "\n";
+}
+
+void erase_fourth_then_second_in_callee(std::vector<int>& vec) {
+  vec.erase(vec.begin() + 3);
+  vec.erase(vec.begin() + 1);
+}
+
+void first_after_two_erases_in_callee_ok() {
+  std::vector<int> vec = {1, 2, 3, 4, 5};
+  auto it = vec.begin();
+  erase_fourth_then_second_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+void read_iterator_between_two_erases_in_callee_bad() {
+  std::vector<int> vec = {1, 2, 3, 4, 5};
+  auto it = vec.begin() + 2;
+  std::cout << *it << "\n";
+  erase_fourth_then_second_in_callee(vec);
+  std::cout << *it << "\n";
+}
+
+// only the position of the first erase on the caller's storage is compared
+void FN_iterator_between_two_erases_in_callee_bad() {
+  std::vector<int> vec = {1, 2, 3, 4, 5};
+  auto it = vec.begin() + 2;
+  erase_fourth_then_second_in_callee(vec);
+  std::cout << *it << "\n";
 }
 
 void double_size_in_callee(std::vector<int>& vec) {

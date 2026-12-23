@@ -409,6 +409,17 @@ let set_buffer_edge (buffer, _) access value astate =
   AbductiveDomain.set_post_edges buffer edges astate
 
 
+let remove_buffer_edge buffer access astate =
+  if Option.is_none (Memory.find_edge_opt buffer access astate) then astate
+  else
+    let edges =
+      Memory.fold_edges buffer astate ~init:UnsafeMemory.Edges.empty
+        ~f:(fun edges (access', value) ->
+          if Access.equal access access' then edges else UnsafeMemory.Edges.add access' value edges )
+    in
+    AbductiveDomain.set_post_edges buffer edges astate
+
+
 (** the address of the element at [index] of the buffer [data], kept reachable from [data] so that
     invalidating the buffer invalidates the derived pointers too *)
 let buffer_offset ~desc data index : PulseModelsDSL.aval PulseModelsDSL.model_monad =
@@ -1795,6 +1806,34 @@ module Vector = struct
     |> Option.bind ~f:(fun (pointer, _) -> Memory.find_edge_opt pointer Dereference astate)
 
 
+  (* [erase] keeps the elements before the erased position in the array it creates. Callers rely on
+     that only while the array still carries this mark, the size that [erase] left, behind a cell so
+     that walks over the elements, e.g. by the destructor, stop before the size itself (see
+     [PulseInterproc]). *)
+  let mark_size_after_erase array size astate =
+    let cell = (AbstractValue.mk_fresh (), snd size) in
+    set_buffer_edge cell Dereference size astate
+    |> set_buffer_edge array (FieldAccess PulseOperations.ModeledField.size_after_erase) cell
+
+
+  (* the callers invalidate the positions of their iterators into [array] that are provably at or
+     after [position] (see [PulseInterproc]), which [erase_from] does for the iterators it knows *)
+  let mark_erased_position array position astate =
+    let cell = (AbstractValue.mk_fresh (), snd array) in
+    set_buffer_edge cell Dereference (position, snd array) astate
+    |> set_buffer_edge array (FieldAccess PulseOperations.ModeledField.erased_position) cell
+
+
+  (** an operation that may end the lifetimes of elements without invalidating them, such as a
+      shrinking [resize] or [pop_back], removes the mark of [mark_size_after_erase] *)
+  let forget_size_after_erase vector astate =
+    match post_size GenericArrayBackedCollection.field vector astate with
+    | Some (array, _) ->
+        remove_buffer_edge array (FieldAccess PulseOperations.ModeledField.size_after_erase) astate
+    | None ->
+        astate
+
+
   let tracked_positions vector astate =
     Option.is_some (capacity_lower_bound vector astate)
     && Option.exists (post_size GenericArrayBackedCollection.size_field vector astate)
@@ -2118,7 +2157,8 @@ module Vector = struct
               match (access : Access.t) with
               | FieldAccess field
                 when Fieldname.equal field
-                       GenericArrayBackedCollection.Iterator.vector_positions_field ->
+                       GenericArrayBackedCollection.Iterator.vector_positions_field
+                     || Fieldname.equal field PulseOperations.ModeledField.vector_iterators ->
                   edges
               | _ ->
                   UnsafeMemory.Edges.add access value edges )
@@ -2780,6 +2820,7 @@ module Vector = struct
       GenericArrayBackedCollection.eval_element path location array last astate
     in
     let astate = invalidate_element path location (StdVector PopBack) element astate in
+    let astate = forget_size_after_erase vector astate in
     let astate =
       Memory.add_edge path array
         (ArrayAccess (StdTyp.void, last))
@@ -3282,6 +3323,7 @@ module Vector = struct
         reallocate_unless_reserved ~size path location vector (Some Resize) ~desc astate
       else Ok astate
     in
+    let astate = forget_size_after_erase vector astate in
     let<+> astate =
       GenericArrayBackedCollection.assign_size path location vector size ~desc astate
     in
@@ -3333,9 +3375,13 @@ module Vector = struct
       PulseOperations.havoc_deref_field path location vector GenericArrayBackedCollection.field
         (Hist.single_event event) astate
     in
-    let+ astate, new_array =
+    let* astate, new_array =
       GenericArrayBackedCollection.eval path NoAccess location vector astate
     in
+    let+ astate, size =
+      GenericArrayBackedCollection.to_internal_size_deref path Read location vector astate
+    in
+    let astate = mark_size_after_erase new_array size astate in
     let astate =
       match GenericArrayBackedCollection.Iterator.vector_positions (fst old_array) astate with
       | None ->
@@ -3353,6 +3399,14 @@ module Vector = struct
             (FieldAccess GenericArrayBackedCollection.Iterator.vector_positions_field) registry
             location astate
     in
+    let astate =
+      let iterators = Access.FieldAccess PulseOperations.ModeledField.vector_iterators in
+      match Memory.find_edge_opt (fst old_array) iterators astate with
+      | Some registry ->
+          set_buffer_edge new_array iterators registry astate
+      | None ->
+          astate
+    in
     let array_edges = Memory.fold_edges (fst old_array) astate ~init:[] ~f:(Fn.flip List.cons) in
     List.fold array_edges ~init:astate ~f:(fun astate (access, elem) ->
         match (access : Access.t) with
@@ -3367,9 +3421,39 @@ module Vector = struct
     (* for the callers, which do not know which of their elements are before [position] *)
     |> AddressAttributes.add_one (fst old_array)
          (StdVectorErased (Immediate {location; history= snd old_array}))
+    |> mark_erased_position old_array position
 
 
-  let erase ~range vector first iter : model_no_non_disj =
+  let rec erase_range vector first last iter : model_no_non_disj =
+   fun ({path; location} as model_data) astate ->
+    let position iterator astate =
+      let* astate, pointer =
+        GenericArrayBackedCollection.Iterator.to_internal_pointer path Read location iterator astate
+      in
+      let+ astate, (position, _) =
+        PulseOperations.eval_access path Read location pointer Dereference astate
+      in
+      (astate, position)
+    in
+    let<*> astate, first_position = position first astate in
+    let<*> astate, last_position = position last astate in
+    if
+      PulseArithmetic.prune_binop ~negated:false Ne (AbstractValueOperand first_position)
+        (AbstractValueOperand last_position) astate
+      |> SatUnsat.sat |> Option.is_none
+    then
+      (* an empty range erases nothing: the storage, the size and every iterator stay as they are,
+         and the result is [first] *)
+      let event = Hist.call_event path location "std::vector::erase()" in
+      let<+> astate =
+        GenericArrayBackedCollection.Iterator.point_at path location event ~collection:vector ~iter
+          ~position:first_position astate
+      in
+      astate
+    else erase ~range:true vector first iter model_data astate
+
+
+  and erase ~range vector first iter : model_no_non_disj =
    fun ({path; location} as model_data) astate ->
     let desc = "std::vector::erase()" in
     let event = Hist.call_event path location desc in
@@ -5856,8 +5940,8 @@ let simple_matchers =
       -"std" &:: "vector" &:: "erase" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload
       $--> Vector.erase ~range:false |> with_non_disj
       |> observe_matcher ~rule:"std.vector.erase.1"
-    ; -"std" &:: "vector" &:: "erase" <>$ capt_arg_payload $+ capt_arg_payload $+ any_arg
-      $+ capt_arg_payload $--> Vector.erase ~range:true |> with_non_disj
+    ; -"std" &:: "vector" &:: "erase" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload
+      $+ capt_arg_payload $--> Vector.erase_range |> with_non_disj
       |> observe_matcher ~rule:"std.vector.erase.2"
     ; -"std" &:: "vector" &:: "front" <>$ capt_arg_payload
       $--> Vector.front ~desc:"std::vector::front()"

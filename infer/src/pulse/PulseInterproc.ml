@@ -1402,11 +1402,7 @@ let is_std_vector_reserved_in_caller call_state array_callee =
     heap
 
 
-let invalidates_all_elements call_state array_callee callee_attrs =
-  (* [erase] keeps the array, but the caller does not know which of its elements were before the
-     erased position *)
-  Attributes.get_std_vector_erased callee_attrs |> Option.is_some
-  ||
+let reallocates_array call_state array_callee callee_attrs =
   match Attributes.get_invalid callee_attrs with
   | Some (StdVector (PushBack | EmplaceBack | Resize), _) ->
       (* like the models of these functions, assume that [reserve] made enough space *)
@@ -1418,65 +1414,325 @@ let invalidates_all_elements call_state array_callee callee_attrs =
       false
 
 
+(** the collection of the callee's pre that owns each internal array of the pre *)
+let collections_of_arrays_in_pre call_state =
+  let heap = call_state.callee_pre.BaseDomain.heap in
+  UnsafeMemory.fold
+    (fun collection edges collections ->
+      UnsafeMemory.Edges.find_opt (FieldAccess PulseOperations.ModeledField.internal_array) edges
+      |> Option.bind ~f:(fun (cell, _) -> UnsafeMemory.find_edge_opt cell Dereference heap)
+      |> Option.fold ~init:collections ~f:(fun collections (array, _) ->
+          AddressMap.add array collection collections ) )
+    heap AddressMap.empty
+
+
+(** For [array_callee], a [std::vector] array that the callee erased from, the caller's images of
+    the vector that owned it in the callee's pre and of the elements of the array in the pre that
+    are still elements of the vector at the end of the call, if any. [erase] keeps the elements
+    before the erased position in the array it creates and marks that array with the size it leaves
+    (see [PulseModelsCpp.Vector.mark_size_after_erase]); operations that may end the lifetimes of
+    elements without invalidating them remove the mark. So an element counts when the vector, not
+    invalid, still points to an array with the mark that is not invalid and holds the element at the
+    same position, and the vector's size is the marked one. Whether the vector itself is still alive
+    is up to the caller, see [is_owner_alive]. *)
+let elements_surviving_erase_in_callee call_state ~collections array_callee =
+  let {BaseDomain.heap= post; attrs= post_attrs; _} = call_state.callee_post in
+  let post_edge addr access = UnsafeMemory.find_edge_opt addr access post |> Option.map ~f:fst in
+  let is_invalid addr =
+    UnsafeAttributes.find_opt addr post_attrs
+    |> Option.exists ~f:(fun attrs -> Attributes.get_invalid attrs |> Option.is_some)
+  in
+  let open IOption.Let_syntax in
+  let* vector = AddressMap.find_opt array_callee (Lazy.force collections) in
+  let* array_cell = post_edge vector (FieldAccess PulseOperations.ModeledField.internal_array) in
+  let* final_array = post_edge array_cell Dereference in
+  let* mark = post_edge final_array (FieldAccess PulseOperations.ModeledField.size_after_erase) in
+  let* size_after_erase = post_edge mark Dereference in
+  let* size_cell = post_edge vector (FieldAccess Fieldname.pulse_model_size) in
+  let* size = post_edge size_cell Dereference in
+  let* () =
+    Option.some_if
+      ( AbstractValue.equal size size_after_erase
+      && (not (is_invalid vector))
+      && not (is_invalid final_array) )
+      ()
+  in
+  let+ vector_caller, _ = to_caller_value call_state vector in
+  let survivors =
+    UnsafeMemory.find_opt array_callee call_state.callee_pre.BaseDomain.heap
+    |> Option.value ~default:BaseMemory.Edges.empty
+    |> UnsafeMemory.Edges.fold ~init:AddressSet.empty ~f:(fun survivors (access, (elem, _)) ->
+        match (access : Access.t) with
+        | ArrayAccess _
+          when Option.exists (post_edge final_array access) ~f:(AbstractValue.equal elem) ->
+            Option.fold (to_caller_value call_state elem) ~init:survivors
+              ~f:(fun survivors (elem_caller, _) -> AddressSet.add elem_caller survivors )
+        | ArrayAccess _ | FieldAccess _ | Dereference ->
+            survivors )
+  in
+  (vector_caller, survivors)
+
+
+(** the caller's elements of the array [addr_callee] of the callee if the callee reallocated or
+    erased from it, added to [elems], see [elements_of_reallocated_arrays] *)
+let elements_of_reallocated_array call_state ~collections ~erased addr_callee callee_attrs elems =
+  let reallocated = reallocates_array call_state addr_callee callee_attrs in
+  if erased || reallocated then
+    Option.value_map (to_caller_value call_state addr_callee) ~default:elems
+      ~f:(fun (addr_caller, _) ->
+        let survivors =
+          if reallocated then None
+          else
+            (* [erase] keeps the array, but the caller does not know which of its elements were
+                   before the erased position. The callee does for the elements it accessed: it
+                   kept the ones before the position and invalidated the others itself, which
+                   [add_attributes] passes on. *)
+            elements_surviving_erase_in_callee call_state ~collections addr_callee
+        in
+        Memory.fold_edges addr_caller call_state.astate ~init:elems
+          ~f:(fun elems (access, (elem, _)) ->
+            match (access : Access.t) with
+            | ArrayAccess _ ->
+                let owner =
+                  Option.bind survivors ~f:(fun (vector, survivors) ->
+                      Option.some_if (AddressSet.mem elem survivors) vector )
+                in
+                let destroyed =
+                  match Attributes.get_invalid callee_attrs with
+                  | Some (StdVector Destructor, _) ->
+                      AbductiveDomain.reachable_addresses_from
+                        ~edge_filter:(function
+                          | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
+                        (Seq.return elem) call_state.astate `Post
+                  | _ ->
+                      AbstractValue.Set.singleton elem
+                in
+                AbstractValue.Set.fold
+                  (fun elem elems -> (addr_caller, elem, owner) :: elems)
+                  destroyed elems
+            | _ ->
+                elems ) )
+  else elems
+
+
 (* The callee only invalidates the elements of a reallocated [std::vector] array that it accessed
    (see [PulseOperations.invalidate_array_elements]), so extend the invalidation to the elements
    known to the caller. Collect them before [apply_unknown_effects] havocs the array, and invalidate
-   them after [add_attributes] to keep the callee's own invalidation of the elements it accessed. *)
+   them after [add_attributes] to keep the callee's own invalidation of the elements it accessed.
+   Each element comes with the vector it may survive in, see
+   [invalidate_elements_of_reallocated_arrays]. Also return the arrays the callee erased from, for
+   [invalidate_iterators_of_erased_arrays], and the owners of the arrays of the pre that both use. *)
 let elements_of_reallocated_arrays call_state =
-  UnsafeAttributes.fold
-    (fun addr_callee callee_attrs elems ->
-      if invalidates_all_elements call_state addr_callee callee_attrs then
-        Option.value_map (to_caller_value call_state addr_callee) ~default:elems
-          ~f:(fun (addr_caller, _) ->
-            Memory.fold_edges addr_caller call_state.astate ~init:elems
-              ~f:(fun elems (access, (elem, _)) ->
-                match (access : Access.t) with
-                | ArrayAccess _ ->
-                    let destroyed =
-                      match Attributes.get_invalid callee_attrs with
-                      | Some (StdVector Destructor, _) ->
-                          AbductiveDomain.reachable_addresses_from
-                            ~edge_filter:(function
-                              | FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
-                            (Seq.return elem) call_state.astate `Post
-                      | _ ->
-                          AbstractValue.Set.singleton elem
-                    in
-                    AbstractValue.Set.fold
-                      (fun elem elems -> (addr_caller, elem) :: elems)
-                      destroyed elems
-                | _ ->
-                    elems ) )
-      else elems )
-    call_state.callee_post.BaseDomain.attrs []
+  let collections = lazy (collections_of_arrays_in_pre call_state) in
+  let elems, erased_arrays =
+    UnsafeAttributes.fold
+      (fun addr_callee callee_attrs (elems, erased_arrays) ->
+        let erased = Attributes.get_std_vector_erased callee_attrs |> Option.is_some in
+        let erased_arrays = if erased then addr_callee :: erased_arrays else erased_arrays in
+        ( elements_of_reallocated_array call_state ~collections ~erased addr_callee callee_attrs
+            elems
+        , erased_arrays ) )
+      call_state.callee_post.BaseDomain.attrs ([], [])
+  in
+  (elems, erased_arrays, collections)
+
+
+(** The objects that hold each address of the post of [astate] in a field, or as an element of an
+    array. *)
+let holders_in_post astate =
+  let canon addr = AbductiveDomain.CanonValue.(canon' astate addr |> downcast) in
+  UnsafeMemory.fold
+    (fun holder edges holders ->
+      UnsafeMemory.Edges.fold edges ~init:holders ~f:(fun holders (access, (addr, _)) ->
+          let add kind =
+            AddressMap.update (canon addr)
+              (fun others -> Some ((canon holder, kind) :: Option.value others ~default:[]))
+              holders
+          in
+          match (access : Access.t) with
+          | FieldAccess _ ->
+              add `Field
+          | ArrayAccess _ ->
+              add `Element
+          | Dereference ->
+              holders ) )
+    (astate.AbductiveDomain.post :> BaseDomain.t).heap AddressMap.empty
+
+
+(** Whether the [std::vector] [vector] of the caller is still alive after the call as far as the
+    caller can tell: neither it nor any object that it is a field of is invalid, and none of them is
+    an element of an array, whose operations may end its lifetime without invalidating it, e.g. a
+    [resize] of a vector of vectors that shrinks it. A pointer to it does not matter. *)
+let is_owner_alive ~holders astate vector =
+  let is_invalid addr =
+    AddressAttributes.find_opt `Post addr astate
+    |> Option.exists ~f:(fun attrs -> Attributes.get_invalid attrs |> Option.is_some)
+  in
+  let rec is_alive visited addr =
+    AddressSet.mem addr visited
+    || (not (is_invalid addr))
+       && List.for_all
+            (AddressMap.find_opt addr (Lazy.force holders) |> Option.value ~default:[])
+            ~f:(fun (holder, kind) ->
+              match kind with
+              | `Field ->
+                  is_alive (AddressSet.add addr visited) holder
+              | `Element ->
+                  false )
+  in
+  is_alive AddressSet.empty AbductiveDomain.CanonValue.(canon' astate vector |> downcast)
 
 
 let invalidate_elements_of_reallocated_arrays elems call_state =
+  let holders = lazy (holders_in_post call_state.astate) in
   let astate =
-    List.fold elems ~init:call_state.astate ~f:(fun astate (addr_caller, elem) ->
-        let attrs = AddressAttributes.find_opt `Post addr_caller astate in
-        let invalidation =
-          match Option.bind attrs ~f:Attributes.get_invalid with
-          | Some ((StdVector _, _) as invalidation) ->
-              Some invalidation
-          | _ ->
-              Option.bind attrs ~f:Attributes.get_std_vector_erased
-              |> Option.map ~f:(fun trace -> (Invalidation.StdVector Erase, trace))
-        in
-        Option.value_map invalidation ~default:astate ~f:(fun (cause, trace) ->
-            AddressAttributes.add_one elem (Attribute.Invalid (cause, trace)) astate ) )
+    List.fold elems ~init:call_state.astate ~f:(fun astate (addr_caller, elem, owner) ->
+        if Option.exists owner ~f:(is_owner_alive ~holders call_state.astate) then astate
+        else
+          let attrs = AddressAttributes.find_opt `Post addr_caller astate in
+          let invalidation =
+            match Option.bind attrs ~f:Attributes.get_invalid with
+            | Some ((StdVector _, _) as invalidation) ->
+                Some invalidation
+            | _ ->
+                Option.bind attrs ~f:Attributes.get_std_vector_erased
+                |> Option.map ~f:(fun trace -> (Invalidation.StdVector Erase, trace))
+          in
+          Option.value_map invalidation ~default:astate ~f:(fun (cause, trace) ->
+              AddressAttributes.add_one elem (Attribute.Invalid (cause, trace)) astate ) )
   in
   {call_state with astate}
 
 
+(** [erase] invalidates the iterators at or after the erased position and the past-the-end
+    iterators, but a callee only knows its own iterators. For each array [array_callee] that the
+    callee erased from:
+    - invalidate the iterators of the caller into it whose positions are provably at or after the
+      position the callee erased first (see [PulseModelsCpp.Vector.mark_erased_position]). The
+      iterators are their internal pointers (see [Iterator.register_vector_iterator]), which their
+      copies share, so a fresh iterator at the same position stays valid;
+    - mark the position [size] elements after the first one as past the end, so that reaching it by
+      steps from [begin()] and dereferencing it is reported, and invalidate the [end()] iterators of
+      the vector that the caller had, giving the vector a fresh one. *)
+let invalidate_iterators_of_erased_array ~collections call_state astate array_callee =
+  let is_invalid astate addr =
+    AddressAttributes.find_opt `Post addr astate
+    |> Option.exists ~f:(fun attrs -> Attributes.get_invalid attrs |> Option.is_some)
+  in
+  let deref astate addr access =
+    Memory.find_edge_opt addr access astate
+    |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
+  in
+  let invalidate_stale_iterators invalid array astate =
+    match
+      ( Memory.find_edge_opt array (FieldAccess PulseOperations.ModeledField.vector_iterators) astate
+      , deref astate array (FieldAccess PulseOperations.ModeledField.erased_position) )
+    with
+    | Some (registry, _), Some (erased, _) ->
+        let is_at_or_after_erased astate position =
+          PulseArithmetic.prune_binop ~negated:false Lt (AbstractValueOperand position)
+            (AbstractValueOperand erased) astate
+          |> SatUnsat.sat |> Option.is_none
+        in
+        Memory.fold_edges registry astate ~init:astate ~f:(fun astate (_, (pointer, _)) ->
+            match Memory.find_edge_opt pointer Dereference astate with
+            | Some (position, _)
+              when (not (is_invalid astate pointer)) && is_at_or_after_erased astate position ->
+                AddressAttributes.add_one pointer invalid astate
+            | _ ->
+                astate )
+    | _ ->
+        astate
+  in
+  let mark_past_the_end array vector astate =
+    let first =
+      Memory.fold_edges array astate ~init:None ~f:(fun first (access, (elem, _)) ->
+          match (first, (access : Access.t)) with
+          | None, ArrayAccess (_, index) when PulseArithmetic.is_known_zero astate index ->
+              Some elem
+          | _ ->
+              first )
+    in
+    match (first, deref astate vector (FieldAccess Fieldname.pulse_model_size)) with
+    | Some first, Some (size, _) -> (
+        PulseArithmetic.eval_binop (AbstractValue.mk_fresh ()) (PlusA None)
+          (AbstractValueOperand first) (AbstractValueOperand size) astate
+        |> SatUnsat.sat |> Option.bind ~f:PulseResult.ok
+        |> function
+        | Some (astate, past_the_end) ->
+            AddressAttributes.mark_as_end_of_collection past_the_end astate
+        | None ->
+            astate )
+    | _ ->
+        astate
+  in
+  let refresh_end invalid vector astate =
+    match
+      Memory.find_edge_opt vector (FieldAccess PulseOperations.ModeledField.past_the_end) astate
+    with
+    | None ->
+        astate
+    | Some (cell, _) -> (
+      match Memory.find_edge_opt cell Dereference astate with
+      | None ->
+          astate
+      | Some (old_end, hist) ->
+          let new_end = AbstractValue.mk_fresh () in
+          let edges =
+            Memory.fold_edges cell astate ~init:UnsafeMemory.Edges.empty
+              ~f:(fun edges (access, value) ->
+                match (access : Access.t) with
+                | Dereference ->
+                    edges
+                | _ ->
+                    UnsafeMemory.Edges.add access value edges )
+            |> UnsafeMemory.Edges.add Dereference (new_end, hist)
+          in
+          let astate =
+            AbductiveDomain.set_post_edges cell edges astate
+            |> AddressAttributes.mark_as_end_of_collection new_end
+          in
+          if is_invalid astate old_end then astate
+          else AddressAttributes.add_one old_end invalid astate )
+  in
+  let open IOption.Let_syntax in
+  (let* array, _ = to_caller_value call_state array_callee in
+   let+ trace =
+     AddressAttributes.find_opt `Post array astate
+     |> Option.bind ~f:Attributes.get_std_vector_erased
+   in
+   let invalid = Attribute.Invalid (Invalidation.StdVector Erase, trace) in
+   let astate = invalidate_stale_iterators invalid array astate in
+   match
+     AddressMap.find_opt array_callee (Lazy.force collections)
+     |> Option.bind ~f:(to_caller_value call_state)
+   with
+   | Some (vector, _) when not (is_invalid astate vector) ->
+       mark_past_the_end array vector astate |> refresh_end invalid vector
+   | _ ->
+       astate )
+  |> Option.value ~default:astate
+
+
+let invalidate_iterators_of_erased_arrays ~collections erased call_state =
+  if List.is_empty erased then call_state
+  else
+    let astate =
+      List.fold erased ~init:call_state.astate
+        ~f:(invalidate_iterators_of_erased_array ~collections call_state)
+    in
+    {call_state with astate}
+
+
 let apply_post analysis_data path call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
-  let elems = elements_of_reallocated_arrays call_state in
+  let elems, erased, collections = elements_of_reallocated_arrays call_state in
   let r =
     call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
     >>= apply_post_from_callee_post path
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
+    >>| invalidate_iterators_of_erased_arrays ~collections erased
     >>| record_recursive_calls analysis_data
     >>| record_skipped_calls
     >>| record_transitive_info analysis_data
