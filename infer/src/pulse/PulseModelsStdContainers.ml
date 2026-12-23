@@ -568,19 +568,16 @@ let callee_class_name callee_procname =
   Procname.get_class_type_name callee_procname |> Option.bind ~f:class_name
 
 
-(** the iterator returned by a call whose last argument is [ret], directly or as the [first] field
-    of a [std::pair] *)
-let returned_iterator path location event (ret : _ FuncArg.t option) astate =
-  let is_iterator_typ (typ : Typ.t) =
-    match typ.desc with
-    | Tstruct name ->
-        Option.exists (class_name name) ~f:is_iterator
-    | _ ->
-        false
-  in
+let is_iterator_typ (typ : Typ.t) =
+  match typ.desc with Tstruct name -> Option.exists (class_name name) ~f:is_iterator | _ -> false
+
+
+(** how a call whose last argument is [ret] returns an iterator: directly, or as the [first] field
+    of a [std::pair] whose [second] field is a flag *)
+let returned_iterator_shape (ret : _ FuncArg.t option) =
   match ret with
   | Some {arg_payload= ret; typ= {desc= Tptr (typ, _)}} when is_iterator_typ typ ->
-      Some (Ok (astate, ret))
+      Some (`Iterator ret)
   | Some
       { arg_payload= ret
       ; typ=
@@ -592,16 +589,29 @@ let returned_iterator path location event (ret : _ FuncArg.t option) astate =
                   }
                 , _ ) } }
     when Option.exists (class_name pair) ~f:(String.equal "pair") && is_iterator_typ iter_typ ->
+      Some (`Pair (ret, pair))
+  | _ ->
+      None
+
+
+(** the iterator returned by a call whose last argument is [ret], directly or as the [first] field
+    of a [std::pair], whose flag is then [flag], or unknown *)
+let returned_iterator ?flag path location event (ret : _ FuncArg.t option) astate =
+  match returned_iterator_shape ret with
+  | Some (`Iterator ret) ->
+      Some (Ok (astate, ret))
+  | Some (`Pair (ret, pair)) ->
+      let flag = Option.value flag ~default:(AbstractValue.mk_fresh ()) in
       Some
         (let* astate =
            PulseOperations.write_deref_field path location ~ref:ret (Fieldname.make pair "second")
-             ~obj:(AbstractValue.mk_fresh (), Hist.single_event event)
+             ~obj:(flag, Hist.single_event event)
              astate
          in
          PulseOperations.eval_access path Read location ret
            (FieldAccess (Fieldname.make pair "first"))
            astate )
-  | _ ->
+  | None ->
       None
 
 
@@ -859,18 +869,191 @@ let write_inserted_into path location this elem args astate =
           PulseOperations.write_deref path location ~ref:elem ~obj:v astate )
 
 
-(** insertions into a node-based container invalidate nothing; one that returns an iterator inserts
-    an element, or finds an equal one *)
-let node_insertion ~desc this args : model_no_non_disj =
- fun {path; location} astate ->
+(** Whether an insertion into [container] stores its mapped value whatever the container holds, as
+    the multi-containers and [insert_or_assign] do, or only when no element has an equivalent key,
+    as the other insertions into a map do. *)
+let stores_mapped_value container callee_procname =
+  match (container : Invalidation.std_container) with
+  | Multimap | UnorderedMultimap ->
+      Some `Always
+  | Map | UnorderedMap ->
+      if String.equal (strip_template_args (Procname.get_method callee_procname)) "insert_or_assign"
+      then Some `Always
+      else Some `Unless_present
+  | Deque | List | Multiset | Set | UnorderedMultiset | UnorderedSet ->
+      None
+
+
+(** A copy of the object at [src] with fields of its own, as the copy constructor of a trivially
+    copyable class makes it: each field the state knows of [src] is a new cell that holds the same
+    value, so that a later write to one object does not show through the other, while what the
+    fields point to is shared. [None] when the object has a field of a model: a model may keep what
+    the object holds behind such a field, as the one of [std::optional] keeps its value, and the
+    copy would share it. *)
+let copy_object path location event src astate =
+  let rec copy_cell visited astate (src, hist) =
+    let visited = AbstractValue.Set.add src visited in
+    let dst = (AbstractValue.mk_fresh (), hist) in
+    Memory.fold_edges src astate ~init:(Some astate)
+      ~f:(fun astate_opt (access, (value, value_hist)) ->
+        let open IOption.Let_syntax in
+        let* astate = astate_opt in
+        match (access : Access.t) with
+        | FieldAccess field
+          when Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class ->
+            None
+        | Dereference ->
+            Some
+              (Memory.add_edge path dst access
+                 (value, Hist.add_event event value_hist)
+                 location astate )
+        | (FieldAccess _ | ArrayAccess _) when not (AbstractValue.Set.mem value visited) ->
+            let+ astate, field = copy_cell visited astate (value, value_hist) in
+            Memory.add_edge path dst access field location astate
+        | FieldAccess _ | ArrayAccess _ ->
+            Some astate )
+    |> Option.map ~f:(fun astate -> (astate, dst))
+  in
+  copy_cell AbstractValue.Set.empty astate src
+
+
+(** How an insertion into a map-like container copies the mapped value of the new element, when that
+    value is a copy of an argument: the [value] of the [key, value] that [emplace], [try_emplace]
+    and [insert_or_assign] take after an optional hint, or the [second] half of the entry that
+    [insert] takes. Only a scalar or an object of a trivially copyable class, whose copy holds what
+    the original holds; any other object is built by a constructor this model does not run, and the
+    mapped value stays unknown. The copy is made first, and gives what stores it into an element. *)
+let mapped_value_copy tenv path location event callee_procname args =
+  match Procname.get_class_type_name callee_procname with
+  | Some (CppClass {name; template_spec_info= Template {args= TType key_t :: TType value_t :: _}})
+    -> (
+      let copy =
+        if Typ.is_int value_t || Typ.is_pointer value_t then Some `Scalar
+        else
+          match value_t.desc with
+          | Tstruct _ when Tenv.is_trivially_copyable tenv value_t ->
+              Some `Object
+          | _ ->
+              None
+      in
+      let referenced (arg : _ FuncArg.t) =
+        match arg.typ.desc with
+        | Tptr (typ, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+            Some typ
+        | _ ->
+            None
+      in
+      let is_hint (arg : _ FuncArg.t) =
+        match arg.typ.desc with
+        | Tptr (typ, _) ->
+            is_iterator_typ typ
+        | _ ->
+            is_iterator_typ arg.typ
+      in
+      let entry =
+        match List.drop_last args |> Option.value ~default:[] with
+        | hint :: entry when is_hint hint ->
+            entry
+        | entry ->
+            entry
+      in
+      let source =
+        match entry with
+        | [_key; value] when Option.exists (referenced value) ~f:(Typ.equal_ignore_quals value_t) ->
+            Some (fun astate -> Ok (astate, value.FuncArg.arg_payload))
+        | [entry] -> (
+          match referenced entry with
+          | Some
+              { desc=
+                  Tstruct
+                    ( CppClass {template_spec_info= Template {args= [TType first_t; TType second_t]}}
+                      as pair ) }
+            when Option.exists (class_name pair) ~f:(String.equal "pair")
+                 && Typ.equal_ignore_quals first_t key_t
+                 && Typ.equal_ignore_quals second_t value_t ->
+              Some
+                (fun astate ->
+                  PulseOperations.eval_access path Read location entry.FuncArg.arg_payload
+                    (FieldAccess (Fieldname.make pair "second"))
+                    astate )
+          | _ ->
+              None )
+        | _ ->
+            None
+      in
+      (* the element is a [std::pair] declared in the namespace of the container *)
+      let mapped_field =
+        let pair =
+          match QualifiedCppName.extract_last name with
+          | Some (_, namespace) ->
+              QualifiedCppName.append_qualifier namespace ~qual:"pair"
+          | None ->
+              QualifiedCppName.of_qual_string "std::pair"
+        in
+        Fieldname.make
+          (Typ.Name.Cpp.from_qual_name
+             (Template {mangled= None; args= [TType (Typ.set_to_const key_t); TType value_t]})
+             ~is_union:false pair )
+          "second"
+      in
+      match (copy, source) with
+      | Some copy, Some source ->
+          Some
+            (fun astate ->
+              let* astate, src = source astate in
+              match copy with
+              | `Scalar ->
+                  let+ astate, (value, hist) =
+                    PulseOperations.eval_access path Read location src Dereference astate
+                  in
+                  let store elem astate =
+                    let cell = (AbstractValue.mk_fresh (), Hist.single_event event) in
+                    Memory.add_edge path elem (FieldAccess mapped_field) cell location astate
+                    |> Memory.add_edge path cell Dereference
+                         (value, Hist.add_event event hist)
+                         location
+                  in
+                  (astate, Some store)
+              | `Object -> (
+                match copy_object path location event src astate with
+                | Some (astate, copy) ->
+                    let store elem astate =
+                      Memory.add_edge path elem (FieldAccess mapped_field) copy location astate
+                    in
+                    Ok (astate, Some store)
+                | None ->
+                    Ok (astate, None) ) )
+      | _ ->
+          None )
+  | _ ->
+      None
+
+
+(** whether the state knows the size of the container to be 0, read without abducing it *)
+let is_known_empty this astate =
+  Memory.find_edge_opt (fst this) (FieldAccess Collection.size_field) astate
+  |> Option.bind ~f:(fun (size_cell, _) -> Memory.find_edge_opt size_cell Dereference astate)
+  |> Option.exists ~f:(fun (size, _) -> PulseArithmetic.is_known_zero astate size)
+
+
+(** Insertions into a node-based container invalidate nothing. One that returns an iterator inserts
+    an element, or finds one with an equivalent key. The mapped value of a new element of a map-like
+    container is a copy of the inserted value where [mapped_value_copy] can make one, so that the
+    iterator returned names that copy. An insertion that does not overwrite an element with an
+    equivalent key, which may be present unless the container is known to be empty, returns a flag
+    that tells the two cases apart: the element found keeps an unknown mapped value. *)
+let node_insertion this args container ~desc : model_no_non_disj =
+ fun {path; location; callee_procname; analysis_data= {tenv}} astate ->
   let event = Hist.call_event path location desc in
-  let<++> astate =
+  let ret = List.last args in
+  let insert ?flag ?store astate =
     let=* astate = forget_ordered_map_cache ~insertion:true path location this astate in
-    match returned_iterator path location event (List.last args) astate with
+    match returned_iterator ?flag path location event ret astate with
     | Some result ->
         let=* astate, ret_iter = result in
         let=* astate, elem = fresh_element path location this astate in
         let=* astate = write_inserted_into path location this elem args astate in
+        let astate = match store with Some store -> store elem astate | None -> astate in
         let=* astate =
           make_iterator ~has_token:false path location event this ret_iter elem astate
         in
@@ -884,7 +1067,38 @@ let node_insertion ~desc this args : model_no_non_disj =
         in
         Sat (Ok astate)
   in
-  astate
+  let to_results result =
+    let<++> astate = result in
+    astate
+  in
+  let stores =
+    match (stores_mapped_value container callee_procname, returned_iterator_shape ret) with
+    | Some `Always, Some _ ->
+        Some `Always
+    | Some `Unless_present, Some (`Pair _) ->
+        Some `Unless_present
+    | _ ->
+        None
+  in
+  match (stores, mapped_value_copy tenv path location event callee_procname args) with
+  | Some stores, Some copy -> (
+      let<*> astate, store = copy astate in
+      match (stores, store) with
+      | _, None ->
+          to_results (insert astate)
+      | `Always, Some store ->
+          to_results (insert ~store astate)
+      | `Unless_present, Some store ->
+          let astate, inserted = PulseArithmetic.absval_of_int astate IntLit.one in
+          if is_known_empty this astate then to_results (insert ~flag:inserted ~store astate)
+          else
+            let astate, found = PulseArithmetic.absval_of_int astate IntLit.zero in
+            (* the element found is what the model returned before: it stays last, where the
+               limit on disjuncts keeps it first *)
+            to_results (insert ~flag:inserted ~store astate)
+            @ to_results (insert ~flag:found astate) )
+  | _ ->
+      to_results (insert astate)
 
 
 let callee_desc callee_procname class_name =
@@ -1490,28 +1704,26 @@ let matchers : matcher list =
         $--> fun this pos ret_iter -> on_container (erase this pos ret_iter) )
       ; ( container_method ~f:is_node_based "insert"
         $ capt_arg_payload
-        $++$--> fun this args -> on_container (fun _ ~desc -> node_insertion ~desc this args) )
+        $++$--> fun this args -> on_container (node_insertion this args) )
       ; ( container_method ~f:is_map_like "emplace"
         $ capt_arg_payload
-        $++$--> fun this args -> on_container (fun _ ~desc -> node_insertion ~desc this args) )
+        $++$--> fun this args -> on_container (node_insertion this args) )
       ; ( container_method ~f:is_map_like "try_emplace"
         $ capt_arg_payload
-        $++$--> fun this args -> on_container (fun _ ~desc -> node_insertion ~desc this args) )
+        $++$--> fun this args -> on_container (node_insertion this args) )
       ; ( container_method ~f:is_map_like "insert_or_assign"
         $ capt_arg_payload
-        $++$--> fun this args -> on_container (fun _ ~desc -> node_insertion ~desc this args) )
+        $++$--> fun this args -> on_container (node_insertion this args) )
         (* the hint is an iterator, so it contributes no owner of its own *)
       ; ( container_method ~f:is_map_like "emplace_hint"
         $ capt_arg_payload
-        $++$--> fun this args -> on_container (fun _ ~desc -> node_insertion ~desc this args) )
+        $++$--> fun this args -> on_container (node_insertion this args) )
       ; ( container_method ~f:is_set_like "emplace"
         $ capt_arg_payload $+ capt_arg $+ capt_arg
-        $--> fun this value ret ->
-        on_container (fun _ ~desc -> node_insertion ~desc this [value; ret]) )
+        $--> fun this value ret -> on_container (node_insertion this [value; ret]) )
       ; ( container_method ~f:is_set_like "emplace_hint"
         $ capt_arg_payload $+ capt_arg $+ capt_arg $+ capt_arg
-        $--> fun this hint value ret ->
-        on_container (fun _ ~desc -> node_insertion ~desc this [hint; value; ret]) )
+        $--> fun this hint value ret -> on_container (node_insertion this [hint; value; ret]) )
       ; (container_method "clear" <>$ capt_arg_payload $--> fun this -> on_container (clear this))
       ; ( container_method "empty" <>$ capt_arg_payload
         $--> fun this -> on_container (fun _ ~desc -> Collection.empty ~desc this) )
