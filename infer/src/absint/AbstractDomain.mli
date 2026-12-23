@@ -34,6 +34,11 @@ module type Disjunct = sig
   (** [equal_fast x y] must imply [x <=> y]; it's a good idea for this function to be "fast", e.g.
       not depend on the size of its input *)
 
+  val absorb : kept:t -> t -> t
+  (** [absorb ~kept x], where [leq ~lhs:x ~rhs:kept], is the state kept in place of both: [kept],
+      less what [leq] ignores and the two do not share; [kept] itself (physically) when that is
+      nothing *)
+
   val is_normal : t -> bool
   (** test if the abstract state represents exactly concrete states *)
 

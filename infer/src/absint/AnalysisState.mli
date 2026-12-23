@@ -16,8 +16,13 @@ val get_node : unit -> Procdesc.Node.t option
 val get_remaining_disjuncts : unit -> int option
 (** Get number of remaining disjuncts in the transfer function for Pulse *)
 
-val set_instr : Sil.instr -> unit
-(** Set last instruction seen in symbolic execution *)
+val set_instr : index:int -> Sil.instr -> unit
+(** Set last instruction seen in symbolic execution, and its position among the instructions of its
+    node *)
+
+val get_instr_index : unit -> int option
+(** The position of the last instruction seen among the instructions of the last node seen, which
+    with the node identifies the instruction in its procedure *)
 
 val set_node : Procdesc.Node.t -> unit
 (** Set last node seen in symbolic execution *)

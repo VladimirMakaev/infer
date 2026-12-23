@@ -260,6 +260,13 @@ type t =
           source's fields, so there the source has no cells to mark, while its address is a value
           the pre already mentions. Carries no payload: it only ever suppresses a report, so it
           never appears in a trace. Appended to preserve existing ranks. *)
+  | UninitializedOrigin of string list
+      (** on an uninitialized cell: which unwritten value the cell holds, named where the procedure
+          created it by declaring a local variable or allocating a block (kind, instruction,
+          variable or block, fields). Implicit copies pass it on, so every report of that value
+          carries the same name, and the report writer can tell a repeated report of one value from
+          reports of different ones. Reads never name a value; writes and callee-left values remove
+          the name. Post-only and never in a summary. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -387,6 +394,14 @@ module Attributes : sig
   val get_uninitialized : t -> UninitializedTyp.t option
 
   val remove_uninitialized : t -> t
+
+  val get_uninitialized_origin : t -> string list option
+
+  val remove_uninitialized_origin : t -> t
+
+  val equal_ignoring_uninitialized_origin : t -> t -> bool
+  (** names of unwritten values are bookkeeping for reports: two states that differ only by them are
+      the same state *)
 
   val remove_initialized : t -> t
 

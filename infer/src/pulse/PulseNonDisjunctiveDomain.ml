@@ -1256,8 +1256,11 @@ module OverApproxDomain = struct
 
     let pp fmt pair = Pp.pair ~fst:AbductiveDomain.pp ~snd:PathContext.pp fmt pair
 
+    (* [AbductiveDomain.leq] ignores the names of unwritten values, which the join forgets where
+       the two states differ: until they agree, [rhs] is not kept in place of a join *)
     let leq ~lhs:(astate_lhs, _) ~rhs:(astate_rhs, _) =
       AbductiveDomain.leq ~lhs:astate_lhs ~rhs:astate_rhs
+      && phys_equal (AbductiveDomain.forget_unshared_origins ~kept:astate_rhs astate_lhs) astate_rhs
 
 
     let join = PulseJoin.join

@@ -1222,15 +1222,25 @@ let%expect_test "an infer-out of a build before target_v2 is refused, not read" 
   F.printf "this build's schema has [target_v2 BLOB]: %b@\n"
     (String.is_substring Database.schema_hum ~substring:", target_v2 BLOB )") ;
   let this_format =
+    Printf.sprintf "db_filename: %s\ndb_schema: %s\ncfg_format: %d\nresults_format: %d"
+      (ResultsDirEntryName.get_path ~results_dir:"infer-out" AnalysisDB)
+      Database.schema_hum Database.cfg_format_version Database.results_format_version
+  in
+  (* the same tables and procedure format, but analysis results written before they had a format
+     version: their error logs have another layout *)
+  let format_before_results_version =
     Printf.sprintf "db_filename: %s\ndb_schema: %s\ncfg_format: %d"
       (ResultsDirEntryName.get_path ~results_dir:"infer-out" AnalysisDB)
       Database.schema_hum Database.cfg_format_version
   in
+  F.printf "infer-out analysed before the results format: %s@\n"
+    (verdict format_before_results_version) ;
   F.printf "this build's infer-out: %s@\n" (verdict this_format) ;
   [%expect
     {|
     previous build's infer-out: refused: Incompatible formats: found
     the previous schema has [target BLOB]: true
     this build's schema has [target_v2 BLOB]: true
+    infer-out analysed before the results format: refused: Incompatible formats: found
     this build's infer-out: read
     |}]

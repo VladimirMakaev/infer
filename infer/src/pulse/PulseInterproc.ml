@@ -1669,8 +1669,12 @@ let check_all_valid path ~source_actuals call_state =
           |> Result.map_error ~f:(fun typ ->
               L.d_printfln ~color:Red "ERROR: caller's %a is uninitialized!" AbstractValue.pp
                 addr_caller ;
+              let origin =
+                PulseOperations.reported_uninitialized_value_name typ addr_caller astate
+              in
               AccessResult.ReportableError
-                { diagnostic= ReadUninitialized {typ; calling_context= []; trace= access_trace}
+                { diagnostic=
+                    ReadUninitialized {typ; calling_context= []; trace= access_trace; origin}
                 ; astate } ) )
 
 

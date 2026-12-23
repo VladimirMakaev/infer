@@ -15,6 +15,7 @@ type 'a log_result =
   -> ?suggestion:string
   -> ?identity:string
   -> ?dedup_key:string list
+  -> ?origin:string list
   -> Checker.t
   -> IssueType.t
   -> string
@@ -95,16 +96,16 @@ module Suppression = struct
 end
 
 let log_issue_from_errlog ?severity_override err_log ~loc ~node ~session ~ltr ~access ~extras
-    ?autofix ?dedup_key checker (issue_to_report : IssueToReport.t) =
+    ?autofix ?dedup_key ?origin checker (issue_to_report : IssueToReport.t) =
   let issue_type = issue_to_report.issue_type in
   if (not Config.filtering) (* no-filtering takes priority *) || issue_type.IssueType.enabled then
     Errlog.log_issue ?severity_override err_log ~loc ~node ~session ~ltr ~access ~extras ?autofix
-      ?dedup_key checker issue_to_report
+      ?dedup_key ?origin checker issue_to_report
   else false
 
 
 let log_issue_from_summary ?severity_override proc_desc err_log ~node ~session ~loc ~ltr ?extras
-    ?autofix ?dedup_key checker exn =
+    ?autofix ?dedup_key ?origin checker exn =
   let procname = Procdesc.get_proc_name proc_desc in
   let issue_type = exn.IssueToReport.issue_type in
   let is_java_generated_method =
@@ -138,7 +139,7 @@ let log_issue_from_summary ?severity_override proc_desc err_log ~node ~session ~
     false )
   else
     log_issue_from_errlog ?severity_override err_log ~loc ~node ~session ~ltr ~access:None ~extras
-      ?autofix ?dedup_key checker exn
+      ?autofix ?dedup_key ?origin checker exn
 
 
 let mk_issue_to_report ?suggestion ?identity issue_type error_message =
@@ -148,17 +149,17 @@ let mk_issue_to_report ?suggestion ?identity issue_type error_message =
 
 
 let log_issue_from_summary_simplified ?severity_override proc_desc err_log ~loc ?(ltr = []) ?extras
-    ?autofix ?suggestion ?identity ?dedup_key checker issue_type error_message =
+    ?autofix ?suggestion ?identity ?dedup_key ?origin checker issue_type error_message =
   let issue_to_report = mk_issue_to_report issue_type error_message ?suggestion ?identity in
   let node : Errlog.node =
     match AnalysisState.get_node () with None -> UnknownNode | Some node -> BackendNode {node}
   in
   log_issue_from_summary ?severity_override proc_desc err_log ~node ~session:0 ~loc ~ltr ?extras
-    ?autofix ?dedup_key checker issue_to_report
+    ?autofix ?dedup_key ?origin checker issue_to_report
 
 
 let log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?autofix ?suggestion
-    ?identity ?dedup_key checker issue_type error_message =
+    ?identity ?dedup_key ?origin checker issue_type error_message =
   let ltr =
     Option.map ltr ~f:(fun default ->
         Option.value_map ~default loc_instantiated ~f:(fun loc_instantiated ->
@@ -166,14 +167,14 @@ let log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?au
             let tags = [] in
             Errlog.make_trace_element depth loc_instantiated "first instantiated at" tags :: default ) )
   in
-  log_issue_from_summary_simplified proc_desc err_log ~loc ?ltr ?extras ?autofix ?dedup_key checker
-    issue_type error_message ?suggestion ?identity
+  log_issue_from_summary_simplified proc_desc err_log ~loc ?ltr ?extras ?autofix ?dedup_key ?origin
+    checker issue_type error_message ?suggestion ?identity
 
 
 let log_issue proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?autofix ?suggestion ?identity
-    ?dedup_key checker issue_type error_message =
+    ?dedup_key ?origin checker issue_type error_message =
   log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?autofix ?suggestion
-    ?identity ?dedup_key checker issue_type error_message
+    ?identity ?dedup_key ?origin checker issue_type error_message
   |> ignore
 
 

@@ -494,10 +494,14 @@ let do_report {InterproceduralAnalysis.tenv; proc_desc; err_log} ~is_suppressed 
             extra_trace ltr )
     in
     let dedup_key = Option.map leak ~f:dedup_key_of_leak in
+    (* which unwritten value an uninitialized read reads, for the report writer to tell a repeated
+       report of one value, shown earlier, from reports of different ones; a suppressed report
+       never gets here *)
+    let origin = match diagnostic with ReadUninitialized {origin; _} -> origin | _ -> None in
     let emit () =
       L.d_printfln ~color:Red "Reporting issue: %a: %s" IssueType.pp issue_type message ;
       Reporting.log_issue_recorded proc_desc err_log ~loc ?loc_instantiated ~ltr ~extras ~autofix
-        ?suggestion ?identity ?dedup_key Pulse issue_type message
+        ?suggestion ?identity ?dedup_key ?origin Pulse issue_type message
     in
     match leak with
     | Some leak ->

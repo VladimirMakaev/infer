@@ -65,6 +65,118 @@ let is_volatile_excused_constant history volatile_access (invalidation : Invalid
       false
 
 
+(* The ids of the nodes on a cycle of the CFG, over normal and exceptional edges: the nodes that can
+   run more than once in one call. Tarjan's strongly connected components, with an explicit stack so
+   that a long procedure cannot overflow the call stack. *)
+let nodes_on_cycles proc_desc =
+  let succs node = Procdesc.Node.get_succs node @ Procdesc.Node.get_exn node in
+  let index = Procdesc.NodeHash.create 64 in
+  let low = Procdesc.NodeHash.create 64 in
+  let on_stack = Procdesc.NodeHash.create 64 in
+  let stack = ref [] in
+  let counter = ref 0 in
+  let on_cycles = ref Procdesc.IdSet.empty in
+  let low_of node = Procdesc.NodeHash.find low node in
+  let lower node value = Procdesc.NodeHash.replace low node (min (low_of node) value) in
+  let enter node =
+    Procdesc.NodeHash.replace index node !counter ;
+    Procdesc.NodeHash.replace low node !counter ;
+    incr counter ;
+    stack := node :: !stack ;
+    Procdesc.NodeHash.replace on_stack node () ;
+    (node, succs node)
+  in
+  let rec pop_component node component =
+    match !stack with
+    | [] ->
+        component
+    | member :: below ->
+        stack := below ;
+        Procdesc.NodeHash.remove on_stack member ;
+        if Procdesc.Node.equal member node then member :: component
+        else pop_component node (member :: component)
+  in
+  let rec walk = function
+    | [] ->
+        ()
+    | (node, succ :: succs_left) :: frames -> (
+      match Procdesc.NodeHash.find_opt index succ with
+      | None ->
+          walk (enter succ :: (node, succs_left) :: frames)
+      | Some succ_index ->
+          if Procdesc.NodeHash.mem on_stack succ then lower node succ_index ;
+          walk ((node, succs_left) :: frames) )
+    | (node, []) :: frames ->
+        ( if Int.equal (low_of node) (Procdesc.NodeHash.find index node) then
+            match pop_component node [] with
+            | [single] when not (List.mem (succs single) single ~equal:Procdesc.Node.equal) ->
+                ()
+            | component ->
+                List.iter component ~f:(fun member ->
+                    on_cycles := Procdesc.IdSet.add (Procdesc.Node.get_id member) !on_cycles ) ) ;
+        Option.iter (List.hd frames) ~f:(fun (parent, _) -> lower parent (low_of node)) ;
+        walk frames
+  in
+  Procdesc.iter_nodes
+    (fun node -> if not (Procdesc.NodeHash.mem index node) then walk [enter node])
+    proc_desc ;
+  !on_cycles
+
+
+(* [None] outside the analysis of a procedure: then no value is named *)
+let nodes_on_cycles_dls = DLS.new_key (fun () -> None)
+
+let () =
+  if Config.is_checker_enabled Pulse then
+    AnalysisGlobalState.register_dls_with_proc_desc_and_tenv nodes_on_cycles_dls
+      ~init:(fun proc_desc _ -> Some (lazy (nodes_on_cycles proc_desc)) )
+
+
+(* The name an unwritten value gets where the procedure creates it
+   ([Attribute.UninitializedOrigin]): what created it (the declaration of a local variable or an
+   allocation), at which instruction of the procedure (its node and its position there), the
+   variable or the allocated block, then the fields below it, kept apart rather than joined so that
+   no two names can spell each other.
+
+   Only creation names a value. A copy carries the name of its source and a read names nothing, so
+   different values that reach one cell, from two branches or from a callee, never get one name.
+   Values that a callee leaves uninitialized stay unnamed, and an unnamed value is never taken for
+   another one.
+
+   The instruction must also run at most once per call, so that its name stands for one value on
+   each path: an instruction on a cycle of the CFG creates a new unwritten value on each turn of the
+   loop, and would give two of them one name. *)
+let name_unwritten_value created ~fields =
+  let open IOption.Let_syntax in
+  let* node = AnalysisState.get_node () in
+  let* on_cycles = DLS.get nodes_on_cycles_dls in
+  let* () =
+    if Procdesc.IdSet.mem (Procdesc.Node.get_id node) (Lazy.force on_cycles) then None else Some ()
+  in
+  let+ index = AnalysisState.get_instr_index () in
+  let kind, created =
+    match created with
+    | `LocalDecl pvar ->
+        ( "decl"
+        , Yojson.Safe.to_string
+            (DecompilerExpr.yojson_of_source_expr (DecompilerExpr.PVar pvar, [])) )
+    | `Malloc ->
+        ("alloc", "block")
+  in
+  kind
+  :: F.sprintf "node %d" (Procdesc.Node.get_id node :> int)
+  :: F.sprintf "instruction %d" index :: created
+  :: List.map fields ~f:Fieldname.to_full_string
+
+
+let reported_uninitialized_value_name (typ : Attribute.UninitializedTyp.t) address astate =
+  match typ with
+  | Value ->
+      AddressAttributes.get_uninitialized_origin address astate
+  | Array _ | Const _ | DictMissingKey _ ->
+      None
+
+
 let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = false) access_mode
     location (address, history) astate =
   let access_trace = Trace.Immediate {location; history} in
@@ -137,9 +249,10 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
   | Read ->
       AddressAttributes.check_initialized path access_trace address astate
       |> Result.map_error ~f:(fun typ ->
+          let origin = reported_uninitialized_value_name typ address astate in
           ReportableError
             { diagnostic=
-                Diagnostic.ReadUninitialized {typ; calling_context= []; trace= access_trace}
+                Diagnostic.ReadUninitialized {typ; calling_context= []; trace= access_trace; origin}
             ; astate } )
       |> AccessResult.of_result_f path ~f:(fun _ ->
           (* do not report further uninitialized reads errors on this value *)
@@ -960,7 +1073,9 @@ let realloc_pvar tenv ({PathContext.timestamp} as path) ~set_uninitialized pvar 
   let vo = ValueOrigin.Unknown (addr, hist) in
   let astate = Stack.add (Var.of_pvar pvar) vo astate in
   if set_uninitialized then
-    AddressAttributes.set_uninitialized tenv path
+    AddressAttributes.set_uninitialized
+      ~name:(name_unwritten_value (`LocalDecl pvar))
+      tenv path
       (`LocalDecl (pvar, Some (addr, hist)))
       typ location astate
   else astate
@@ -1148,7 +1263,10 @@ let add_dict_read_const_key timestamp trace address key astate =
   else if AddressAttributes.is_dict_contain_const_keys address astate then
     let diagnostic =
       Diagnostic.ReadUninitialized
-        {typ= DictMissingKey {dict= Decompiler.find address astate; key}; calling_context= []; trace}
+        { typ= DictMissingKey {dict= Decompiler.find address astate; key}
+        ; calling_context= []
+        ; trace
+        ; origin= None }
     in
     Recoverable (astate, [ReportableError {astate; diagnostic}])
   else Ok (AddressAttributes.add_dict_read_const_key timestamp trace address key astate)

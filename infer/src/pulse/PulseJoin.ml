@@ -213,6 +213,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | AbsentFromContainer
   | AddressOfAllocatedBlock
   | CopiedSomewhereUnseen
+  (* the other branch's cell holds a value with another name, or none: name neither *)
+  | UninitializedOrigin _
   | AlwaysReachable
   (* maybe we want to be more forgiving, at least we get a closure to call even if it comes from
      just one branch? *)
@@ -410,6 +412,11 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       Some (TaintSanitized sanitizers)
   | Uninitialized t1, Uninitialized t2 ->
       if Attribute.UninitializedTyp.equal t1 t2 then Some attr1 else None
+  | UninitializedOrigin origin1, UninitializedOrigin origin2 ->
+      (* both branches hold the same unwritten value only if it has the same name on both
+         ([join_attribute] keeps equal attributes before getting here); different values joined
+         at one cell are named neither, so no report of the joined cell is taken for a repeat *)
+      if [%equal: string list] origin1 origin2 then Some attr1 else None
   | FileDescriptorOwnershipTransferred _, FileDescriptorOwnershipTransferred _
   | OwnershipTransferred _, OwnershipTransferred _
   | UnknownEffect _, UnknownEffect _ ->

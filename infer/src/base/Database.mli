@@ -21,6 +21,9 @@ val schema_hum : string
 val cfg_format_version : int
 (** version of the layout of the procedure descriptions stored in the procedures table *)
 
+val results_format_version : int
+(** version of the layout of the analysis results stored in the specs and issue logs tables *)
+
 val create_tables : ?prefix:string -> Sqlite3.db -> id -> unit
 
 val get_database : id -> Sqlite3.db

@@ -280,13 +280,31 @@ let make_suitable_for_post_summary = map_attributes ~f:Attributes.make_suitable_
 
 let remove_all_taint_related_attrs = map_attributes ~f:Attributes.remove_all_taint_related
 
+(* the name of the unwritten value goes with the value: one update removes both *)
 let initialize address memory =
-  add_one address Initialized memory |> remove_attribute Attributes.remove_uninitialized address
+  add_one address Initialized memory
+  |> remove_attribute
+       (fun attrs -> Attributes.remove_uninitialized attrs |> Attributes.remove_uninitialized_origin)
+       address
 
 
+(* a new unwritten value, which nothing has named yet *)
 let uninitialize address typ memory =
-  remove_attribute Attributes.remove_initialized address memory
+  remove_attribute
+    (fun attrs -> Attributes.remove_initialized attrs |> Attributes.remove_uninitialized_origin)
+    address memory
   |> add_one address (Uninitialized typ)
+
+
+let get_uninitialized_origin = get_attribute Attributes.get_uninitialized_origin
+
+let set_uninitialized_origin address origin memory =
+  remove_attribute Attributes.remove_uninitialized_origin address memory
+  |> add_one address (UninitializedOrigin origin)
+
+
+let remove_uninitialized_origin address memory =
+  remove_attribute Attributes.remove_uninitialized_origin address memory
 
 
 let get_allocation = get_attribute Attributes.get_allocation
@@ -603,6 +621,12 @@ module type S = sig
   val initialize : key -> t -> t
 
   val uninitialize : key -> Attribute.UninitializedTyp.t -> t -> t
+
+  val get_uninitialized_origin : key -> t -> string list option
+
+  val set_uninitialized_origin : key -> string list -> t -> t
+
+  val remove_uninitialized_origin : key -> t -> t
 
   val get_address_of_stack_variable : key -> t -> (Var.t * Location.t * ValueHistory.t) option
 

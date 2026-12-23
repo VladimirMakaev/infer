@@ -17,6 +17,8 @@ let leq ~lhs:_ ~rhs:_ = true
 (** see [leq] *)
 let equal_fast _ _ = true
 
+let absorb ~kept _ = kept
+
 let join {timestamp= ts1; is_non_disj= nd1} {timestamp= ts2; is_non_disj= nd2} =
   {timestamp= Timestamp.max ts1 ts2; is_non_disj= nd1 || nd2}
 

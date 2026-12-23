@@ -84,6 +84,12 @@ let issues_schema prefix =
     a cached capture keeps no run state. *)
 let cfg_format_version = 2
 
+(** The analysis results (the report summaries and issue logs, error logs among them) are written
+    with [Marshal] too. Change this when their layout changes, so that a results directory analysed
+    before is rejected by the run-state check, and an analysis database written before is not
+    merged, instead of being misread. Every analysis database stores it as its [user_version]. *)
+let results_format_version = 1
+
 let schema_hum =
   String.concat ~sep:";\n"
     [procedures_schema ""; source_files_schema ""; specs_schema ""; issues_schema ""]
@@ -156,7 +162,8 @@ let create_db location id =
       SqliteUtils.exec db ~log:"capture format"
         ~stmt:(Printf.sprintf "PRAGMA user_version=%d" cfg_format_version)
   | AnalysisDatabase ->
-      () ) ;
+      SqliteUtils.exec db ~log:"results format"
+        ~stmt:(Printf.sprintf "PRAGMA user_version=%d" results_format_version) ) ;
   (* This should be the default but better be sure, otherwise we cannot access the database concurrently. This has to happen before setting WAL mode. *)
   SqliteUtils.exec db ~log:"locking mode=NORMAL" ~stmt:"PRAGMA locking_mode=NORMAL" ;
   ( match Config.sqlite_vfs with

@@ -257,10 +257,29 @@ module Implementation : DBWriterS.S = struct
                   main.issue_log >= sub.issue_log
               |}
     in
+    (* the results are copied as they are, so results written with another layout of them must not
+       be merged: they would be misread *)
+    let check_results_format ~db_file results_dir =
+      let db = Database.get_database AnalysisDatabase in
+      let log = Printf.sprintf "reading the results format of database '%s'" db_file in
+      let stmt = Sqlite3.prepare db "PRAGMA attached.user_version" in
+      match SqliteUtils.result_single_column_option db ~log stmt with
+      | Some (Sqlite3.Data.INT n)
+        when Int.equal (Int64.to_int_exn n) Database.results_format_version ->
+          ()
+      | found ->
+          L.die UserError
+            "The results in %s were written with results format %s, but this infer reads format \
+             %d; analyse them again with this infer before merging them.@\n"
+            results_dir
+            (Option.value_map found ~default:"unknown" ~f:Sqlite3.Data.to_string_debug)
+            Database.results_format_version
+    in
     let main_db = Database.get_database AnalysisDatabase in
     List.iter infer_outs ~f:(fun results_dir ->
         let db_file = ResultsDirEntryName.get_path ~results_dir AnalysisDB in
         SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+            check_results_format ~db_file results_dir ;
             merge_procedures_table ~db:AnalysisDatabase ~to_db:"main" ~db_file ;
             merge_specs_table ~db_file ;
             merge_issues_table ~db_file ) )

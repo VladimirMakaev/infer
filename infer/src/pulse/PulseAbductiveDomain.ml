@@ -1550,8 +1550,10 @@ module Internal = struct
           | Some _, None | None, Some _ ->
               NotIsomorphic
           | Some (edges_lhs, attrs_lhs), Some (edges_rhs, attrs_rhs) ->
-              (* continue the comparison recursively on all edges and attributes *)
-              if Attributes.equal attrs_rhs attrs_lhs then
+              (* continue the comparison recursively on all edges and attributes; which state is
+                 kept does not depend on the names of unwritten values, nor does the number of
+                 states kept *)
+              if Attributes.equal_ignoring_uninitialized_origin attrs_rhs attrs_lhs then
                 let bindings_lhs = RawMemory.Edges.bindings edges_lhs in
                 let bindings_rhs = RawMemory.Edges.bindings edges_rhs in
                 isograph_map_edges ~astate_lhs ~lhs ~edges_lhs:bindings_lhs ~astate_rhs ~rhs
@@ -1894,7 +1896,7 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(visited = Pointer
   match typ.Typ.desc with
   | Tint _ | Tfloat _ | Tptr _ ->
       let astate, addr_hist = get_pointer_target timestamp src location astate in
-      f addr_hist astate
+      f ~fields:fields_prefix addr_hist astate
   | Tstruct typ_name when not (filter_name typ_name) ->
       astate
   | Tstruct name -> (
@@ -1953,7 +1955,7 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(visited = Pointer
       astate
 
 
-let set_uninitialized tenv timestamp src typ location astate =
+let set_uninitialized ?(name = fun ~fields:_ -> None) tenv timestamp src typ location astate =
   let filter_name (typ_name : Typ.name) =
     match typ_name with
     | CUnion _ | CppClass {is_union= true} ->
@@ -1985,7 +1987,13 @@ let set_uninitialized tenv timestamp src typ location astate =
       |> SafeAttributes.add_one (fst default) (Uninitialized (Array length))
   | _ ->
       fold_pointer_targets tenv timestamp src typ location astate ~filter_name ~filter_struct
-        ~f:(fun (addr, _) astate -> SafeAttributes.add_one addr (Uninitialized Value) astate )
+        ~f:(fun ~fields (addr, _) astate ->
+          let astate = SafeAttributes.add_one addr (Uninitialized Value) astate in
+          match name ~fields:(RevList.to_list fields) with
+          | None ->
+              astate
+          | Some origin ->
+              SafeAttributes.add_one addr (UninitializedOrigin origin) astate )
 
 
 let initialize_array_after_store ?(initialize_backing = true) ~tenv ~element_typ ~get_struct_name
@@ -2078,7 +2086,7 @@ let fold_pointer_targets ?filter_name ?filter_field ?abduce tenv path src typ lo
   fold_pointer_targets tenv path.PathContext.timestamp
     (canon_pointer_source' astate src)
     typ location ?filter_name ?filter_field ?abduce
-    ~f:(fun addr_hist astate -> f (downcast_fst addr_hist) astate)
+    ~f:(fun ~fields:_ addr_hist astate -> f (downcast_fst addr_hist) astate)
     astate
 
 
@@ -2273,6 +2281,49 @@ let leq ~lhs ~rhs =
            ~lhs:(lhs.post :> BaseDomain.t)
            ~astate_rhs:rhs
            ~rhs:(rhs.post :> BaseDomain.t)
+
+
+let forget_unshared_origins ~kept:rhs lhs =
+  let has_origin astate =
+    BaseAddressAttributes.fold
+      (fun _ attrs found -> found || Option.is_some (Attributes.get_uninitialized_origin attrs))
+      (astate.post :> base_domain).attrs false
+  in
+  if phys_equal lhs rhs || not (has_origin rhs) then rhs
+  else
+    let origin astate addr =
+      SafeAttributes.find_opt `Post addr astate
+      |> Option.bind ~f:Attributes.get_uninitialized_origin
+    in
+    (* the same comparison as [leq], for its mapping from the cells of [rhs] to those of [lhs] *)
+    match
+      GraphComparison.isograph_map GraphComparison.empty_mapping ~astate_lhs:lhs
+        ~lhs:(lhs.pre :> BaseDomain.t)
+        ~astate_rhs:rhs
+        ~rhs:(rhs.pre :> BaseDomain.t)
+    with
+    | NotIsomorphic ->
+        rhs
+    | IsomorphicUpTo foot_mapping -> (
+      match
+        GraphComparison.isograph_map foot_mapping ~astate_lhs:lhs
+          ~lhs:(lhs.post :> BaseDomain.t)
+          ~astate_rhs:rhs
+          ~rhs:(rhs.post :> BaseDomain.t)
+      with
+      | NotIsomorphic ->
+          rhs
+      | IsomorphicUpTo {GraphComparison.rhs_to_lhs; _} ->
+          GraphComparison.AddressMap.fold
+            (fun addr_rhs addr_lhs kept ->
+              match origin rhs addr_rhs with
+              | Some name
+                when not (Option.exists (origin lhs addr_lhs) ~f:([%equal: string list] name)) ->
+                  SafeAttributes.map_post_attrs kept
+                    ~f:(BaseAddressAttributes.remove_uninitialized_origin addr_rhs)
+              | _ ->
+                  kept )
+            rhs_to_lhs rhs )
 
 
 let get_unreachable_attributes astate =
@@ -3453,9 +3504,30 @@ module AddressAttributes = struct
     SafeAttributes.uninitialize (CanonValue.canon' astate v) typ astate
 
 
-  let set_uninitialized tenv {PathContext.timestamp} src typ location astate =
+  let get_uninitialized_origin v astate =
+    SafeAttributes.find_opt `Post (CanonValue.canon' astate v) astate
+    |> Option.bind ~f:Attributes.get_uninitialized_origin
+
+
+  let set_origin v origin astate =
+    SafeAttributes.map_post_attrs astate
+      ~f:(BaseAddressAttributes.set_uninitialized_origin v origin)
+
+
+  let copy_uninitialized ~src ~dst (typ : Attribute.UninitializedTyp.t) astate =
+    match typ with
+    | Value -> (
+        let origin = get_uninitialized_origin src astate in
+        let dst = CanonValue.canon' astate dst in
+        let astate = SafeAttributes.uninitialize dst typ astate in
+        match origin with None -> astate | Some origin -> set_origin dst origin astate )
+    | Array _ | Const _ | DictMissingKey _ ->
+        uninitialize dst typ astate
+
+
+  let set_uninitialized ~name tenv {PathContext.timestamp} src typ location astate =
     if Language.curr_language_is Clang then
-      set_uninitialized tenv timestamp (canon_pointer_source' astate src) typ location astate
+      set_uninitialized ~name tenv timestamp (canon_pointer_source' astate src) typ location astate
     else astate
 
 

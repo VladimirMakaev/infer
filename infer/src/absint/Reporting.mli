@@ -17,6 +17,7 @@ type 'a log_result =
   -> ?suggestion:string
   -> ?identity:string
   -> ?dedup_key:string list
+  -> ?origin:string list
   -> Checker.t
   -> IssueType.t
   -> string

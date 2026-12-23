@@ -244,6 +244,19 @@ let equal_fast exec_state1 exec_state2 =
       false
 
 
+(* [leq] ignores the names of unwritten values; a stopped state reports nothing more *)
+let absorb ~kept exec_state =
+  match (kept, exec_state) with
+  | ContinueProgram kept_astate, ContinueProgram astate ->
+      let kept_astate' = AbductiveDomain.forget_unshared_origins ~kept:kept_astate astate in
+      if phys_equal kept_astate kept_astate' then kept else ContinueProgram kept_astate'
+  | ExceptionRaised kept_astate, ExceptionRaised astate ->
+      let kept_astate' = AbductiveDomain.forget_unshared_origins ~kept:kept_astate astate in
+      if phys_equal kept_astate kept_astate' then kept else ExceptionRaised kept_astate'
+  | _ ->
+      kept
+
+
 let is_normal (exec_state : t) : bool =
   match exec_state with ExceptionRaised _ -> false | _ -> true
 

@@ -24,6 +24,8 @@ module DisjDomain = struct
 
   let equal_fast l1 l2 = equal l1 l2
 
+  let absorb ~kept _ = kept
+
   let is_normal _ = true
 
   let is_exceptional _ = false

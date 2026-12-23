@@ -64,7 +64,11 @@ module ReadUninitialized : sig
               common prefix to the traces in the record *)
     ; trace: Trace.t
           (** assuming we are in the calling context, the trace leads to read of the uninitialized
-              value *) }
+              value *)
+    ; origin: string list option
+          (** the name of the unwritten value that is read ([Attribute.UninitializedOrigin]), so
+              that the report writer can tell a repeated report of one value from reports of
+              different ones; not part of the message, and ignored by [compare] and [equal] *) }
   [@@deriving compare, equal, yojson_of]
 end
 

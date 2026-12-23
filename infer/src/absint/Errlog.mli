@@ -39,6 +39,16 @@ type err_key = private
   {severity: IssueType.severity; issue_type: IssueType.t; err_desc: Localise.error_desc}
 [@@deriving compare]
 
+(** The values an entry reports, for the checkers that name them *)
+type origin = private
+  { shown: string list option  (** the value the trace of the entry shows, when it names one *)
+  ; values: string list list
+        (** the values of every report the entry stands for: [shown], then those of the reports
+            merged into it *)
+  ; protected: bool
+        (** the entry names a value, but a report merged into it named none, or was made at another
+            node or in another procedure: the entry is never dropped *) }
+
 (** Data associated to a specific error *)
 type err_data = private
   { node_id: int
@@ -56,8 +66,16 @@ type err_data = private
             carrying an equal key are collapsed into one when the report is written. The parts of
             the key are kept apart as a list rather than joined into one string, so that no part can
             spell out the join of two others. Internal bookkeeping, never written to report.json. *)
-  }
+  ; origin: origin
+        (** Which values this entry reports, when a checker names them so that a later report of a
+            value shown earlier can be dropped (see [JsonReports]). Internal bookkeeping, never
+            written to report.json. *) }
 [@@deriving compare]
+
+val absorb : same_procedure:bool -> err_data -> err_data -> err_data
+(** [absorb ~same_procedure kept absorbed]: [kept], whose trace stays the one shown, also stands for
+    the report [absorbed], merged into it; [same_procedure] says whether that report was made in the
+    procedure of [kept]. Physically [kept] when that adds nothing. *)
 
 (** Type of the error log *)
 type t
@@ -98,12 +116,14 @@ val log_issue :
   -> extras:Jsonbug_t.extra option
   -> ?autofix:Jsonbug_j.autofix list
   -> ?dedup_key:string list
+  -> ?origin:string list
   -> Checker.t
   -> IssueToReport.t
   -> bool
 (** Record an issue, and say whether it was really recorded. It is not when the issue is hidden, and
     not when the log already holds an issue with the same severity, type and message: those are
-    keyed together, so two findings that read the same become one entry. *)
+    keyed together, so two findings that read the same become one entry, which then also stands for
+    the one not recorded (see [absorb]). [origin] names the value the issue reports. *)
 
 val merge : into:t -> t -> [`Modified | `Intact]
 

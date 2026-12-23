@@ -45,11 +45,35 @@ type t_ignore_duplicates = t =
      two different instantiations of the same template. We don't want to spam users by reporting
      identical warning on the same line. Accomplish this by sorting without regard to procname, then
      de-duplicating. *)
+(* [deduped] keeps one issue of each group of [issues] equal by [compare], in order: the one kept
+   also stands for the reports of the others, which nothing will show ([Errlog.absorb]) *)
+let keep_origins ~compare issues deduped =
+  let names_no_value {err_data} =
+    Option.is_none err_data.Errlog.origin.shown && List.is_empty err_data.Errlog.origin.values
+  in
+  if List.for_all issues ~f:names_no_value then deduped
+  else
+    let groups =
+      List.sort ~compare issues
+      |> List.group ~break:(fun issue1 issue2 -> compare issue1 issue2 <> 0)
+    in
+    List.map2_exn deduped groups ~f:(fun kept group ->
+        let err_data =
+          List.fold group ~init:kept.err_data ~f:(fun err_data other ->
+              if phys_equal other kept then err_data
+              else
+                Errlog.absorb
+                  ~same_procedure:(Procname.equal kept.proc_name other.proc_name)
+                  err_data other.err_data )
+        in
+        if phys_equal err_data kept.err_data then kept else {kept with err_data} )
+
+
 let sort_filter_issues issues =
   let issues' =
     (* FIXME(T54950303) replace use of filtering with deduplicate *)
     let compare = if Config.filtering then compare_t_ignore_duplicates else compare in
-    List.dedup_and_sort ~compare issues
+    List.dedup_and_sort ~compare issues |> keep_origins ~compare issues
   in
   ( if Config.developer_mode then
       let num_pruned_issues = List.length issues - List.length issues' in

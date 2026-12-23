@@ -55,6 +55,20 @@ type node =
 type err_key = {severity: IssueType.severity; issue_type: IssueType.t; err_desc: Localise.error_desc}
 [@@deriving compare]
 
+type origin =
+  { shown: string list option
+        (* the value the trace of this entry shows, when the report that made it named one *)
+  ; values: string list list
+        (* the values of every report this entry stands for: [shown], then those of the reports
+           merged into it *)
+  ; protected: bool
+        (* the entry names a value, but a report merged into it named none, or was made at another
+           node or in another procedure: where that report was made cannot be checked, so the entry
+           is never dropped *)
+  }
+
+let no_origin = {shown= None; values= []; protected= false}
+
 (** Data associated to a specific error *)
 type err_data =
   { node_id: int
@@ -75,7 +89,37 @@ type err_data =
            keys an entry on its message. Entries that carry an equal key are collapsed when the
            report is written. This field is deliberately NOT part of [extras]: it is internal
            bookkeeping and is never written to report.json. *)
+  ; origin: origin
+        (* Which values this entry reports, when the checker names them. The log keeps one entry per
+           message and location however many paths reported there, so an entry stands for the
+           values of all of them, and the report writer drops an entry only when other entries show
+           each of these values (JsonReports). Internal bookkeeping, never written to report.json. *)
   }
+
+(* [kept] stays, with its trace, and now also stands for the report [absorbed]. Physically unchanged
+   when that adds nothing. *)
+let absorb ~same_procedure kept absorbed =
+  if phys_equal kept absorbed && same_procedure then kept
+  else
+    let {shown; values; protected} = kept.origin in
+    let protected =
+      protected || absorbed.origin.protected
+      || Option.is_some shown
+         && ( Option.is_none absorbed.origin.shown
+            || (not same_procedure)
+            || not (Int.equal kept.node_id absorbed.node_id) )
+    in
+    let fresh =
+      List.fold absorbed.origin.values ~init:[] ~f:(fun fresh value ->
+          if
+            List.mem values value ~equal:[%equal: string list]
+            || List.mem fresh value ~equal:[%equal: string list]
+          then fresh
+          else value :: fresh )
+    in
+    if Bool.equal protected kept.origin.protected && List.is_empty fresh then kept
+    else {kept with origin= {shown; values= values @ List.rev fresh; protected}}
+
 
 let compare_err_data =
   let compare_err_data_by_location err_data1 err_data2 =
@@ -177,18 +221,36 @@ let pp_html source path_to_root fmt (errlog : t) =
   List.iter IssueType.all_of_severity ~f:pp
 
 
+(* [kept] holds one entry for each entry of [new_eds] and of [current_eds], the one of the two that
+   is kept where both have one; the entry kept also stands for the report of the other, which
+   nothing will show *)
+let keep_origins kept ~new_eds ~current_eds =
+  ErrDataSet.fold
+    (fun new_ed kept ->
+      match (ErrDataSet.find_opt new_ed current_eds, ErrDataSet.find_opt new_ed kept) with
+      | Some current_ed, Some kept_ed ->
+          let absorbed = if phys_equal kept_ed new_ed then current_ed else new_ed in
+          let kept_ed' = absorb ~same_procedure:true kept_ed absorbed in
+          if phys_equal kept_ed' kept_ed then kept
+          else ErrDataSet.add kept_ed' (ErrDataSet.remove kept_ed kept)
+      | _ ->
+          kept )
+    new_eds kept
+
+
 (** Add an error description to the error log unless there is one already at the same location (or
     with the same trace, depending on Config.deduplicate_by); return true if added *)
 let add_issue tbl err_key (err_datas : ErrDataSet.t) : bool =
-  try
-    let current_eds = ErrLogHash.find tbl err_key in
-    if ErrDataSet.subset err_datas current_eds then false
-    else (
-      ErrLogHash.replace tbl err_key (ErrDataSet.union err_datas current_eds) ;
-      true )
-  with Stdlib.Not_found | Not_found_s _ ->
-    ErrLogHash.add tbl err_key err_datas ;
-    true
+  match ErrLogHash.find_opt tbl err_key with
+  | None ->
+      ErrLogHash.add tbl err_key err_datas ;
+      true
+  | Some current_eds ->
+      let added = not (ErrDataSet.subset err_datas current_eds) in
+      let kept = if added then ErrDataSet.union err_datas current_eds else current_eds in
+      let kept = keep_origins kept ~new_eds:err_datas ~current_eds in
+      if not (phys_equal kept current_eds) then ErrLogHash.replace tbl err_key kept ;
+      added
 
 
 (** Update an old error log with a new one *)
@@ -197,7 +259,7 @@ let update errlog_old errlog_new =
 
 
 let log_issue ?severity_override err_log ~loc ~node ~session ~ltr ~access ~extras ?(autofix = [])
-    ?dedup_key checker (error : IssueToReport.t) =
+    ?dedup_key ?origin checker (error : IssueToReport.t) =
   if not (IssueType.checker_can_report checker error.issue_type) then
     L.die InternalError
       "Issue type \"%s\" cannot be reported by the checker \"%s\". The only checker that is \
@@ -245,7 +307,10 @@ let log_issue ?severity_override err_log ~loc ~node ~session ~ltr ~access ~extra
         ; access
         ; extras
         ; autofix
-        ; dedup_key }
+        ; dedup_key
+        ; origin=
+            Option.value_map origin ~default:no_origin ~f:(fun value ->
+                {shown= Some value; values= [value]; protected= false} ) }
       in
       let err_key = {severity; issue_type= error.issue_type; err_desc= error.description} in
       add_issue err_log err_key (ErrDataSet.singleton err_data)
@@ -281,9 +346,17 @@ let merge ~into x =
   let modified = ref false in
   ErrLogHash.iter
     (fun k v ->
-      if not (ErrLogHash.mem into k) then (
-        modified := true ;
-        ErrLogHash.add into k v ) )
+      match ErrLogHash.find_opt into k with
+      | None ->
+          modified := true ;
+          ErrLogHash.add into k v
+      | Some current_eds ->
+          (* the entries of [x] are not added, but those at a place [into] has an entry for are
+             reported there too: that entry stands for their values as well *)
+          let kept = keep_origins current_eds ~new_eds:v ~current_eds in
+          if not (phys_equal kept current_eds) then (
+            modified := true ;
+            ErrLogHash.replace into k kept ) )
     x ;
   if !modified then `Modified else `Intact
 

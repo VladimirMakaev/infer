@@ -12,6 +12,7 @@ open! IStd
 
 type t =
   { mutable last_instr: Sil.instr option  (** Last instruction seen *)
+  ; mutable last_instr_index: int option  (** Its position in the instructions of its node *)
   ; mutable last_node: Procdesc.Node.t option  (** Last node seen *)
   ; mutable last_session: int  (** Last session seen *)
   ; mutable remaining_disjuncts: int option
@@ -21,6 +22,7 @@ type t =
 
 let initial () =
   { last_instr= None
+  ; last_instr_index= None
   ; last_node= None
   ; last_session= 0
   ; remaining_disjuncts= None
@@ -30,19 +32,27 @@ let initial () =
 (** Global state *)
 let gs = AnalysisGlobalState.make_dls ~init:initial
 
-let set_instr instr = (DLS.get gs).last_instr <- Some instr
+let set_instr ~index instr =
+  let gs = DLS.get gs in
+  gs.last_instr <- Some instr ;
+  gs.last_instr_index <- Some index
+
+
+let get_instr_index () = (DLS.get gs).last_instr_index
 
 let get_node () = (DLS.get gs).last_node
 
 let set_node_opt node_opt =
   let gs = DLS.get gs in
   gs.last_instr <- None ;
+  gs.last_instr_index <- None ;
   gs.last_node <- node_opt
 
 
 let set_node (node : Procdesc.Node.t) =
   let gs = DLS.get gs in
   gs.last_instr <- None ;
+  gs.last_instr_index <- None ;
   gs.last_node <- Some node
 
 

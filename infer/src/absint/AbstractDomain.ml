@@ -29,6 +29,8 @@ module type Disjunct = sig
 
   val equal_fast : t -> t -> bool
 
+  val absorb : kept:t -> t -> t
+
   val is_normal : t -> bool
 
   val is_exceptional : t -> bool
@@ -312,6 +314,12 @@ module PairDisjunct (Domain1 : Disjunct) (Domain2 : Disjunct) = struct
   include PairBase (Domain1) (Domain2)
 
   let equal_fast (x1, x2) (y1, y2) = Domain1.equal_fast x1 y1 && Domain2.equal_fast x2 y2
+
+  let absorb ~kept:((kept1, kept2) as kept) (x1, x2) =
+    let kept1' = Domain1.absorb ~kept:kept1 x1 in
+    let kept2' = Domain2.absorb ~kept:kept2 x2 in
+    if phys_equal kept1 kept1' && phys_equal kept2 kept2' then kept else (kept1', kept2')
+
 
   let is_normal (x1, x2) = Domain1.is_normal x1 && Domain2.is_normal x2
 

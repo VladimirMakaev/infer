@@ -82,6 +82,12 @@ and loop_invariant_under_inference = {previous_astate_at_header: t list; astate_
 [@@deriving equal]
 
 val leq : lhs:t -> rhs:t -> bool
+(** ignores the names of unwritten values *)
+
+val forget_unshared_origins : kept:t -> t -> t
+(** [forget_unshared_origins ~kept astate], where [leq ~lhs:astate ~rhs:kept]: [kept] without the
+    names of unwritten values that [astate] does not give to the same cells, so that it stands for
+    both states when [astate] is dropped; [kept] itself when there are none *)
 
 val pp : Format.formatter -> t -> unit
 
@@ -258,10 +264,19 @@ module AddressAttributes : sig
   (** Remove "Uninitialized" attribute of the given address *)
 
   val uninitialize : AbstractValue.t -> Attribute.UninitializedTyp.t -> t -> t
-  (** the value at the given address becomes uninitialized *)
+  (** the value at the given address becomes uninitialized, with a new unwritten value *)
+
+  val get_uninitialized_origin : AbstractValue.t -> t -> string list option
+  (** the name of the unwritten value at the given address, if it has one *)
+
+  val copy_uninitialized :
+    src:AbstractValue.t -> dst:AbstractValue.t -> Attribute.UninitializedTyp.t -> t -> t
+  (** an implicit copy of the unwritten value at [src]: [dst] becomes uninitialized and holds the
+      same value, so it carries the name of [src], if any; a copy never names a value *)
 
   val set_uninitialized :
-       Tenv.t
+       name:(fields:Fieldname.t list -> string list option)
+    -> Tenv.t
     -> PathContext.t
     -> [ `LocalDecl of Pvar.t * (AbstractValue.t * ValueHistory.t) option
          (** the second optional parameter is for the address of the variable *)
@@ -272,7 +287,8 @@ module AddressAttributes : sig
     -> t
     -> t
   (** Add "Uninitialized" attributes when a variable is declared or a memory is allocated by malloc.
-  *)
+      The new unwritten value in the cell at [fields] below the variable or the block gets the name
+      [name ~fields], if any. *)
 
   val absent_from_container : AbstractValue.t -> t -> t
 

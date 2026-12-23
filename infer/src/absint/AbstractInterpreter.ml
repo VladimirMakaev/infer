@@ -238,8 +238,9 @@ struct
 
     (** [append_no_duplicates_up_to leq ~limit from ~into ~into_length] is a triple where
 
-        - the first element is [List.take ((rev from') @ into) limit] where [from'] is [from] minus
-          any element that is greater than an element in [into] according to [leq]
+        - the first element is [List.take ((rev from') @ into') limit] where [from'] is [from] minus
+          any element that is greater than an element in [into] according to [leq], and [into'] is
+          [into] where such an element has absorbed it ([T.DisjDomain.absorb])
 
         - the second element is the length of the first element
 
@@ -251,21 +252,38 @@ struct
           for inclusion in [into] so it could be that some of them would have been left out
           regardless of the limit. *)
     let append_no_duplicates_up_to leq ~limit from ~into ~into_length =
-      let rec aux acc n_acc from =
+      (* [Some into'] when [disj] implies one of the states of [into], which [into'] has absorbed
+         it ([T.DisjDomain.absorb]) *)
+      let absorb_into disj into =
+        let rec find rev_before = function
+          | [] ->
+              None
+          | kept :: after when leq ~lhs:disj ~rhs:kept ->
+              let kept' = T.DisjDomain.absorb ~kept disj in
+              if phys_equal kept kept' then Some into
+              else Some (List.rev_append rev_before (kept' :: after))
+          | other :: after ->
+              find (other :: rev_before) after
+        in
+        find [] into
+      in
+      let rec aux into added n_acc from =
         match from with
-        | hd :: tl when n_acc < limit ->
-            (* check with respect to the original [into] and not [acc] as we assume lists of
-               disjuncts are already deduplicated *)
-            if has_geq_disj ~leq ~than:hd into then
+        | hd :: tl when n_acc < limit -> (
+          (* check with respect to [into] and not the states added from [from] as we assume lists
+             of disjuncts are already deduplicated *)
+          match absorb_into hd into with
+          | Some into ->
               (* [hd] implies one of the states in [into]; skip it
                  ([(a=>b) => (a\/b <=> b)]) *)
-              aux acc n_acc tl
-            else aux (hd :: acc) (n_acc + 1) tl
+              aux into added n_acc tl
+          | None ->
+              aux into (hd :: added) (n_acc + 1) tl )
         | _ ->
             (* [from] is empty or [n_acc ≥ limit], either way we are done *)
-            (acc, n_acc, from, List.length from)
+            (added @ into, n_acc, from, List.length from)
       in
-      aux into into_length from
+      aux into [] into_length from
 
 
     let length_and_cap_to_limit n l =
@@ -628,7 +646,7 @@ module AbstractInterpreterCommon (TransferFunctions : NodeTransferFunctions) = s
     if Config.write_html then L.d_printfln "PRE STATE:@\n@[%a@]@\n" pp_domain_html pre ;
     let exec_instr idx pre instr =
       call_once_in_ten ~f:!WorkerPoolState.update_heap_words () ;
-      AnalysisState.set_instr instr ;
+      AnalysisState.set_instr ~index:idx instr ;
       let pp_result f result = dump_html f pre result in
       let result =
         let pp_instr =

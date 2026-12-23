@@ -153,8 +153,16 @@ module type S = sig
   val remove_must_be_valid_attr : key -> t -> t
 
   val initialize : key -> t -> t
+  (** also forgets the name of the unwritten value the cell held *)
 
   val uninitialize : key -> Attribute.UninitializedTyp.t -> t -> t
+  (** a new unwritten value: also forgets the name of the previous one *)
+
+  val get_uninitialized_origin : key -> t -> string list option
+
+  val set_uninitialized_origin : key -> string list -> t -> t
+
+  val remove_uninitialized_origin : key -> t -> t
 
   val get_address_of_stack_variable : key -> t -> (Var.t * Location.t * ValueHistory.t) option
 

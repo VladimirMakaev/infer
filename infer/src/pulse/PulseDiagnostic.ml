@@ -102,10 +102,14 @@ module ErlangError = struct
 end
 
 module ReadUninitialized = struct
-  type t = {typ: Attribute.UninitializedTyp.t; calling_context: calling_context; trace: Trace.t}
+  type t =
+    { typ: Attribute.UninitializedTyp.t
+    ; calling_context: calling_context
+    ; trace: Trace.t
+    ; origin: string list option [@compare.ignore] [@equal.ignore] }
   [@@deriving compare, equal, yojson_of]
 
-  let pp fmt {typ; calling_context; trace} =
+  let pp fmt {typ; calling_context; trace; origin= _} =
     F.fprintf fmt "{@[typ=%a;@;calling_context=%a;@;trace=%a@]}" Attribute.UninitializedTyp.pp typ
       pp_calling_context calling_context
       (Trace.pp ~pp_immediate:(fun fmt -> F.pp_print_string fmt "immediate"))
@@ -910,7 +914,7 @@ let message_and_suggestion ~hide_model_size ?tenv diagnostic =
       , Some
           (F.asprintf "Pass the raw pointer instead and change its usages if necessary%t."
              pp_used_locations ) )
-  | ReadUninitialized {typ; calling_context; trace} ->
+  | ReadUninitialized {typ; calling_context; trace; origin= _} ->
       let get_access_path_from_trace () =
         let root_var =
           Trace.find_map_last trace ~f:(function

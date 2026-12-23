@@ -12,6 +12,17 @@ open PulseOperationResult.Import
 
 type t = AbductiveDomain.t
 
+val name_unwritten_value :
+  [`LocalDecl of Pvar.t | `Malloc] -> fields:Fieldname.t list -> string list option
+(** the name of the unwritten value that the current instruction creates by declaring the given
+    local variable or by allocating a block, in the cell at [fields] below it. [None] when the
+    instruction is unknown or on a cycle of the CFG: then the value stays unnamed *)
+
+val reported_uninitialized_value_name :
+  Attribute.UninitializedTyp.t -> AbstractValue.t -> t -> string list option
+(** the name of the unwritten value that an uninitialized read of the given address reports, if it
+    has one; a read never names a value *)
+
 val check_addr_access :
      PathContext.t
   -> ?must_be_valid_reason:Invalidation.must_be_valid_reason

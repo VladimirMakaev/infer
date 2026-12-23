@@ -285,6 +285,59 @@ module SourceSuppressions = struct
         !unreadable_files
 end
 
+(** Regex pattern to extract policy name out of a pulse qualifier message. *)
+let policy_pattern = Str.regexp {|\([^.]+\)\.|}
+
+(** If configured using Config.pulse_taint_policy_as_issue_type, for pulse taint issues extracts the
+    policy name out of the qualifier message. Otherwise the default issue_type.hum is provided. *)
+let get_hum (issue_type : IssueType.t) qualifier : string =
+  if Config.pulse_taint_policy_as_issue_type && IssueType.(equal taint_error) issue_type then
+    try
+      ignore (Str.search_forward policy_pattern qualifier 0) ;
+      Str.matched_group 1 qualifier
+    with Stdlib.Not_found -> issue_type.hum
+  else issue_type.hum
+
+
+(** If configured using Config.pulse_taint_policy_as_issue_type, for pulse taint issues converts hum
+    to uppercase and replaces special characters by `_`. Otherwise the default issue_type.unique_id
+    is provided. *)
+let get_unique_id (issue_type : IssueType.t) hum : string =
+  if Config.pulse_taint_policy_as_issue_type && IssueType.(equal taint_error) issue_type then
+    Str.global_replace (Str.regexp "[, -]") "_" (String.uppercase hum)
+  else issue_type.unique_id
+
+
+(** the bug type an issue is written out with, and its human-readable name *)
+let bug_type_and_hum ~(err_key : Errlog.err_key) ~err_data =
+  let qualifier = error_desc_to_qualifier_string err_key.err_desc in
+  let bug_type_hum = get_hum err_key.issue_type qualifier in
+  (* an issue type explicitly set on the taint policy takes precedence over the issue type derived
+     from the policy name by [--pulse-taint-policy-as-issue-type] *)
+  let bug_type =
+    Option.value
+      (Errlog.issue_type_override err_data)
+      ~default:(get_unique_id err_key.issue_type bug_type_hum)
+  in
+  (bug_type, bug_type_hum)
+
+
+(** whether an issue written out is suppressed in the source, by an [@infer-ignore] comment *)
+let is_suppressed_in_source source_file ~bug_type ~(err_data : Errlog.err_data) =
+  Config.suppressions
+  && SourceSuppressions.is_suppressed source_file ~issue_type:bug_type
+       ~line:err_data.loc.Location.line
+
+
+(** Whether a reportable issue is shown to the user: neither censored nor suppressed in the source,
+    as [TextReport] decides from what [JsonIssuePrinter] writes. *)
+let is_shown ~proc_location_opt ~err_key ~err_data =
+  let source_file = source_file_of_issue ~proc_location_opt ~err_key ~err_data in
+  let bug_type, _ = bug_type_and_hum ~err_key ~err_data in
+  Option.is_none (censored_reason ~issue_id:bug_type source_file)
+  && not (is_suppressed_in_source source_file ~bug_type ~err_data)
+
+
 module JsonIssuePrinter = MakeJsonListPrinter (struct
   type elt = json_issue_printer_typ
 
@@ -329,30 +382,6 @@ module JsonIssuePrinter = MakeJsonListPrinter (struct
         else (Some autofix_fst, Some autofixes_converted, None)
 
 
-  (** Regex pattern to extract policy name out of a pulse qualifier message. *)
-  let policy_pattern = Str.regexp {|\([^.]+\)\.|}
-
-  (** If configured using Config.pulse_taint_policy_as_issue_type, for pulse taint issues extracts
-      the policy name out of the qualifier message. Otherwise the default issue_type.hum is
-      provided. *)
-  let get_hum (issue_type : IssueType.t) qualifier : string =
-    if Config.pulse_taint_policy_as_issue_type && IssueType.(equal taint_error) issue_type then
-      try
-        ignore (Str.search_forward policy_pattern qualifier 0) ;
-        Str.matched_group 1 qualifier
-      with Stdlib.Not_found -> issue_type.hum
-    else issue_type.hum
-
-
-  (** If configured using Config.pulse_taint_policy_as_issue_type, for pulse taint issues converts
-      hum to uppercase and replaces special characters by `_`. Otherwise the default
-      issue_type.unique_id is provided. *)
-  let get_unique_id (issue_type : IssueType.t) hum : string =
-    if Config.pulse_taint_policy_as_issue_type && IssueType.(equal taint_error) issue_type then
-      Str.global_replace (Str.regexp "[, -]") "_" (String.uppercase hum)
-    else issue_type.unique_id
-
-
   let to_string ({error_filter; proc_name; proc_location_opt; err_key; err_data} : elt) =
     let source_file = source_file_of_issue ~proc_location_opt ~err_key ~err_data in
     let procedure_start_line =
@@ -383,19 +412,8 @@ module JsonIssuePrinter = MakeJsonListPrinter (struct
       in
       let suggestion = error_desc_to_suggestion_string err_key.err_desc in
       let autofix, autofixes, autofix_candidates = get_autofixes err_data proc_name in
-      let bug_type_hum = get_hum err_key.issue_type qualifier in
-      (* an issue type explicitly set on the taint policy takes precedence over the issue type
-         derived from the policy name by [--pulse-taint-policy-as-issue-type] *)
-      let bug_type =
-        Option.value
-          (Errlog.issue_type_override err_data)
-          ~default:(get_unique_id err_key.issue_type bug_type_hum)
-      in
-      let suppressed =
-        Config.suppressions
-        && SourceSuppressions.is_suppressed source_file ~issue_type:bug_type
-             ~line:err_data.loc.Location.line
-      in
+      let bug_type, bug_type_hum = bug_type_and_hum ~err_key ~err_data in
+      let suppressed = is_suppressed_in_source source_file ~bug_type ~err_data in
       let bug =
         { Jsonbug_j.bug_type
         ; qualifier
@@ -603,26 +621,203 @@ let collapse_same_finding issues =
         if c <> 0 then c < 0 else compare_printed_apart (printed_apart a) (printed_apart b) <= 0
   in
   let best = ref SameFinding.empty in
+  (* the entries of each key: the one kept stands for them all ([Errlog.absorb]) *)
+  let members = ref SameFinding.empty in
   let keep_order = ref [] in
-  List.iter issues ~f:(fun issue ->
+  List.iter issues ~f:(fun (issue : Issue.t) ->
       match key_of issue with
       | None ->
           keep_order := `Kept issue :: !keep_order
       | Some k -> (
-        match SameFinding.find_opt k !best with
-        | Some previous when not (earlier issue previous) ->
-            ()
-        | Some _ ->
-            best := SameFinding.add k issue !best
-        | None ->
-            best := SameFinding.add k issue !best ;
-            keep_order := `Merged k :: !keep_order ) ) ;
+          members :=
+            SameFinding.update k
+              (fun prev -> Some (issue :: Option.value prev ~default:[]))
+              !members ;
+          match SameFinding.find_opt k !best with
+          | Some previous when not (earlier issue previous) ->
+              ()
+          | Some _ ->
+              best := SameFinding.add k issue !best
+          | None ->
+              best := SameFinding.add k issue !best ;
+              keep_order := `Merged k :: !keep_order ) ) ;
   List.rev !keep_order
   |> List.filter_map ~f:(function
     | `Kept issue ->
         Some issue
     | `Merged k ->
-        SameFinding.find_opt k !best )
+        SameFinding.find_opt k !best
+        |> Option.map ~f:(fun (kept : Issue.t) ->
+            let err_data =
+              SameFinding.find_opt k !members |> Option.value ~default:[] |> List.rev
+              |> List.fold ~init:kept.err_data ~f:(fun err_data (other : Issue.t) ->
+                  if phys_equal other kept then err_data
+                  else
+                    Errlog.absorb
+                      ~same_procedure:(Procname.equal kept.proc_name other.proc_name)
+                      err_data other.err_data )
+            in
+            if phys_equal err_data kept.err_data then kept else {kept with err_data} ) )
+
+
+(* A report can repeat one shown earlier: an uninitialized value is reported wherever it is read,
+   so a value read by several calls is reported at each. A checker names the value each report is
+   about ([Errlog.origin]), and here, after filtering, merging and with suppressions known, an
+   entry is dropped when every value it stands for is shown by another entry the user sees, of the
+   same procedure and issue type, at a node that strictly dominates its own, that entry SHOWING the
+   value: one whose trace names no value, or another one, is never a witness. So every path to a
+   dropped entry runs the node of an entry the user sees showing each of its values, though that
+   node may read the value on other paths than this one. An entry that is not shown is never
+   dropped, nor is one that a report naming no value, or made at another node or in another
+   procedure, was merged into ([Errlog.origin.protected]): where those were made is not known here.
+   Nor is any entry of a procedure without a dominator tree, such as one with a try block.
+
+   The decision is made against all the entries shown, without an order. That is enough: if the
+   entry showing a value is itself dropped, another entry showing that value strictly dominates
+   it, and so strictly dominates the first entry too, and strict dominance cannot go on forever.
+   The witness named for a value is the first of them on the chain of dominators, which is kept.
+
+   Cost: the dominator tree of each procedure with a candidate, then for each value of each
+   candidate a walk over the entries showing that value in the order of the tree, which stops at
+   the first entry that dominates the candidate or comes after it: at most as many comparisons as
+   there are entries showing the value. *)
+let drop_repeated_values ~is_shown ~dominators issues =
+  let module Group = Stdlib.Map.Make (struct
+    type t = string * string * string [@@deriving compare]
+  end) in
+  let group_of {Issue.proc_name; err_key} =
+    ( Procname.to_unique_id proc_name
+    , IssueType.string_of_severity err_key.Errlog.severity
+    , err_key.Errlog.issue_type.IssueType.unique_id )
+  in
+  let is_candidate (issue : Issue.t) =
+    let {Errlog.shown; protected; _} = issue.err_data.Errlog.origin in
+    Option.is_some shown && (not protected) && is_shown issue
+  in
+  let groups =
+    List.foldi issues ~init:Group.empty ~f:(fun index groups (issue : Issue.t) ->
+        if Option.is_some issue.err_data.Errlog.origin.shown then
+          Group.update (group_of issue)
+            (fun prev -> Some ((index, issue) :: Option.value prev ~default:[]))
+            groups
+        else groups )
+  in
+  let position_of dominators (issue : Issue.t) =
+    (* an entry logged without a node has id 0, which names no node of its own *)
+    if Option.is_none issue.err_data.Errlog.node_key then None
+    else Dominators.Tree.position dominators issue.err_data.Errlog.node_id
+  in
+  let drops_in_group members =
+    match members with
+    | (_, (first : Issue.t)) :: _ when List.exists members ~f:(fun (_, issue) -> is_candidate issue)
+      -> (
+      match dominators first.proc_name with
+      | None ->
+          []
+      | Some dominators ->
+          (* the entries showing each value, in the order the walk of the tree enters them *)
+          let witnesses = Hashtbl.Poly.create () in
+          List.iter members ~f:(fun (_, (issue : Issue.t)) ->
+              match (issue.err_data.Errlog.origin.shown, position_of dominators issue) with
+              | Some value, Some position when is_shown issue ->
+                  Hashtbl.add_multi witnesses ~key:value ~data:(position, issue)
+              | _ ->
+                  () ) ;
+          Hashtbl.map_inplace witnesses
+            ~f:(List.sort ~compare:(fun ((pre1, _), _) ((pre2, _), _) -> Int.compare pre1 pre2)) ;
+          List.filter_map members ~f:(fun (index, (issue : Issue.t)) ->
+              match position_of dominators issue with
+              | Some (pre, post) when is_candidate issue ->
+                  let witness_of value =
+                    Hashtbl.find witnesses value |> Option.value ~default:[]
+                    |> List.fold_until ~init:None ~finish:Fn.id
+                         ~f:(fun _ ((witness_pre, witness_post), witness) ->
+                           if witness_pre >= pre then Stop None
+                           else if post < witness_post then Stop (Some (value, witness))
+                           else Continue None )
+                  in
+                  List.map issue.err_data.Errlog.origin.values ~f:witness_of
+                  |> Option.all
+                  |> Option.map ~f:(fun witnesses -> (index, issue, witnesses))
+              | _ ->
+                  None ) )
+    | _ ->
+        []
+  in
+  let drops = Group.fold (fun _ members drops -> drops_in_group members @ drops) groups [] in
+  if List.is_empty drops then issues
+  else
+    let describe (issue : Issue.t) =
+      let file =
+        source_file_of_issue ~proc_location_opt:issue.proc_location_opt ~err_key:issue.err_key
+          ~err_data:issue.err_data
+        |> SourceFile.to_string ~force_relative:Config.report_force_relative_path
+      in
+      let bug_type, _ = bug_type_and_hum ~err_key:issue.err_key ~err_data:issue.err_data in
+      let qualifier = error_desc_to_qualifier_string issue.err_key.err_desc in
+      let hash_qualifier =
+        Localise.identity_desc issue.err_key.err_desc
+        |> Option.value_map ~default:qualifier ~f:error_desc_to_qualifier_string
+      in
+      let severity = IssueType.string_of_severity issue.err_key.severity in
+      [ ("procedure", `String (procedure_id_of_procname issue.proc_name))
+      ; ("file", `String file)
+      ; ("line", `Int issue.err_data.loc.Location.line)
+      ; ("column", `Int issue.err_data.loc.Location.col)
+      ; ("node", `Int issue.err_data.node_id)
+      ; ("bug_type", `String bug_type)
+      ; ("qualifier", `String qualifier)
+      ; ( "hash"
+        , `String
+            (compute_hash ~severity ~bug_type ~proc_name:issue.proc_name ~file
+               ~qualifier:hash_qualifier ) ) ]
+    in
+    let value_json value = `List (List.map value ~f:(fun part -> `String part)) in
+    List.iter drops ~f:(fun (_, (issue : Issue.t), witnesses) ->
+        (* one record per dropped entry: every value it stands for, and the witness of each *)
+        let record =
+          `Assoc
+            ( describe issue
+            @ [ ("values", `List (List.map issue.err_data.Errlog.origin.values ~f:value_json))
+              ; ( "witnesses"
+                , `List
+                    (List.map witnesses ~f:(fun (value, witness) ->
+                         `Assoc (("value", value_json value) :: describe witness) ) ) ) ] )
+        in
+        L.debug Report Quiet "Dropped a repeated report: %s@\n" (Yojson.Safe.to_string record) ) ;
+    StatsLogging.log_count ~label:"reports_repeated_value_dropped" ~value:(List.length drops) ;
+    let dropped = Array.create ~len:(List.length issues) false in
+    List.iter drops ~f:(fun (index, _, _) -> dropped.(index) <- true) ;
+    List.filteri issues ~f:(fun index _ -> not dropped.(index))
+
+
+(* Over the procedure as captured. The analysis ran on it after the preanalysis, which only removes
+   nodes and edges, or sends a node that does not return to the exit, and keeps the ids, so a path
+   the analysis took to a node is a path here and dominance here implies dominance there. Node keys
+   are no use for this: they hash the neighbours, which those changes change.
+
+   None for a procedure with an exceptional edge, such as one with a try block. No graph says there
+   where an exception goes: the frontend joins a try block to its handlers only from its end and
+   from a few calls, not from where it throws, and an exception that leaves a node in the middle
+   skips the rest of it, so even a node on every path may not have run. *)
+let dominators =
+  let cache = Procname.Hash.create 16 in
+  fun proc_name ->
+    match Procname.Hash.find_opt cache proc_name with
+    | Some dominators ->
+        dominators
+    | None ->
+        let has_exceptional_edge proc_desc =
+          Procdesc.fold_nodes proc_desc ~init:false ~f:(fun found node ->
+              found || not (List.is_empty (Procdesc.Node.get_exn node)) )
+        in
+        let dominators =
+          Procdesc.load proc_name
+          |> Option.filter ~f:(fun proc_desc -> not (has_exceptional_edge proc_desc))
+          |> Option.map ~f:Dominators.Tree.of_proc_desc
+        in
+        Procname.Hash.add cache proc_name dominators ;
+        dominators
 
 
 let write_costs =
@@ -686,6 +881,14 @@ let process_all_summaries_and_issues ~issues_outf ~costs_outf ~config_impact_out
           ~proc_name ~proc_location_opt ~err_key ~err_data )
   in
   let all_issues = Issue.sort_filter_issues (collapse_same_finding reportable_issues) in
+  let all_issues =
+    (* like the de-duplication above, part of what --no-filtering turns off *)
+    if Config.filtering then
+      drop_repeated_values all_issues ~dominators
+        ~is_shown:(fun ({proc_location_opt; err_key; err_data} : Issue.t) ->
+          is_shown ~proc_location_opt ~err_key ~err_data )
+    else all_issues
+  in
   let n_issues = List.length all_issues in
   StatsLogging.log_count ~label:"reports_unfiltered" ~value:n_issues ;
   List.iter all_issues ~f:(fun {Issue.proc_name; proc_location_opt; err_key; err_data} ->
