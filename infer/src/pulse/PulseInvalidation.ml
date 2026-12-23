@@ -298,10 +298,12 @@ type must_be_valid_reason =
   | FileDescriptorUse
   | FileDescriptorRelease
   | CppStorageOnly
-      (** the access only needs the STORAGE to be there, not a live object in it: it is the new
-          occupant's own initialisation, reached after a lifetime began here. Null and freed storage
-          still fail it; an occupant destroyed in place does not, because leaving that behind is
-          what placement new is for. *)
+      (** the access only needs the STORAGE to be there, not a live object in it: the new occupant's
+          own initialisation, reached after a lifetime began here, a byte-wise write through a
+          [void *] such as [memcpy]'s destination, or giving the storage back with [free]. Null and
+          freed storage still fail it; an occupant destroyed in place does not, because leaving that
+          behind is what placement new, overwriting the storage and releasing it are for. Whether
+          [free] may take that storage back is checked apart, see [Attribute.MustBeFreeable]. *)
 [@@deriving compare, equal, yojson_of]
 
 let is_file_descriptor_reason = function
@@ -357,7 +359,7 @@ let is_relevant_for_reason must_be_valid_reason invalidation =
   | Some CppStorageOnly ->
       (* only an occupant destroyed in place is tolerated: the storage outlives it by definition.
          Everything else -- null, freed, deleted, out of scope -- means the storage itself is not
-         there to build in, which is a real bug at the placement new. *)
+         there to build in or give back, which is a real bug at the placement new or the free. *)
       not (equal invalidation CppDestructedInPlace)
   | Some
       ( BlockCall

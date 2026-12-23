@@ -3709,6 +3709,20 @@ let is_read_from_pre_cell astate (v, hist) =
         false )
 
 
+let is_pointer_read_from_pre astate v =
+  let v = CanonValue.canon' astate v in
+  BaseMemory.exists
+    (fun _ edges ->
+      BaseMemory.Edges.exists edges ~f:(fun (access, (dest, _)) ->
+          ( match (access : BaseMemory.Access.t) with
+            | Dereference ->
+                true
+            | FieldAccess _ | ArrayAccess _ ->
+                false )
+          && CanonValue.equal (CanonValue.canon astate dest) v ) )
+    (astate.pre :> base_domain).heap
+
+
 (* [recurse] is here to enforce that we can only ever make one recursive call when calling into this
       function. That's what the code should ensure already as we should only ever need one recursive
       call (namely when we are changing the history of a logical var: we should also update the history

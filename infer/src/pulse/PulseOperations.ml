@@ -150,6 +150,27 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
       Ok astate
 
 
+let release_of_destroyed_storage astate address =
+  match AddressAttributes.get_allocation_attr address astate with
+  | Some ((CMalloc | CustomMalloc _ | CRealloc | CustomRealloc _), _) ->
+      `MallocBlock
+  | Some
+      ( ( CppNew
+        | CppNewArray
+        | JavaResource _
+        | CSharpResource _
+        | ObjCAlloc
+        | SwiftAlloc
+        | HackBuilderResource _
+        | Awaitable
+        | FileDescriptor _ )
+      , _ ) ->
+      `NotFreeable
+  | None ->
+      if AbductiveDomain.is_pointer_read_from_pre astate address then `CallerStorage
+      else `NotFreeable
+
+
 let check_non_null path location callee position (address, history) astate =
   let access_trace = Trace.Immediate {location; history} in
   AddressAttributes.check_non_null path access_trace callee position address astate

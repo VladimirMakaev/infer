@@ -503,8 +503,57 @@ module Basic = struct
       in
       let ( let<**> ) x f = bind_sat_result non_disj x f in
       let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
+      let must_be_valid_reason, release_obligation =
+        (* [free] gives back storage and needs only the storage to be there: ending the lifetime
+           of its occupant first with [p->~T()] is how placement-new storage is released. That
+           holds only for a block of the malloc family, so an occupant destroyed in place is
+           excused only there, or for a pointer the caller supplied, whose storage the caller
+           checks (see [MustBeFreeable]). The [CFree] recorded next supersedes that end of
+           lifetime (see [Attributes.add]), so a second release still fails. A delete-expression
+           runs the destructor again and keeps needing a live object. *)
+        match (operation, invalidation) with
+        | `Free, Invalidation.CFree -> (
+            let attrs = AddressAttributes.find_opt `Post deleted_addr astate in
+            let destruction =
+              Option.bind attrs ~f:Attributes.get_invalid
+              |> Option.bind ~f:(fun (invalidation, trace) ->
+                  Option.some_if
+                    (Invalidation.equal invalidation Invalidation.CppDestructedInPlace)
+                    trace )
+            in
+            let release = Trace.Immediate {location; history= deleted_hist} in
+            match destruction with
+            | None when Option.exists attrs ~f:Attributes.is_cpp_lifetime_begun ->
+                (* the object being released was built here, so whatever the caller had destroyed
+                   in this storage only made room for it *)
+                (None, None)
+            | None ->
+                (* whether the caller destroyed an object here is the caller's to say *)
+                (Some Invalidation.CppStorageOnly, Some (release, None))
+            | Some destruction -> (
+              match PulseOperations.release_of_destroyed_storage astate deleted_addr with
+              | `MallocBlock ->
+                  (Some Invalidation.CppStorageOnly, None)
+              | `CallerStorage ->
+                  (Some Invalidation.CppStorageOnly, Some (release, Some destruction))
+              | `NotFreeable ->
+                  (None, None) ) )
+        | (`Free | `Delete), _ ->
+            (None, None)
+      in
       let<**> astate =
-        Sat (PulseOperations.check_addr_access path NoAccess location deleted_access astate)
+        Sat
+          (PulseOperations.check_addr_access path ?must_be_valid_reason NoAccess location
+             deleted_access astate )
+      in
+      let astate =
+        (* kept apart from the [MustBeValid] that the check above abduces, whose rank an earlier
+           storage-only access of the same address may hold already, e.g. a [memset]; a value
+           that is not in the precondition records nothing *)
+        Option.value_map release_obligation ~default:astate ~f:(fun (release, destruction) ->
+            AddressAttributes.abduce_one deleted_addr
+              (Attribute.MustBeFreeable (path.PathContext.timestamp, release, destruction))
+              astate )
       in
       let astates, non_disj =
         match operation with

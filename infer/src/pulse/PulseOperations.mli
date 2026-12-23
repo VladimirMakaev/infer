@@ -29,6 +29,14 @@ val check_addr_access :
     constant address, which is how a device register is legitimately addressed. A null dereference
     still reports. *)
 
+val release_of_destroyed_storage :
+  t -> AbstractValue.t -> [`MallocBlock | `CallerStorage | `NotFreeable]
+(** whether [free] may give back the storage at [address] once the object there was destroyed in
+    place: only when it is exactly a block of the malloc family ([`MallocBlock]). A pointer the
+    caller supplied ([`CallerStorage]) is the caller's to check against its own storage. Anything
+    else is [`NotFreeable]: storage from [new], of a variable, inside an object or a block, or from
+    an allocator this procedure does not see. *)
+
 val check_non_null :
      PathContext.t
   -> Location.t

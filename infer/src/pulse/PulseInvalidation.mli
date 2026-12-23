@@ -152,10 +152,11 @@ type must_be_valid_reason =
           [HandedOverToStream] make it invalid *)
   | CppStorageOnly
       (** the access only needs the STORAGE to be there, not a live object in it: the new occupant's
-          own initialisation, reached after a lifetime began here, or a byte-wise write through a
-          [void *] such as [memcpy]'s destination. Null and freed storage still fail it; an occupant
-          destroyed in place does not, because leaving that behind is what placement new, and
-          overwriting the storage, are for. *)
+          own initialisation, reached after a lifetime began here, a byte-wise write through a
+          [void *] such as [memcpy]'s destination, or giving the storage back with [free]. Null and
+          freed storage still fail it; an occupant destroyed in place does not, because leaving that
+          behind is what placement new, overwriting the storage and releasing it are for. Whether
+          [free] may take that storage back is checked apart, see [Attribute.MustBeFreeable]. *)
 [@@deriving compare, equal, yojson_of]
 
 val is_file_descriptor_reason : must_be_valid_reason -> bool

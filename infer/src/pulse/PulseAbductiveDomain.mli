@@ -199,6 +199,11 @@ end
 val is_read_from_pre_cell : t -> AbstractValue.t * ValueHistory.t -> bool
 (** whether the history of the value names a cell of the pre-condition that holds this value *)
 
+val is_pointer_read_from_pre : t -> AbstractValue.t -> bool
+(** whether the value is the contents of a cell of the pre-condition: a pointer that the caller
+    supplied, as opposed to an address this procedure computed, such as that of a variable, of a
+    field or array element, or one derived from another address *)
+
 (** Safe version of {!PulseBaseAddressAttributes} *)
 module AddressAttributes : sig
   val abduce_one : AbstractValue.t -> Attribute.t -> t -> t

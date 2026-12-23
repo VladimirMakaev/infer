@@ -1577,6 +1577,13 @@ let check_all_valid path ~source_actuals call_state =
           | Some must_be_non_null_data ->
               (addr_pre, addr_hist_caller, `MustBeNonNull must_be_non_null_data) :: to_check
         in
+        let to_check =
+          match UnsafeAttributes.get_must_be_freeable addr_pre pre.BaseDomain.attrs with
+          | None ->
+              to_check
+          | Some must_be_freeable_data ->
+              (addr_pre, addr_hist_caller, `MustBeFreeable must_be_freeable_data) :: to_check
+        in
         match UnsafeAttributes.get_must_be_initialized addr_pre pre.BaseDomain.attrs with
         | None ->
             to_check
@@ -1587,6 +1594,7 @@ let check_all_valid path ~source_actuals call_state =
   let timestamp_of_check = function
     | `MustBeValid (timestamp, _, _)
     | `MustBeNonNull (timestamp, _, _, _)
+    | `MustBeFreeable (timestamp, _, _)
     | `MustBeInitialized (timestamp, _) ->
         timestamp
     | `MustBeAwaited ->
@@ -1645,6 +1653,56 @@ let check_all_valid path ~source_actuals call_state =
                           call_state.astate.AbductiveDomain.unknown_values
                       ; must_be_valid_reason }
                 ; astate } )
+      | `MustBeFreeable (_timestamp, release, callee_destruction) -> (
+          (* the callee released the storage with [free], after destroying the object there in
+             place if it did; otherwise the object may have been destroyed here. Releasing the
+             storage of a destroyed object is fine in a block of the malloc family, and a pointer
+             our own caller supplied is our caller's to judge; any other storage was not [free]'s
+             to take. Storage holding a live object is the caller's to judge too. *)
+          let release = mk_access_trace release in
+          let destruction =
+            match callee_destruction with
+            | Some destruction ->
+                Some (mk_access_trace destruction)
+            | None ->
+                AddressAttributes.find_opt `Post addr_caller astate
+                |> Option.bind ~f:Attributes.get_invalid
+                |> Option.bind ~f:(fun (invalidation, trace) ->
+                    Option.some_if
+                      (Invalidation.equal invalidation Invalidation.CppDestructedInPlace)
+                      trace )
+          in
+          let pass_up () =
+            Result.Ok
+              (AddressAttributes.abduce_one addr_caller
+                 (Attribute.MustBeFreeable (path.PathContext.timestamp, release, destruction))
+                 astate )
+          in
+          match destruction with
+          | None ->
+              pass_up ()
+          | Some destruction -> (
+            match PulseOperations.release_of_destroyed_storage astate addr_caller with
+            | `MallocBlock ->
+                Ok astate
+            | `CallerStorage ->
+                pass_up ()
+            | `NotFreeable ->
+                Error
+                  (AccessResult.ReportableError
+                     { diagnostic=
+                         AccessToInvalidAddress
+                           { calling_context= []
+                           ; invalid_address=
+                               decompile_invalid_address ~source_actuals call_state astate ~addr_pre
+                                 ~addr_caller ~hist_caller
+                           ; invalidation= Invalidation.CppDestructedInPlace
+                           ; invalidation_trace= destruction
+                           ; access_trace= release
+                           ; may_depend_on_an_unknown_value=
+                               call_state.astate.AbductiveDomain.unknown_values
+                           ; must_be_valid_reason= None }
+                     ; astate } ) ) )
       | `MustBeNonNull (_timestamp, callee_access_trace, callee, position) ->
           let access_trace = mk_access_trace callee_access_trace in
           AddressAttributes.check_non_null path access_trace callee position addr_caller astate

@@ -1744,6 +1744,7 @@ let caller_effect_omitted (a : Attribute.t) =
   | Invalid _
   | LastLookup _
   | MustBeAwaited
+  | MustBeFreeable _
   | MustBeInitialized _
   | MustBeNonNull _
   | MustBeValid _
