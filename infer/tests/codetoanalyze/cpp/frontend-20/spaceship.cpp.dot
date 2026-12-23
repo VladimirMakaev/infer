@@ -52,7 +52,7 @@ digraph cfg {
 "equal#strong_ordering#__infer_glo.f634d97a43653a8c_2" [label="2: Exit __infer_globals_initializer_std::strong_ordering::equal \n  " color=yellow style=filled]
 	
 
-"equal#strong_ordering#__infer_glo.f634d97a43653a8c_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend-20/spaceship.cpp|const>$std::strong_ordering::equal:std::strong_ordering const ); [line 20, column 1]\n  *&#GB<codetoanalyze/cpp/frontend-20/spaceship.cpp|const>$std::strong_ordering::equal.v:signed char=(signed char)0 [line 20, column 56]\n " shape="box"]
+"equal#strong_ordering#__infer_glo.f634d97a43653a8c_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<|const>$std::strong_ordering::equal:std::strong_ordering const ); [line 20, column 1]\n  *&#GB<|const>$std::strong_ordering::equal.v:signed char=(signed char)0 [line 20, column 56]\n " shape="box"]
 	
 
 	 "equal#strong_ordering#__infer_glo.f634d97a43653a8c_3" -> "equal#strong_ordering#__infer_glo.f634d97a43653a8c_2" ;
@@ -63,7 +63,7 @@ digraph cfg {
 "equivalent#strong_ordering#__infe.8a911d87396e4136_2" [label="2: Exit __infer_globals_initializer_std::strong_ordering::equivalent \n  " color=yellow style=filled]
 	
 
-"equivalent#strong_ordering#__infe.8a911d87396e4136_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend-20/spaceship.cpp|const>$std::strong_ordering::equivalent:std::strong_ordering const ); [line 21, column 1]\n  *&#GB<codetoanalyze/cpp/frontend-20/spaceship.cpp|const>$std::strong_ordering::equivalent.v:signed char=(signed char)0 [line 21, column 61]\n " shape="box"]
+"equivalent#strong_ordering#__infe.8a911d87396e4136_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<|const>$std::strong_ordering::equivalent:std::strong_ordering const ); [line 21, column 1]\n  *&#GB<|const>$std::strong_ordering::equivalent.v:signed char=(signed char)0 [line 21, column 61]\n " shape="box"]
 	
 
 	 "equivalent#strong_ordering#__infe.8a911d87396e4136_3" -> "equivalent#strong_ordering#__infe.8a911d87396e4136_2" ;
@@ -74,7 +74,7 @@ digraph cfg {
 "greater#strong_ordering#__infer_g.c837c5ffd66eaa77_2" [label="2: Exit __infer_globals_initializer_std::strong_ordering::greater \n  " color=yellow style=filled]
 	
 
-"greater#strong_ordering#__infer_g.c837c5ffd66eaa77_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend-20/spaceship.cpp|const>$std::strong_ordering::greater:std::strong_ordering const ); [line 22, column 1]\n  *&#GB<codetoanalyze/cpp/frontend-20/spaceship.cpp|const>$std::strong_ordering::greater.v:signed char=(signed char)1 [line 22, column 58]\n " shape="box"]
+"greater#strong_ordering#__infer_g.c837c5ffd66eaa77_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<|const>$std::strong_ordering::greater:std::strong_ordering const ); [line 22, column 1]\n  *&#GB<|const>$std::strong_ordering::greater.v:signed char=(signed char)1 [line 22, column 58]\n " shape="box"]
 	
 
 	 "greater#strong_ordering#__infer_g.c837c5ffd66eaa77_3" -> "greater#strong_ordering#__infer_g.c837c5ffd66eaa77_2" ;
@@ -85,7 +85,7 @@ digraph cfg {
 "less#strong_ordering#__infer_glob.730ae88c3206830b_2" [label="2: Exit __infer_globals_initializer_std::strong_ordering::less \n  " color=yellow style=filled]
 	
 
-"less#strong_ordering#__infer_glob.730ae88c3206830b_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<codetoanalyze/cpp/frontend-20/spaceship.cpp|const>$std::strong_ordering::less:std::strong_ordering const ); [line 19, column 1]\n  *&#GB<codetoanalyze/cpp/frontend-20/spaceship.cpp|const>$std::strong_ordering::less.v:signed char=(signed char)-1 [line 19, column 55]\n " shape="box"]
+"less#strong_ordering#__infer_glob.730ae88c3206830b_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(#GB<|const>$std::strong_ordering::less:std::strong_ordering const ); [line 19, column 1]\n  *&#GB<|const>$std::strong_ordering::less.v:signed char=(signed char)-1 [line 19, column 55]\n " shape="box"]
 	
 
 	 "less#strong_ordering#__infer_glob.730ae88c3206830b_3" -> "less#strong_ordering#__infer_glob.730ae88c3206830b_2" ;

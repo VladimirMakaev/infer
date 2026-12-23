@@ -10,11 +10,154 @@ module F = Format
 
 let is_custom_var_pointer pointer = pointer <= 0
 
+(** The frontend names an anonymous namespace after the file that declares it, so a class of an
+    anonymous namespace in a header has the same name in every translation unit including it, though
+    each unit has its own class. *)
+let in_anonymous_namespace {Clang_ast_t.ni_qual_name} =
+  List.exists ni_qual_name ~f:(String.is_prefix ~prefix:"anonymous_namespace_")
+
+
+(** The arguments printed in the name of a class template specialization, split at the commas
+    outside brackets and quotes; [None] when the name has no argument list. The frontend prints each
+    argument with its type: [1] for an [int], [1L] for a [long], [true], an enumerator by name, but
+    [nullptr] whatever its type, and one digest for a long list. *)
+let printed_template_args name =
+  match String.index name '<' with
+  | Some start when String.is_suffix name ~suffix:">" ->
+      let body = String.sub name ~pos:(start + 1) ~len:(String.length name - start - 2) in
+      if String.is_empty body then Some []
+      else
+        let items = ref [] and current = Buffer.create 16 and depth = ref 0 and quote = ref None in
+        let escaped = ref false in
+        String.iter body ~f:(fun c ->
+            ( match (!quote, c) with
+            | Some _, _ when !escaped ->
+                escaped := false
+            | Some _, '\\' ->
+                escaped := true
+            | Some q, _ when Char.equal c q ->
+                quote := None
+            | Some _, _ ->
+                ()
+            | None, ('\'' | '"') ->
+                quote := Some c
+            | None, ('<' | '(' | '[' | '{') ->
+                incr depth
+            | None, ('>' | ')' | ']' | '}') ->
+                decr depth
+            | None, _ ->
+                () ) ;
+            if Option.is_none !quote && Int.equal !depth 0 && Char.equal c ',' then (
+              items := Buffer.contents current :: !items ;
+              Buffer.clear current )
+            else Buffer.add_char current c ) ;
+        Some (List.rev_map (Buffer.contents current :: !items) ~f:String.strip)
+  | _ ->
+      None
+
+
+(** An integer of a builtin integer type or a boolean, as the frontend prints it: its type is in its
+    spelling, so equal spellings are the same argument. *)
+let is_plain_integral_spelling s =
+  let digits_then_suffix s =
+    let rec digits i = if i < String.length s && Char.is_digit s.[i] then digits (i + 1) else i in
+    let i = digits 0 in
+    i > 0 && List.mem [""; "U"; "L"; "UL"; "LL"; "ULL"] ~equal:String.equal (String.drop_prefix s i)
+  in
+  String.equal s "true" || String.equal s "false"
+  || digits_then_suffix (String.chop_prefix_if_exists s ~prefix:"-")
+
+
+(** Whether a class is known to be the same class in every translation unit, i.e. to have external
+    linkage and a name naming it alone: neither it nor a class around it is in an anonymous
+    namespace or has a template argument not known to be such. A type argument is known when it is
+    built from builtin types and such classes, never an enum; an integral one only when its name
+    prints it as a plain integer or boolean, which is of a builtin type (an enumerator prints by
+    name, and the type of a [template <auto>] argument is not exported); a null pointer, a
+    declaration or a template is not known. *)
+let rec record_is_external decl =
+  let open Clang_ast_t in
+  let context_is_external {di_parent_pointer} =
+    match CAst_utils.get_decl_opt di_parent_pointer with
+    | Some ((CXXRecordDecl _ | ClassTemplateSpecializationDecl _) as record) ->
+        record_is_external record
+    | Some (NamespaceDecl _ | LinkageSpecDecl _ | TranslationUnitDecl _) ->
+        true
+    | Some _ | None ->
+        false
+  in
+  match decl with
+  | CXXRecordDecl (decl_info, name_info, _, _, _, _, _, _) ->
+      (not (in_anonymous_namespace name_info)) && context_is_external decl_info
+  | ClassTemplateSpecializationDecl
+      (decl_info, name_info, _, _, _, _, _, _, _, _, {tsi_specialization_args}) -> (
+      (not (in_anonymous_namespace name_info))
+      && context_is_external decl_info
+      &&
+      let rec flatten = function `Pack args -> List.concat_map args ~f:flatten | arg -> [arg] in
+      let args = List.concat_map tsi_specialization_args ~f:flatten in
+      match Option.bind (List.hd name_info.ni_qual_name) ~f:printed_template_args with
+      | Some printed when Int.equal (List.length printed) (List.length args) ->
+          List.for_all2_exn args printed ~f:template_arg_is_external
+      | _ ->
+          false )
+  | _ ->
+      false
+
+
+and template_arg_is_external arg printed =
+  match arg with
+  | `Type {Clang_ast_t.qt_type_ptr} ->
+      type_is_external qt_type_ptr
+  | `Integral _ ->
+      is_plain_integral_spelling printed
+  | `Null
+  | `NullPtr
+  | `Pack _
+  | `Declaration _
+  | `Expression
+  | `Template
+  | `TemplateExpansion
+  | `StructuralValue _ ->
+      false
+
+
+and type_is_external type_ptr =
+  let open Clang_ast_t in
+  match CAst_utils.get_desugared_type type_ptr with
+  | Some (BuiltinType _) ->
+      true
+  | Some
+      ( PointerType (_, {qt_type_ptr})
+      | LValueReferenceType (_, {qt_type_ptr})
+      | RValueReferenceType (_, {qt_type_ptr})
+      | ConstantArrayType (_, {arti_element_type= {qt_type_ptr}}, _)
+      | IncompleteArrayType (_, {arti_element_type= {qt_type_ptr}}) ) ->
+      type_is_external qt_type_ptr
+  | Some (RecordType (_, decl_ptr)) ->
+      Option.exists (CAst_utils.get_decl decl_ptr) ~f:record_is_external
+  | _ ->
+      (* not known, an enum type included: what declares an enum is not exported, and an enum local
+         to a function in each unit prints as its bare name in both *)
+      false
+
+
+(** the class of a static data member: around its declaration in the class, or named by its
+    definition out of line *)
+let class_of_static_member {Clang_ast_t.di_pointer; di_parent_pointer} =
+  match di_parent_pointer with
+  | Some _ ->
+      CAst_utils.get_decl_opt di_parent_pointer
+  | None ->
+      IInt.Hash.find_opt ClangPointers.static_member_to_record_table di_pointer
+
+
 let mk_sil_global_var tenv {CFrontend_config.source_file} ?(mk_name = fun _ x -> x) decl_info
     named_decl_info var_decl_info template_args_opt qt =
   let name_string, simple_name =
     CGeneral_utils.get_var_name_mangled decl_info named_decl_info var_decl_info
   in
+  let is_pod = CGeneral_utils.is_type_pod qt in
   let translation_unit =
     match Clang_ast_t.(var_decl_info.vdi_is_extern, var_decl_info.vdi_init_expr) with
     | true, None ->
@@ -22,6 +165,16 @@ let mk_sil_global_var tenv {CFrontend_config.source_file} ?(mk_name = fun _ x ->
     | _, None when var_decl_info.Clang_ast_t.vdi_is_static_data_member ->
         (* non-const static data member get extern scope unless they are defined out of line here
            (in which case vdi_init_expr will not be None) *)
+        None
+    | _, Some _
+      when var_decl_info.Clang_ast_t.vdi_is_static_data_member
+           && (var_decl_info.Clang_ast_t.vdi_is_constexpr || (qt.Clang_ast_t.qt_is_const && is_pod))
+           && Option.exists (class_of_static_member decl_info) ~f:record_is_external ->
+        (* a constant static data member of a class with external linkage is one variable in every
+           translation unit, whichever declaration carries the initializer: in the class, read in
+           many units, or out of line. Only for constants SIOF skips, which takes a variable without
+           a translation unit for a foreign one. A member of a class with internal linkage, of an
+           anonymous namespace in a header say, is one variable per unit and keeps its unit. *)
         None
     | true, Some _
     (* "extern" variables with initialisation code are not extern at all, but compilers accept this
@@ -31,7 +184,6 @@ let mk_sil_global_var tenv {CFrontend_config.source_file} ?(mk_name = fun _ x ->
   in
   let is_constexpr = var_decl_info.Clang_ast_t.vdi_is_constexpr in
   let is_ice = var_decl_info.Clang_ast_t.vdi_is_init_ice in
-  let is_pod = CGeneral_utils.is_type_pod qt in
   let is_static_global =
     var_decl_info.Clang_ast_t.vdi_is_global
     (* only top-level declarations really have file scope, static field members have a global scope

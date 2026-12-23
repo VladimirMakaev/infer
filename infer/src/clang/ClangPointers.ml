@@ -19,6 +19,8 @@ let pointer_type_table = IInt.Hash.create 256
 
 let enum_constant_to_enum_table = IInt.Hash.create 256
 
+let static_member_to_record_table = IInt.Hash.create 256
+
 let empty_v = Clang_ast_visit.empty_visitor
 
 (* This function is not thread-safe *)
@@ -70,6 +72,14 @@ let process_decl _ decl =
       List.iter constants ~f:(fun constant ->
           let constant_pointer = (Clang_ast_proj.get_decl_tuple constant).Clang_ast_t.di_pointer in
           IInt.Hash.replace enum_constant_to_enum_table constant_pointer decl )
+  | Clang_ast_t.(
+      ( CXXRecordDecl (_, _, _, members, _, _, _, _)
+      | ClassTemplateSpecializationDecl (_, _, _, members, _, _, _, _, _, _, _) )) ->
+      List.iter members ~f:(function
+        | Clang_ast_t.VarDecl ({di_pointer}, _, _, {vdi_is_static_data_member= true}) ->
+            IInt.Hash.replace static_member_to_record_table di_pointer decl
+        | _ ->
+            () )
   | _ ->
       ()
 
@@ -124,6 +134,7 @@ let reset_cache () =
   IInt.Hash.clear pointer_type_table ;
   IInt.Hash.clear ivar_to_property_table ;
   IInt.Hash.clear enum_constant_to_enum_table ;
+  IInt.Hash.clear static_member_to_record_table ;
   reset_sloc previous_sloc
 
 

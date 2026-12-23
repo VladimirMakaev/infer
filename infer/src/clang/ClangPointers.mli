@@ -21,6 +21,9 @@ val pointer_type_table : Clang_ast_t.c_type IInt.Hash.t
 val enum_constant_to_enum_table : Clang_ast_t.decl IInt.Hash.t
 (** maps enum constant pointer to the declaration of its enum *)
 
+val static_member_to_record_table : Clang_ast_t.decl IInt.Hash.t
+(** maps the pointer of a static data member declared in a class to the declaration of that class *)
+
 val populate_all_tables : Clang_ast_t.decl -> unit
 (** discover what pointers should point to in the tables above; should be run once for the current
     toplevel decl *)
