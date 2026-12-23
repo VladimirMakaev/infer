@@ -302,7 +302,16 @@ let prune_atom ~depth atom (formula, new_eqs) =
   let conditions =
     (* avoid adding trivially-true conditions *)
     if List.is_empty normalized_atoms then formula.conditions
-    else add_condition (atom, depth) formula.conditions
+    else if Config.pulse_eternal then
+      (* the atom as written shares more variables with the memory, which helps
+         [implies_conditions_up_to] *)
+      add_condition (atom, depth) formula.conditions
+    else
+      (* the atom as written can become trivially true once quantifier elimination substitutes
+         equal variables, e.g. [b = e] after [e = b + n] has made [e] equal to [b]: the condition
+         [n = 0] would then be lost and the issues it guards reported as manifest *)
+      List.fold normalized_atoms ~init:formula.conditions ~f:(fun conditions atom ->
+          add_condition (atom, depth) conditions )
   in
   let+ phi = Intervals.incorporate_new_eqs new_eqs phi in
   ({formula with conditions; phi}, new_eqs)
