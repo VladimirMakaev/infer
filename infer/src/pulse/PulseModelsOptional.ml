@@ -9,67 +9,16 @@ open! IStd
 module L = Logging
 module IRAttributes = Attributes
 module GenericArrayBackedCollection = PulseModelsGenericArrayBackedCollection
+module ContainedValue = PulseModelsContainedValue
 open PulseBasicInterface
 open PulseDomainInterface
 open PulseOperationResult.Import
 open PulseModelsImport
 
-(* An optional is modelled with two fields:
-   - [__infer_has_value] is 1 when the optional is engaged and 0 when it is empty;
-   - [__infer_backing_value] points to the contained object when the optional is engaged, and to a
-     marker value invalidated with [OptionalEmpty] when it is empty.
-
-   The marker must never be equal to a constant: values equal to the same constant are merged
-   together with their attributes, so the invalidation would also apply to every null pointer on the
-   path. *)
-let internal_value = Fieldname.make PulseOperations.pulse_model_type "__infer_backing_value"
-
-let internal_value_access = Access.FieldAccess internal_value
-
-let has_value_access =
-  Access.FieldAccess (Fieldname.make PulseOperations.pulse_model_type "__infer_has_value")
-
-
-let to_internal_value path mode location optional astate =
-  PulseOperations.eval_access path mode location optional internal_value_access astate
-
-
-let to_internal_value_deref path mode location optional astate =
-  let* astate, pointer = to_internal_value path Read location optional astate in
-  PulseOperations.eval_access path mode location pointer Dereference astate
-
-
-(* The two fields are always read together: an unknown call only havocs the edges that already
-   exist, so a field read for the first time after an unknown call would still be taken from the
-   precondition while the other one has been havoced. *)
-let read_fields path location ~value_mode ~flag_mode optional astate =
-  let* astate, value = to_internal_value_deref path value_mode location optional astate in
-  let* astate, field =
-    PulseOperations.eval_access path Read location optional has_value_access astate
-  in
-  let+ astate, flag =
-    PulseOperations.eval_access path flag_mode location field Dereference astate
-  in
-  (astate, value, flag)
-
-
-(* Do not record [flag > 0] as a test made by the program: in callers, it would make every later
-   issue latent, as [is_manifest] only ignores such tests on allocated values. *)
-let prune_engaged ~flag ~pointer astate =
-  PulseArithmetic.and_positive flag astate >>== PulseArithmetic.prune_positive pointer
-
+(* An optional is modelled with the two fields of [PulseModelsContainedValue]. *)
 
 let is_known_engaged flag astate =
   match PulseArithmetic.prune_eq_zero flag astate with Unsat _ -> true | Sat _ -> false
-
-
-let must_be_valid_in_pre value astate =
-  AddressAttributes.find_opt `Pre value astate |> Option.bind ~f:Attributes.get_must_be_valid
-
-
-let is_accessed value astate =
-  let has_edge pre_or_post = Memory.exists_edge ~pre_or_post value astate ~f:(fun _ -> true) in
-  has_edge `Post || has_edge `Pre
 
 
 let is_empty_marker value astate =
@@ -78,80 +27,19 @@ let is_empty_marker value astate =
   |> Option.exists ~f:(fun (invalidation, _) -> Invalidation.equal invalidation OptionalEmpty)
 
 
-(* The contained value is only accessed when the optional is engaged, so a path where it has been
-   accessed but the optional is empty is infeasible, unless the optional comes from the precondition
-   and is empty in the caller. Stop with a latent issue on the access then, as Pulse does for pointers
-   that are compared to null after being dereferenced. *)
-let empty_after_access value astate =
-  match must_be_valid_in_pre value astate with
-  | Some (_, trace, reason) ->
-      Sat
-        (AccessResult.of_abductive_result
-           (Error (`PotentialInvalidAccess (astate, value, (trace, reason)))) )
-  | None ->
-      Unsat
-        { reason= (fun () -> "the contained value of an empty optional was accessed")
-        ; source= __POS__ }
-
-
-let prune_empty ~flag ~value astate =
-  let** astate = PulseArithmetic.prune_eq_zero flag astate in
-  if is_accessed value astate then empty_after_access value astate else Sat (Ok astate)
-
-
 (* Constraining the flag of the precondition instead would make the summary inapplicable to callers
    that pass an empty optional, where the access is reported. Bypass [WrittenTo], as this is not a
    write by the program and must not count as a modification of a copy or of a parameter; marking
    the cell initialized is enough for callers to take the flag from the post. *)
 let set_engaged_in_post path location optional ~hist astate =
   let+ astate, (field, _) =
-    PulseOperations.eval_access path Read location optional has_value_access astate
+    PulseOperations.eval_access path Read location optional ContainedValue.has_value_access astate
   in
   let astate, one = PulseArithmetic.absval_of_int astate IntLit.one in
   AbductiveDomain.set_post_edges field
     (UnsafeMemory.Edges.add Dereference (one, hist) UnsafeMemory.Edges.empty)
     astate
   |> AddressAttributes.initialize field
-
-
-let write_value path location this ~value ~engaged ~desc astate =
-  let* astate, value_field = to_internal_value path Read location this astate in
-  let value_hist = (fst value, Hist.add_call path location desc (snd value)) in
-  let* astate = PulseOperations.write_deref path location ~ref:value_field ~obj:value_hist astate in
-  let* astate, flag_field =
-    PulseOperations.eval_access path Read location this has_value_access astate
-  in
-  let astate, flag =
-    PulseArithmetic.absval_of_int astate (if engaged then IntLit.one else IntLit.zero)
-  in
-  let+ astate =
-    PulseOperations.write_deref path location ~ref:flag_field ~obj:(flag, snd value_hist) astate
-  in
-  (astate, (value_field, value_hist))
-
-
-let assign_none ?marker history this ~desc : model_no_non_disj =
- fun {path; location} astate ->
-  let this = ValueOrigin.addr_hist this in
-  let marker = Option.value_or_thunk marker ~default:AbstractValue.mk_fresh in
-  let<+> astate, (pointer, value) =
-    write_value path location this ~value:(marker, history) ~engaged:false ~desc astate
-  in
-  PulseOperations.invalidate path
-    (MemoryAccess {pointer; access= Dereference; hist_obj_default= snd value})
-    location OptionalEmpty value astate
-
-
-let assign_non_empty_value history this ~desc : model_no_non_disj =
- fun {path; location} astate ->
-  (* This model marks the optional object to be non-empty *)
-  let<*> astate, (_, value) =
-    write_value path location (ValueOrigin.addr_hist this)
-      ~value:(AbstractValue.mk_fresh (), history)
-      ~engaged:true ~desc astate
-  in
-  let<++> astate = PulseArithmetic.and_positive (fst value) astate in
-  astate
 
 
 let get_template_arg typ =
@@ -168,7 +56,7 @@ let post_fields optional astate =
     Memory.find_edge_opt (fst optional) access astate
     |> Option.bind ~f:(fun (cell, _) -> Memory.find_edge_opt cell Dereference astate)
   in
-  Option.both (peek internal_value_access) (peek has_value_access)
+  Option.both (peek ContainedValue.internal_value_access) (peek ContainedValue.has_value_access)
 
 
 let std_tag name typ =
@@ -278,7 +166,7 @@ let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
         else actual
       in
       let<*> astate, _ =
-        write_value path location
+        ContainedValue.write_value path location
           (ValueOrigin.addr_hist this_payload)
           ~value:value_address ~engaged:true ~desc astate
       in
@@ -313,7 +201,7 @@ let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
             (astate, address)
       in
       let<*> astate, _ =
-        write_value path location
+        ContainedValue.write_value path location
           (ValueOrigin.addr_hist this_payload)
           ~value:address ~engaged:true ~desc astate
       in
@@ -321,7 +209,7 @@ let assign_precise_value FuncArg.{typ; arg_payload= this_payload}
   | _, _ ->
       (* if the model cannot find a template argument and/or the formal parameters,
          it just marks the object non-empty *)
-      ( assign_non_empty_value
+      ( ContainedValue.assign_non_empty_value
           (snd @@ ValueOrigin.addr_hist other_payload)
           this_payload
           ~desc:(desc ^ " (cannot find template argument and/or formal parameters)")
@@ -334,7 +222,8 @@ let assign_value args ~desc : model =
   | [this; value] ->
       assign_precise_value this value ~desc:(desc ^ " (precise value)")
   | {FuncArg.arg_payload= this} :: _ ->
-      assign_non_empty_value ValueHistory.epoch this ~desc:(desc ^ " (non-empty value)")
+      ContainedValue.assign_non_empty_value ValueHistory.epoch this
+        ~desc:(desc ^ " (non-empty value)")
       |> lift_model
   | _ ->
       L.internal_error "Not enough arguments to call the constructor for Optional@\n" ;
@@ -348,27 +237,29 @@ let copy_assignment (FuncArg.{arg_payload= this_payload} as this)
   let ( let<**> ) x f = bind_sat_result non_disj x f in
   let other_payload = ValueOrigin.addr_hist other_payload in
   let<*> astate, ((other_addr, other_hist) as other), (other_flag, _) =
-    read_fields path location ~value_mode:Read ~flag_mode:Read other_payload astate
+    ContainedValue.read_fields path location ~value_mode:Read ~flag_mode:Read other_payload astate
   in
   match get_template_arg typ with
   | Some typ ->
       let assign_none, non_disj =
-        let<**> astate = prune_empty ~flag:other_flag ~value:other_addr astate in
+        let<**> astate = ContainedValue.prune_empty ~flag:other_flag ~value:other_addr astate in
         (* share the value of [other] so that accesses to the copy, often a temporary, are reported
            in terms of [other]; only invalidate it when it is already the marker of an empty
            optional, as it may be the contained value of an engaged optional in callers *)
         if is_empty_marker other_addr astate then
-          (assign_none ~marker:other_addr other_hist this_payload ~desc model_data astate, non_disj)
+          ( ContainedValue.assign_none ~marker:other_addr other_hist this_payload ~desc model_data
+              astate
+          , non_disj )
         else
           let<*> astate, _ =
-            write_value path location
+            ContainedValue.write_value path location
               (ValueOrigin.addr_hist this_payload)
               ~value:other ~engaged:false ~desc astate
           in
           (Basic.ok_continue astate, non_disj)
       in
       let assign_value, non_disj =
-        let<**> astate = prune_engaged ~flag:other_flag ~pointer:other_addr astate in
+        let<**> astate = ContainedValue.prune_engaged ~flag:other_flag ~pointer:other_addr astate in
         assign_precise_value this
           {exp= Var (Ident.create_none ()); typ; arg_payload= ValueOrigin.unknown other}
           ~desc model_data astate non_disj
@@ -380,14 +271,14 @@ let copy_assignment (FuncArg.{arg_payload= this_payload} as this)
 
 let emplace optional ~desc : model_no_non_disj =
   (* TODO: destroy current object and call move constructor *)
-  assign_non_empty_value ValueHistory.epoch optional ~desc
+  ContainedValue.assign_non_empty_value ValueHistory.epoch optional ~desc
 
 
 let value optional ~desc : model_no_non_disj =
  fun {path; location; ret= ret_id, _} astate ->
   let optional = ValueOrigin.addr_hist optional in
   let<*> astate, ((value_addr, value_hist) as value), (flag, _) =
-    read_fields path location ~value_mode:Write ~flag_mode:NoAccess optional astate
+    ContainedValue.read_fields path location ~value_mode:Write ~flag_mode:NoAccess optional astate
   in
   (* Check dereference to show an error at the callsite of `value()` *)
   let<*> astate, _ = PulseOperations.eval_access path Write location value Dereference astate in
@@ -395,10 +286,10 @@ let value optional ~desc : model_no_non_disj =
     PulseOperations.write_id ret_id (value_addr, Hist.add_call path location desc value_hist) astate
   in
   if PulseArithmetic.is_known_zero astate flag then
-    let<**> astate = empty_after_access value_addr astate in
+    let<**> astate = ContainedValue.empty_after_access value_addr astate in
     Basic.ok_continue astate
   else if is_known_engaged flag astate then Basic.ok_continue astate
-  else if Option.is_some (must_be_valid_in_pre value_addr astate) then
+  else if Option.is_some (ContainedValue.must_be_valid_in_pre value_addr astate) then
     let<+> astate = set_engaged_in_post path location optional ~hist:value_hist astate in
     astate
   else
@@ -410,16 +301,16 @@ let has_value this ~desc : model_no_non_disj =
  fun {path; location; ret= ret_id, _} astate ->
   let this = ValueOrigin.addr_hist this in
   let<*> astate, (value_addr, _), (flag, _) =
-    read_fields path location ~value_mode:NoAccess ~flag_mode:Write this astate
+    ContainedValue.read_fields path location ~value_mode:NoAccess ~flag_mode:Write this astate
   in
   let hist = Hist.single_call path location desc in
   let empty =
     PulseOperations.write_id ret_id (flag, hist) astate
-    |> prune_empty ~flag ~value:value_addr
+    |> ContainedValue.prune_empty ~flag ~value:value_addr
     >>|| ExecutionDomain.continue
   in
   let engaged =
-    (* a constant makes the program's own test of the result trivial, see [prune_engaged] *)
+    (* a constant makes the program's own test of the result trivial, see [ContainedValue.prune_engaged] *)
     let astate, one = PulseArithmetic.absval_of_int astate IntLit.one in
     PulseOperations.write_id ret_id (one, hist) astate
     |> PulseArithmetic.and_positive flag >>|| ExecutionDomain.continue
@@ -431,14 +322,14 @@ let get_pointer optional ~desc : model_no_non_disj =
  fun {path; location; ret= ret_id, _} astate ->
   let optional = ValueOrigin.addr_hist optional in
   let<*> astate, value_addr, (flag, _) =
-    read_fields path location ~value_mode:Read ~flag_mode:Read optional astate
+    ContainedValue.read_fields path location ~value_mode:Read ~flag_mode:Read optional astate
   in
   let value_update_hist =
     (fst value_addr, Hist.add_call path location desc ~more:"non-empty case" (snd value_addr))
   in
   let astate_value_addr =
     PulseOperations.write_id ret_id value_update_hist astate
-    |> prune_engaged ~flag ~pointer:(fst value_addr)
+    |> ContainedValue.prune_engaged ~flag ~pointer:(fst value_addr)
     >>|| ExecutionDomain.continue
   in
   let nullptr =
@@ -446,7 +337,7 @@ let get_pointer optional ~desc : model_no_non_disj =
   in
   let astate_null =
     PulseOperations.write_id ret_id nullptr astate
-    |> prune_empty ~flag ~value:(fst value_addr)
+    |> ContainedValue.prune_empty ~flag ~value:(fst value_addr)
     >>== PulseArithmetic.and_eq_int (fst nullptr) IntLit.zero
     >>|| PulseOperations.invalidate path
            (StackAddress (Var.of_id ret_id, snd nullptr))
@@ -461,11 +352,11 @@ let value_or_common ~assign_ret optional default ~desc : model_no_non_disj =
   let optional = ValueOrigin.addr_hist optional in
   let default = ValueOrigin.addr_hist default in
   let<*> astate, value_addr, (flag, _) =
-    read_fields path location ~value_mode:Read ~flag_mode:Read optional astate
+    ContainedValue.read_fields path location ~value_mode:Read ~flag_mode:Read optional astate
   in
   let astate_non_empty =
     let** astate_non_empty, value =
-      prune_engaged ~flag ~pointer:(fst value_addr) astate
+      ContainedValue.prune_engaged ~flag ~pointer:(fst value_addr) astate
       >>|= PulseOperations.eval_access path Read location value_addr Dereference
     in
     let value_update_hist =
@@ -480,7 +371,7 @@ let value_or_common ~assign_ret optional default ~desc : model_no_non_disj =
     let default_value_hist =
       (default_val, Hist.add_call path location desc ~more:"empty case" default_hist)
     in
-    prune_empty ~flag ~value:(fst value_addr) astate
+    ContainedValue.prune_empty ~flag ~value:(fst value_addr) astate
     >>== assign_ret default_value_hist >>|| Basic.continue
   in
   SatUnsat.to_list astate_non_empty @ SatUnsat.to_list astate_default
@@ -517,14 +408,15 @@ let destruct FuncArg.{arg_payload= this; typ} ~desc : model =
       let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
       let ( let<**> ) x f = bind_sat_result non_disj x f in
       let<*> astate, (value_addr, value_hist), (flag, _) =
-        read_fields path location ~value_mode:NoAccess ~flag_mode:NoAccess this astate
+        ContainedValue.read_fields path location ~value_mode:NoAccess ~flag_mode:NoAccess this
+          astate
       in
       let empty, non_disj =
-        let<**> astate = prune_empty ~flag ~value:value_addr astate in
+        let<**> astate = ContainedValue.prune_empty ~flag ~value:value_addr astate in
         (Basic.ok_continue astate, non_disj)
       in
       let engaged, non_disj =
-        let<**> astate = prune_engaged ~flag ~pointer:value_addr astate in
+        let<**> astate = ContainedValue.prune_engaged ~flag ~pointer:value_addr astate in
         let value_hist = Hist.add_call path location desc value_hist in
         let deleted_arg =
           { FuncArg.arg_payload= ValueOrigin.Unknown (value_addr, value_hist)
@@ -596,8 +488,8 @@ let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload
             Basic.alloc_value_address contained_typ ~desc model_data astate
       in
       let<*> astate, _ =
-        write_value path location (ValueOrigin.addr_hist this) ~value:address ~engaged:true ~desc
-          astate
+        ContainedValue.write_value path location (ValueOrigin.addr_hist this) ~value:address
+          ~engaged:true ~desc astate
       in
       let this_arg =
         {arg with FuncArg.typ= Typ.mk_ptr contained_typ; arg_payload= ValueOrigin.unknown address}
@@ -606,9 +498,13 @@ let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload
         if std_tag "optional" contained_typ then
           match args with
           | [] ->
-              (assign_none ValueHistory.epoch this_arg.arg_payload ~desc model_data astate, non_disj)
+              ( ContainedValue.assign_none ValueHistory.epoch this_arg.arg_payload ~desc model_data
+                  astate
+              , non_disj )
           | [value] when std_tag "nullopt_t" value.FuncArg.typ ->
-              (assign_none ValueHistory.epoch this_arg.arg_payload ~desc model_data astate, non_disj)
+              ( ContainedValue.assign_none ValueHistory.epoch this_arg.arg_payload ~desc model_data
+                  astate
+              , non_disj )
           | [value] ->
               assign_precise_value this_arg value ~desc model_data astate non_disj
           | _ ->
@@ -667,7 +563,8 @@ let construct_contained ?existing ?(in_place = false) (FuncArg.{typ; arg_payload
               (Basic.ok_continue astate, non_disj)
       in
       let clear_exception astate =
-        List.map (assign_none ValueHistory.epoch this ~desc model_data astate) ~f:(fun result ->
+        List.map (ContainedValue.assign_none ValueHistory.epoch this ~desc model_data astate)
+          ~f:(fun result ->
             PulseResult.map result ~f:(function
               | ContinueProgram astate ->
                   ExceptionRaised astate
@@ -694,7 +591,7 @@ let std_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
   in
   let supported = Option.exists (get_template_arg arg.typ) ~f:lifetime_supported in
   if not (known_engaged && supported) then
-    (assign_none ValueHistory.epoch this ~desc model_data astate, non_disj)
+    (ContainedValue.assign_none ValueHistory.epoch this ~desc model_data astate, non_disj)
   else
     let ( let<*> ) x f = bind_sat_result non_disj (Sat x) f in
     let storage = fst (Option.value_exn (post_fields (ValueOrigin.addr_hist this) astate)) in
@@ -705,10 +602,10 @@ let std_reset (FuncArg.{arg_payload= this} as arg) ~desc : model =
     let outcomes, non_disj = destruct arg ~desc model_data astate non_disj in
     ( List.concat_map outcomes ~f:(function
         | Ok (ContinueProgram astate) ->
-            assign_none ValueHistory.epoch this ~desc model_data astate
+            ContainedValue.assign_none ValueHistory.epoch this ~desc model_data astate
         | Recoverable (ContinueProgram astate, errors) ->
             List.map
-              (assign_none ValueHistory.epoch this ~desc model_data astate)
+              (ContainedValue.assign_none ValueHistory.epoch this ~desc model_data astate)
               ~f:(PulseResult.append_errors errors)
         | result ->
             [result] )
@@ -817,10 +714,10 @@ let matchers : matcher list =
   let open ProcnameDispatcher.Call in
   [ -"boost" &:: "optional" &:: "optional" <>$ capt_arg_payload
     $+ any_arg_of_typ (-"boost" &:: "none_t")
-    $--> assign_none ValueHistory.epoch ~desc:"boost::optional::optional(=none_t)"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"boost::optional::optional(=none_t)"
     |> with_non_disj
   ; -"boost" &:: "optional" &:: "optional" <>$ capt_arg_payload
-    $--> assign_none ValueHistory.epoch ~desc:"boost::optional::optional()"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"boost::optional::optional()"
     |> with_non_disj
   ; -"boost" &:: "optional" &:: "optional" <>$ capt_arg
     $+ capt_arg_of_typ (-"boost" &:: "optional")
@@ -829,7 +726,7 @@ let matchers : matcher list =
     &++> assign_value ~desc:"boost::optional::optional(Value arg)"
   ; -"boost" &:: "optional" &:: "operator=" $ capt_arg_payload
     $+ any_arg_of_typ (-"boost" &:: "none_t")
-    $--> assign_none ValueHistory.epoch ~desc:"boost::optional::operator=(none_t)"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"boost::optional::operator=(none_t)"
     |> with_non_disj
   ; -"boost" &:: "optional" &:: "operator=" $ capt_arg
     $+ capt_arg_of_typ (-"boost" &:: "optional")
@@ -861,7 +758,7 @@ let matchers : matcher list =
     $+...$--> has_value ~desc:"boost::optional::operator_bool()"
     |> with_non_disj
   ; -"boost" &:: "optional" &:: "reset" <>$ capt_arg_payload
-    $--> assign_none ValueHistory.epoch ~desc:"boost::optional::reset()"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"boost::optional::reset()"
     |> with_non_disj
   ; -"boost" &:: "optional" &:: "reset" &++> assign_value ~desc:"boost::optional::reset(Value arg)"
   ; -"boost" &:: "optional" &:: "get" <>$ capt_arg_payload
@@ -886,10 +783,10 @@ let matchers : matcher list =
     $--> destruct ~desc:"boost::optional::~optional()"
   ; -"folly" &:: "Optional" &:: "Optional" <>$ capt_arg_payload
     $+ any_arg_of_typ (-"folly" &:: "None")
-    $--> assign_none ValueHistory.epoch ~desc:"folly::Optional::Optional(=None)"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"folly::Optional::Optional(=None)"
     |> with_non_disj
   ; -"folly" &:: "Optional" &:: "Optional" <>$ capt_arg_payload
-    $--> assign_none ValueHistory.epoch ~desc:"folly::Optional::Optional()"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"folly::Optional::Optional()"
     |> with_non_disj
   ; -"folly" &:: "Optional" &:: "Optional" <>$ capt_arg
     $+ capt_arg_of_typ (-"folly" &:: "Optional")
@@ -898,7 +795,7 @@ let matchers : matcher list =
     &++> assign_value ~desc:"folly::Optional::Optional(Value arg)"
   ; -"folly" &:: "Optional" &:: "assign" <>$ capt_arg_payload
     $+ any_arg_of_typ (-"folly" &:: "None")
-    $--> assign_none ValueHistory.epoch ~desc:"folly::Optional::assign(=None)"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"folly::Optional::assign(=None)"
     |> with_non_disj
   ; -"folly" &:: "Optional" &:: "assign" <>$ capt_arg
     $+ capt_arg_of_typ (-"folly" &:: "Optional")
@@ -912,7 +809,7 @@ let matchers : matcher list =
     $+...$--> has_value ~desc:"folly::Optional::has_value()"
     |> with_non_disj
   ; -"folly" &:: "Optional" &:: "reset" <>$ capt_arg_payload
-    $+...$--> assign_none ValueHistory.epoch ~desc:"folly::Optional::reset()"
+    $+...$--> ContainedValue.assign_none ValueHistory.epoch ~desc:"folly::Optional::reset()"
     |> with_non_disj
   ; -"folly" &:: "Optional" &:: "value" <>$ capt_arg_payload
     $+...$--> value ~desc:"folly::Optional::value()"
@@ -933,10 +830,10 @@ let matchers : matcher list =
     $--> destruct ~desc:"folly::Optional::~Optional()"
   ; -"std" &:: "optional" &:: "optional" $ capt_arg_payload
     $+ any_arg_of_typ (-"std" &:: "nullopt_t")
-    $--> assign_none ValueHistory.epoch ~desc:"std::optional::optional(=nullopt)"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"std::optional::optional(=nullopt)"
     |> with_non_disj
   ; -"std" &:: "optional" &:: "optional" $ capt_arg_payload
-    $--> assign_none ValueHistory.epoch ~desc:"std::optional::optional()"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"std::optional::optional()"
     |> with_non_disj
   ; -"std" &:: "optional" &:: "optional" $ capt_arg
     $+ capt_arg_of_typ (-"std" &:: "optional")
@@ -948,7 +845,7 @@ let matchers : matcher list =
     &++> assign_value ~desc:"std::optional::optional(Value arg)"
   ; -"std" &:: "optional" &:: "operator=" $ capt_arg_payload
     $+ any_arg_of_typ (-"std" &:: "nullopt_t")
-    $--> assign_none ValueHistory.epoch ~desc:"std::optional::operator=(nullopt_t)"
+    $--> ContainedValue.assign_none ValueHistory.epoch ~desc:"std::optional::operator=(nullopt_t)"
     |> with_non_disj
   ; -"std" &:: "optional" &:: "operator=" $ capt_arg
     $+ capt_arg_of_typ (-"std" &:: "optional")
