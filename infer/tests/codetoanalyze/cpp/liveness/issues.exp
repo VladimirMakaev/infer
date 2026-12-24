@@ -116,6 +116,8 @@ codetoanalyze/cpp/liveness/pointer_alias.cpp, pointer_alias::field_reassigned_ba
 codetoanalyze/cpp/liveness/pointer_alias.cpp, pointer_alias::unused_field_alias_bad, 4, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/pointer_alias.cpp, pointer_alias::unused_captured_alias_bad, 4, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/pointer_alias.cpp, pointer_alias::store_before_unused_capture_bad, 3, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+codetoanalyze/cpp/liveness/range_for_nullptr_end.cpp, range_for_nullptr_end::FP_nullptr_end_range_for_ok, 2, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+codetoanalyze/cpp/liveness/range_for_nullptr_end.cpp, range_for_nullptr_end::dead_store_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/sizeof_only_read.cpp, sizeof_only_read::never_referenced_bad, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/sizeof_only_read.cpp, sizeof_only_read::overwritten_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/sizeof_only_read.cpp, sizeof_only_read::sizeof_type_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
