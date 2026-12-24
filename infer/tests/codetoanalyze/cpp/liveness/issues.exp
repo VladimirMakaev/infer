@@ -1,5 +1,8 @@
 codetoanalyze/cpp/liveness/computed_goto.cpp, computed_goto::FP_computed_live_ok, 2, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned char const *`)]
 codetoanalyze/cpp/liveness/computed_goto.cpp, computed_goto::dead_control_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+codetoanalyze/cpp/liveness/const_local_constant_expression.cpp, const_local_constant_expression::FP_template_argument_ok, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
+codetoanalyze/cpp/liveness/const_local_constant_expression.cpp, const_local_constant_expression::FP_array_bound_ok, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned long const `)]
+codetoanalyze/cpp/liveness/const_local_constant_expression.cpp, const_local_constant_expression::dead_store_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/dead_stores.cpp, dead_stores::easy_bad, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/dead_stores.cpp, dead_stores::throw_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
 codetoanalyze/cpp/liveness/dead_stores.cpp, dead_stores::reassign_param_bad, 0, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
