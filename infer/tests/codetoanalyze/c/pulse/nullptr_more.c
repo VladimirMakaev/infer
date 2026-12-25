@@ -143,3 +143,58 @@ void unreachable_null_no_return_ok() {
   }
   *p = 42;
 }
+
+struct elem {
+  int tag;
+};
+
+static struct elem elems[4];
+
+static struct elem* checked_elem(struct elem* e) {
+  if (e == NULL) {
+    return NULL;
+  }
+  return e;
+}
+
+static void mark_elem_if_first(int k) {
+  if (k == 0) {
+    struct elem* e = &elems[k];
+    e->tag = 1;
+    checked_elem(e)->tag = 2;
+  }
+}
+
+// FP: [e] is the address of an element of a global array so it is never null, but once [k] is
+// known to be 0 the null case of [checked_elem] merges [e] into the value of [k] and Pulse no
+// longer sees that the merged value is the address of an element of [elems]
+void FP_mark_first_elem_ok(void) { mark_elem_if_first(0); }
+
+static void check_elem_if_first(int k) {
+  if (k == 0) {
+    struct elem* e = &elems[k];
+    checked_elem(e)->tag = 2;
+  }
+}
+
+// FP: same as above when [e] is not accessed before the call
+void FP_check_first_elem_ok(void) { check_elem_if_first(0); }
+
+static void mark_elem_if_second(int k) {
+  if (k == 1) {
+    struct elem* e = &elems[k];
+    e->tag = 1;
+    checked_elem(e)->tag = 2;
+  }
+}
+
+void mark_second_elem_ok(void) { mark_elem_if_second(1); }
+
+static struct elem* find_elem(int k) {
+  if (k >= 4) {
+    return NULL;
+  }
+  return &elems[k];
+}
+
+void find_elem_out_of_range_bad(void) { find_elem(4)->tag = 1; }
