@@ -242,6 +242,7 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | AwaitedAwaitable
   | ContentsOverwritten _
   | CopiedInto _
+  | LiveCopies _
   | CopiedReturn _
   (* a caller extends the invalidation to the interiors only if no path may have kept the storage *)
   | CppDeleteMayKeepStorage
@@ -426,6 +427,9 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       (* arbitrary, doesn't matter much which side *) Some attr1
   | FailureOutcome origins1, FailureOutcome origins2 ->
       Some (FailureOutcome (Attribute.FailureOriginSet.union_capped origins1 origins2))
+  | LiveCopies sites1, LiveCopies sites2 ->
+      (* a copy live on either path may still be read: keeping it can only withhold a report *)
+      Some (LiveCopies (Attribute.CopySites.union sites1 sites2))
   | WrittenTo (ts1, _), WrittenTo (ts2, _) ->
       (* pick the most recent event *)
       if Timestamp.compare ts1 ts2 >= 0 then Some attr1 else Some attr2

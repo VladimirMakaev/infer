@@ -643,6 +643,18 @@ module Internal = struct
       BaseAddressAttributes.get_copied_into addr (astate.post :> base_domain).attrs
 
 
+    let get_live_copies addr astate =
+      BaseAddressAttributes.get_live_copies addr (astate.post :> base_domain).attrs
+
+
+    let add_live_copy addr site astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.add_live_copy addr site)
+
+
+    let remove_live_copies addr astate =
+      map_post_attrs astate ~f:(BaseAddressAttributes.remove_live_copies addr)
+
+
     let get_copied_return addr astate =
       BaseAddressAttributes.get_copied_return addr (astate.post :> base_domain).attrs
 
@@ -3624,6 +3636,16 @@ module AddressAttributes = struct
   let get_static_type v astate = SafeAttributes.get_static_type (CanonValue.canon' astate v) astate
 
   let get_copied_into v astate = SafeAttributes.get_copied_into (CanonValue.canon' astate v) astate
+
+  let get_live_copies v astate = SafeAttributes.get_live_copies (CanonValue.canon' astate v) astate
+
+  let add_live_copy v site astate =
+    SafeAttributes.add_live_copy (CanonValue.canon' astate v) site astate
+
+
+  let remove_live_copies v astate =
+    SafeAttributes.remove_live_copies (CanonValue.canon' astate v) astate
+
 
   let get_copied_return v astate =
     ( SafeAttributes.get_copied_return (CanonValue.canon' astate v) astate

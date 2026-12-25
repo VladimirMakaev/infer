@@ -102,6 +102,53 @@ val mark_intermediates_with_shared_source :
 (** Do not report intermediate copies whose source object is also used by another argument of the
     same call. Addresses are evaluated in the state before applying the callee. *)
 
+val is_part_of_variable : DecompilerExpr.source_expr option -> bool
+(** the source is a part of a variable, e.g. a field of a local, rather than a whole one *)
+
+type field_source_copy
+
+val field_source_copies : t -> field_source_copy list
+(** the copies into a field or an intermediate whose source is a part of a variable *)
+
+val field_source_copy_source : field_source_copy -> AbstractValue.t
+
+val keep_overwritten_copy : field_source_copy -> AbductiveDomain.t -> t -> t
+(** an assignment is about to give the source of this copy a new value on this path: keep the copy
+    as it is now if this path's [LiveCopies] of the source list it, so that a later copy of the same
+    source into a field of the same name does not hide it *)
+
+(** One precondition of a callee known to read only what its preconditions show: the values of its
+    formals in it, and the heap it accessed. *)
+type callee_footprint
+
+val callee_footprint_of_pre :
+     Pvar.t list
+  -> escapes:(int * Fieldname.t list) list
+  -> PulseBaseDomain.t
+  -> callee_footprint option
+(** the footprint of the precondition of one of the callee's summaries, given its formals and the
+    parts of what they point to that its body hands to the functions it calls (formal index, fields
+    from the formal's object); [None] when the precondition names a global *)
+
+val record_source_uses :
+     Location.t
+  -> Timestamp.t
+  -> Exp.t
+  -> (Exp.t * Typ.t) list
+  -> field_source_copy list
+  -> reads:(int * AbstractValue.t) list
+  -> integer_reads:AbstractValue.t list
+  -> footprints:callee_footprint list option Lazy.t
+  -> AbductiveDomain.t
+  -> t
+  -> t
+(** Record the call as a use of the value each of these copies copied, at each of its sites that
+    this path's [LiveCopies] of the source lists, when the call may read it through the addresses
+    [reads] (argument index and address, evaluated in the state before applying the callee): an
+    address that reaches the source or is a part of it, narrowed by [footprints] when given to what
+    they touch from the matching formals. The values of integer arguments ([integer_reads]) may be
+    addresses too: they count by what they reach, never narrowed. *)
+
 val record_suspension : Location.t -> Timestamp.t -> t -> t
 (** Note that the procedure suspends here, so anything it only borrows may hold a different value
     when it resumes. *)

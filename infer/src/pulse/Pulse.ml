@@ -230,6 +230,91 @@ let move_operation_of_copied_type_copies {InterproceduralAnalysis.tenv; analyze_
                       false ) ) ) )
 
 
+(** The parts of what its formals point to that a body hands to the functions it calls, as (formal
+    index, fields from the formal's object), e.g. [(0, [other])] for [other.empty()] in a method:
+    [Some] only when every call is of a constant function and takes numbers, constants and such
+    parts only. *)
+let callee_escapes proc_desc =
+  let formals = List.map (Procdesc.get_pvar_formals proc_desc) ~f:fst in
+  let formal_index pvar =
+    List.findi formals ~f:(fun _ formal -> Pvar.equal formal pvar) |> Option.map ~f:fst
+  in
+  let rec fields_to (exp : Exp.t) fields =
+    match exp with
+    | Lfield ({exp}, field, _) ->
+        fields_to exp (field :: fields)
+    | Var id ->
+        Some (id, fields)
+    | _ ->
+        None
+  in
+  let exception Other_call in
+  match
+    Procdesc.fold_instrs proc_desc ~init:(Ident.Map.empty, [])
+      ~f:(fun (loaded, passed) _ (instr : Sil.instr) ->
+        match instr with
+        | Load {id; e= Lvar pvar} ->
+            ( Option.value_map (formal_index pvar) ~default:loaded ~f:(fun index ->
+                  Ident.Map.add id index loaded )
+            , passed )
+        | Load _ | Store _ | Prune _ | Metadata _ ->
+            (loaded, passed)
+        | Call (_, Const (Cfun _), actuals, _, _) ->
+            let passed =
+              List.fold actuals ~init:passed ~f:(fun passed ((actual : Exp.t), (typ : Typ.t)) ->
+                  match (typ.desc, actual) with
+                  | (Tint _ | Tfloat _), _ | _, Const (Cint _ | Cfloat _ | Cstr _) ->
+                      passed
+                  | _ ->
+                      actual :: passed )
+            in
+            (loaded, passed)
+        | Call _ ->
+            raise_notrace Other_call )
+  with
+  | exception Other_call ->
+      None
+  | loaded, passed ->
+      List.map passed ~f:(fun actual ->
+          let open IOption.Let_syntax in
+          let* id, fields = fields_to actual [] in
+          let+ index = Ident.Map.find_opt id loaded in
+          (index, fields) )
+      |> Option.all
+
+
+(** The preconditions of a callee whose body only loads, stores, and calls functions with numbers,
+    constants or parts of what its formals point to ({!callee_escapes}): a load shows in a
+    precondition, a store reads nothing, and the code it calls may read what it is handed, which
+    counts whole. What its preconditions and those parts reach is then all it reads of what its
+    arguments point to. A precondition naming a global gives none. [None] for any other callee. *)
+let leaf_callee_footprints {InterproceduralAnalysis.analyze_dependency} (callee, proc_desc) =
+  let open IOption.Let_syntax in
+  let* escapes = callee_escapes proc_desc in
+  let* {PulseSummary.main= {pre_post_list; non_disj}; specialized} =
+    Result.ok (analyze_dependency callee)
+  in
+  let* () =
+    Option.some_if
+      ( Specialization.Pulse.Map.is_empty specialized
+      && (not (NonDisjDomain.Summary.has_dropped_disjuncts non_disj))
+      && not (List.is_empty pre_post_list) )
+      ()
+  in
+  let formals = List.map (Procdesc.get_pvar_formals proc_desc) ~f:fst in
+  List.map pre_post_list ~f:(fun (exec : ExecutionDomain.summary) ->
+      let summary =
+        match exec with
+        | ContinueProgram summary | ExceptionRaised summary ->
+            summary
+        | Stopped stopped ->
+            ExecutionDomain.summary_of_stopped_execution stopped
+      in
+      NonDisjDomain.callee_footprint_of_pre formals ~escapes
+        (AbductiveDomain.Summary.get_pre summary) )
+  |> Option.all
+
+
 let is_non_deleted_copy (tenv_method : Struct.tenv_method) =
   let pname = tenv_method.name in
   (* TODO: Default is set to true for now because we can't get the attributes of library calls right now. *)
@@ -2724,11 +2809,14 @@ module PulseTransferFunctions = struct
                     set_global_astates limit path analysis_data exp typ loc astate astate_n ) )
           in
           let astates = List.take astates limit in
+          (* only while there are some does the call need its resolved callee *)
+          let field_source_copies = NonDisjDomain.field_source_copies astate_n in
           (* [astates_before] are the states after we evaluate args but before we apply the callee. This is needed for PulseNonDisjunctiveOperations to determine whether we are copying from something pointed to by [this].  *)
           CallGlobalForStats.init_before_call () ;
-          let astates, astate_n, astates_before, closure_calls =
+          let astates, astate_n, astates_before, closure_calls, resolved_calls =
             let astates_before = ref [] in
             let closure_calls = ref [] in
+            let resolved_calls = ref [] in
             let res, post_astate_n, _ =
               List.rev astates
               |> List.fold ~init:([], NonDisjDomain.bottom, 0)
@@ -2762,6 +2850,8 @@ module PulseTransferFunctions = struct
                                   not accept more complicated types than lists of states (we need a pair of the
                                   before astate and the list of results) *)
                          astates_before := astate :: !astates_before ;
+                         if not (List.is_empty field_source_copies) then
+                           resolved_calls := (callee_pname, func_args) :: !resolved_calls ;
                          disjunct_calls :=
                            ( astate
                            , callee_pname
@@ -2785,7 +2875,8 @@ module PulseTransferFunctions = struct
             ( PulseReport.report_exec_results analysis_data path loc res
             , post_astate_n
             , astates_before
-            , !closure_calls )
+            , !closure_calls
+            , !resolved_calls )
           in
           if not (CallGlobalForStats.is_node_not_stuck ()) then (
             if Config.log_pulse_coverage then add_verbose_never_return_info proc_desc instr loc ;
@@ -2794,8 +2885,35 @@ module PulseTransferFunctions = struct
           let astate_n, astates =
             let pname = Procdesc.get_proc_name proc_desc in
             let integer_type_widths = Exe_env.get_integer_type_widths pname in
+            (* only the body of the callee every state resolved the call to, if no model replaced
+               it, and only when the call may concern a copy *)
+            let resolved_callee =
+              lazy
+                ( match resolved_calls with
+                | (Some callee, func_args) :: others
+                  when (not call_flags.CallFlags.cf_virtual)
+                       && List.for_all others ~f:(fun (other, _) ->
+                           Option.exists other ~f:(Procname.equal callee) )
+                       && Option.is_none (PulseModels.dispatch_builtins callee func_args)
+                       && Option.is_none (PulseModels.dispatch tenv callee func_args)
+                       && Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+                           attrs.ProcAttributes.is_defined ) ->
+                    Procdesc.load callee |> Option.map ~f:(fun callee_desc -> (callee, callee_desc))
+                | _ ->
+                    None )
+            in
+            let callee_footprints =
+              lazy
+                (Option.bind (Lazy.force resolved_callee) ~f:(leaf_callee_footprints analysis_data))
+            in
+            let overwrite_wrapper =
+              lazy
+                (Option.bind (Lazy.force resolved_callee) ~f:(fun (_, callee_desc) ->
+                     PulseNonDisjunctiveOperations.overwrite_wrapper tenv callee_desc ) )
+            in
             PulseNonDisjunctiveOperations.call integer_type_widths tenv proc_desc cfg_node path loc
-              ~call_exp ~actuals ~astates_before astates astate_n
+              ~call_exp ~actuals ~astates_before ~copies:field_source_copies ~callee_footprints
+              ~overwrite_wrapper astates astate_n
           in
           let astate_n =
             List.fold closure_calls ~init:astate_n

@@ -295,6 +295,23 @@ let get_closure_proc_name = get_attribute Attributes.get_closure_proc_name
 
 let get_copied_into = get_attribute Attributes.get_copied_into
 
+let get_live_copies = get_attribute Attributes.get_live_copies
+
+let add_live_copy address site attrs =
+  let sites =
+    get_live_copies address attrs
+    |> Option.value ~default:Attribute.CopySites.empty
+    |> Attribute.CopySites.add site
+  in
+  let attr = Attribute.LiveCopies sites in
+  Graph.update address
+    (fun old ->
+      Some (Option.value_map old ~default:(Attributes.singleton attr) ~f:(Attributes.update attr)) )
+    attrs
+
+
+let remove_live_copies = remove_attribute Attributes.remove_live_copies
+
 let get_copied_return = get_attribute Attributes.get_copied_return
 
 let remove_copied_return = remove_attribute Attributes.remove_copied_return
@@ -516,6 +533,12 @@ module type S = sig
   val get_closure_proc_name : key -> t -> Procname.t option
 
   val get_copied_into : key -> t -> Attribute.CopiedInto.t option
+
+  val get_live_copies : key -> t -> Attribute.CopySites.t option
+
+  val add_live_copy : key -> Attribute.CopySite.t -> t -> t
+
+  val remove_live_copies : key -> t -> t
 
   val get_copied_return :
     key -> t -> (AbstractValue.t * bool * Attribute.CopyOrigin.t * Location.t) option

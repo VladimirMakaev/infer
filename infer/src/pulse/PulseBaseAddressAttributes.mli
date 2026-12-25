@@ -69,6 +69,12 @@ module type S = sig
 
   val get_copied_into : key -> t -> Attribute.CopiedInto.t option
 
+  val get_live_copies : key -> t -> Attribute.CopySites.t option
+
+  val add_live_copy : key -> Attribute.CopySite.t -> t -> t
+
+  val remove_live_copies : key -> t -> t
+
   val get_copied_return :
     key -> t -> (AbstractValue.t * bool * Attribute.CopyOrigin.t * Location.t) option
 

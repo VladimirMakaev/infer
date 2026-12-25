@@ -31,10 +31,22 @@ val call :
   -> call_exp:Exp.t
   -> actuals:(Exp.t * Typ.t) list
   -> astates_before:AbductiveDomain.t list
+  -> copies:NonDisjDomain.field_source_copy list
+  -> callee_footprints:NonDisjDomain.callee_footprint list option Lazy.t
+  -> overwrite_wrapper:(int * Fieldname.t list) option Lazy.t
   -> ExecutionDomain.t list
   -> NonDisjDomain.t
   -> NonDisjDomain.t * ExecutionDomain.t list
-(** Abstract semantics for a funcation call *)
+(** Abstract semantics for a funcation call. [copies] are {!NonDisjDomain.field_source_copies}
+    before the call, [callee_footprints] the preconditions of a callee known to read only what they
+    show, see {!NonDisjDomain.record_source_uses}, and [overwrite_wrapper] what {!overwrite_wrapper}
+    finds in the callee. *)
+
+val overwrite_wrapper : Tenv.t -> Procdesc.t -> (int * Fieldname.t list) option
+(** For a procedure whose body only gives a part of what one of its arguments points to a new value
+    without reading it, with one call to a [std::basic_string] assignment or [clear] or to a
+    compiler-generated assignment of such members, e.g. [void reset() { text.clear(); }]: the index
+    of that argument and the fields that lead from it to that part. *)
 
 val mark_modified_copies_and_parameters :
   Var.t list -> ExecutionDomain.t list -> NonDisjDomain.t -> NonDisjDomain.t

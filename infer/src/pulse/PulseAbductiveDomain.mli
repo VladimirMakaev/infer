@@ -327,6 +327,12 @@ module AddressAttributes : sig
 
   val get_copied_into : AbstractValue.t -> t -> Attribute.CopiedInto.t option
 
+  val get_live_copies : AbstractValue.t -> t -> Attribute.CopySites.t option
+
+  val add_live_copy : AbstractValue.t -> Attribute.CopySite.t -> t -> t
+
+  val remove_live_copies : AbstractValue.t -> t -> t
+
   val get_copied_return :
     AbstractValue.t -> t -> (AbstractValue.t * bool * Attribute.CopyOrigin.t * Location.t) option
 

@@ -155,6 +155,16 @@ module Attribute = struct
           false
   end
 
+  module CopySite = struct
+    type t = {copied_into: CopiedInto.t; location: Location.t}
+    [@@deriving compare, equal, yojson_of]
+
+    let pp fmt {copied_into; location} =
+      F.fprintf fmt "%a at %a" CopiedInto.pp copied_into Location.pp location
+  end
+
+  module CopySites = PrettyPrintable.MakePPSet (CopySite)
+
   module ConfigUsage = struct
     type t = ConfigName of ConfigName.t | StringParam of {v: AbstractValue.t; config_type: string}
     [@@deriving compare, equal]
@@ -358,6 +368,10 @@ module Attribute = struct
       (* Deleted by a [delete] whose deallocation function is not known to be the global one,
          e.g. a class-specific [operator delete] that keeps the storage for a new object. Post-only,
          payload-free; appended to preserve existing ranks. *)
+    | LiveCopies of (CopySites.t[@yojson.opaque])
+      (* The copies into a field or an intermediate made at these sites copied the value this
+         object, a part of a variable, holds now. Intra-procedural and post-only; appended to
+         preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -381,6 +395,8 @@ module Attribute = struct
   let contents_overwritten_rank = Variants.contentsoverwritten.rank
 
   let copied_into_rank = Variants.copiedinto.rank
+
+  let live_copies_rank = Variants.livecopies.rank
 
   let copied_return_rank = Variants.copiedreturn.rank
 
@@ -477,6 +493,8 @@ module Attribute = struct
         F.pp_print_string f "CopiedSomewhereUnseen"
     | CppDeleteMayKeepStorage ->
         F.pp_print_string f "CppDeleteMayKeepStorage"
+    | LiveCopies sites ->
+        F.fprintf f "LiveCopies %a" CopySites.pp sites
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -612,6 +630,7 @@ module Attribute = struct
         true
     | FailureOutcome _
     (* a fact about what a call PRODUCED, so it says nothing about the caller's precondition *)
+    | LiveCopies _
     | Invalid _
     | AbsentFromContainer
     | Allocated _
@@ -685,6 +704,7 @@ module Attribute = struct
     | ConfigUsage _
     | ContentsOverwritten _
     | CopiedInto _
+    | LiveCopies _
     | CopiedReturn _
     | DerivedFrom _
     | DictContainConstKeys
@@ -723,7 +743,7 @@ module Attribute = struct
 
   let make_suitable_for_summary attr =
     match attr with
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | LiveCopies _ | SourceOriginOfCopy _ ->
         None
     | Tainted tainted ->
         let tainted' =
@@ -873,7 +893,7 @@ module Attribute = struct
         StdVectorErased (add_call_to_trace trace)
     | WrittenTo (_timestamp, trace) ->
         WrittenTo (timestamp, add_call_to_trace trace)
-    | CopiedInto _ | SourceOriginOfCopy _ ->
+    | CopiedInto _ | LiveCopies _ | SourceOriginOfCopy _ ->
         L.die InternalError "Unexpected attribute %a in the summary of %a" pp attr Procname.pp
           proc_name
     | UsedAsBranchCond (pname, location, trace) ->
@@ -1012,6 +1032,7 @@ module Attribute = struct
       | ConfigUsage (ConfigName _)
       | ContentsOverwritten _
       | CopiedInto _
+      | LiveCopies _
       | CppLifetimeBegun
       | CSharpResourceReleased
       | DictContainConstKeys
@@ -1290,6 +1311,13 @@ module Attributes = struct
     get_by_rank Attribute.copied_into_rank ~dest:(function[@warning "-partial-match"]
         | CopiedInto copied_into -> copied_into )
 
+
+  let get_live_copies =
+    get_by_rank Attribute.live_copies_rank ~dest:(function[@warning "-partial-match"]
+        | LiveCopies sites -> sites )
+
+
+  let remove_live_copies = remove_by_rank Attribute.live_copies_rank
 
   let get_copied_return =
     get_by_rank Attribute.copied_return_rank ~dest:(function[@warning "-partial-match"]

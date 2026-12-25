@@ -94,6 +94,13 @@ module CopiedInto : sig
   val pp : F.formatter -> t -> unit
 end
 
+(** where a copy was made, and into what *)
+module CopySite : sig
+  type t = {copied_into: CopiedInto.t; location: Location.t} [@@deriving compare, equal]
+end
+
+module CopySites : PrettyPrintable.PPSet with type elt = CopySite.t
+
 module ConfigUsage : sig
   type t = ConfigName of ConfigName.t | StringParam of {v: AbstractValue.t; config_type: string}
   [@@deriving equal]
@@ -267,6 +274,10 @@ type t =
           it. The object's lifetime ended but its storage may not have been released, so a caller
           does not extend the invalidation to its fields and elements. Post-only, payload-free.
           Appended to preserve existing ranks. *)
+  | LiveCopies of CopySites.t
+      (** the copies into a field or an intermediate made at these sites copied the value that this
+          object, a part of a variable, holds now; an assignment proved to overwrite the object ends
+          that. Intra-procedural and post-only. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -288,6 +299,10 @@ module Attributes : sig
   val get_used_as_branch_cond : t -> (Procname.t * Location.t * Trace.t) option
 
   val get_copied_into : t -> CopiedInto.t option
+
+  val get_live_copies : t -> CopySites.t option
+
+  val remove_live_copies : t -> t
 
   val get_copied_return : t -> (AbstractValue.t * bool * CopyOrigin.t * Location.t) option
 

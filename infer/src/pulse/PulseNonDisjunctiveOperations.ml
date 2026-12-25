@@ -460,6 +460,16 @@ let is_unmovable_copy_into_conditional_result ~is_captured_by_ref ~is_reached_th
       false
 
 
+(* A copy into a field or an intermediate whose source is a part of a variable records where it was
+   made on the source, which [NonDisjDomain.record_source_uses] reads. *)
+let add_live_copy (copied_into : Attribute.CopiedInto.t) source_opt location source_addr astate =
+  match copied_into with
+  | (IntoField _ | IntoIntermediate _) when NonDisjDomain.is_part_of_variable source_opt ->
+      AddressAttributes.add_live_copy source_addr {Attribute.CopySite.copied_into; location} astate
+  | IntoField _ | IntoIntermediate _ | IntoVar _ ->
+      astate
+
+
 let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
     proc_lvalue_ref_parameters integer_type_widths tenv proc_desc node path location from args
     ~astates_before (astate_n, astate) =
@@ -549,7 +559,8 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
                 in
                 AddressAttributes.add_one source_addr (CopiedInto copy_into) astate
                 |> AddressAttributes.add_one copy_addr
-                     (SourceOriginOfCopy {source= source_addr; is_unmovable_source}) )
+                     (SourceOriginOfCopy {source= source_addr; is_unmovable_source})
+                |> add_live_copy copy_into source_opt location source_addr )
           in
           ( NonDisjDomain.add_var copy_into ~copy_addr
               ~source_addr_opt:(Option.map source_addr_typ_opt ~f:fst3)
@@ -585,17 +596,21 @@ let add_copies_to_pvar_or_field ~is_captured_by_ref ~is_reached_through_pointer
             let astate', source_addr_opt, source_expr_opt =
               Option.value_map source_addr_typ_opt ~default:(astate, None, None)
                 ~f:(fun (source_addr, source, _) ->
+                  let source_expr_opt =
+                    match (source : DecompilerExpr.t) with
+                    | SourceExpr (source_expr, _) ->
+                        Some source_expr
+                    | Unknown _ ->
+                        None
+                  in
                   ( AddressAttributes.add_one source_addr (CopiedInto (IntoField {field})) astate
                     |> AddressAttributes.add_one copy_addr
                          (SourceOriginOfCopy
                             { source= source_addr
                             ; is_unmovable_source= Typ.is_const_reference_on_source source_typ } )
+                    |> add_live_copy (IntoField {field}) source_expr_opt location source_addr
                   , Some source_addr
-                  , match (source : DecompilerExpr.t) with
-                    | SourceExpr (source_expr, _) ->
-                        Some source_expr
-                    | Unknown _ ->
-                        None ) )
+                  , source_expr_opt ) )
             in
             Some
               ( NonDisjDomain.add_field field ~source_addr_opt (get_copy_spec source_expr_opt)
@@ -831,6 +846,7 @@ let add_copied_return node path location pname actuals (astate_n, astate) =
             |> AddressAttributes.add_one source (CopiedInto into)
             |> AddressAttributes.add_one ret_addr
                  (SourceOriginOfCopy {source; is_unmovable_source= is_const_ref})
+            |> add_live_copy into source_opt location source
           in
           let astate_n =
             NonDisjDomain.add_var into ~copy_addr:ret_addr ~source_addr_opt:(Some source)
@@ -897,31 +913,268 @@ let mark_copies_of_moved_sources path location pname actuals (astate_n, astate) 
       None
 
 
-let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~astates_before astates
-    astate_n =
+(* [std::basic_string]'s assignments and [clear] give the string a whole new value, and read nothing
+   of the old one. *)
+let is_string_overwrite =
+  let dispatch : (Tenv.t, unit, unit) ProcnameDispatcher.ProcName.dispatcher =
+    let open ProcnameDispatcher.ProcName in
+    make_dispatcher
+      [ -"std" &:: "basic_string" &:: "operator=" &--> ()
+      ; -"std" &:: "basic_string" &:: "assign" &--> ()
+      ; -"std" &:: "basic_string" &:: "clear" &--> () ]
+  in
+  fun tenv pname -> Option.is_some (dispatch tenv pname)
+
+
+(* [std::basic_string], also inside an inline namespace of the library, e.g. [std::__1] *)
+let is_std_basic_string (name : Typ.Name.t) =
+  match name with
+  | CppClass {name} -> (
+    match QualifiedCppName.to_list name with
+    | "std" :: rest -> (
+      match List.rev rest with
+      | "basic_string" :: inline_namespaces ->
+          List.for_all inline_namespaces ~f:(String.is_prefix ~prefix:"__")
+      | _ ->
+          false )
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+(* A compiler-generated copy or move assignment assigns each base and member in turn, so it gives
+   the whole object a new value without reading the old one when each of those assignments does: a
+   scalar or a pointer, a [std::basic_string], an array of these, or a class whose own assignment
+   is compiler-generated too. A user-declared assignment can do anything, read the old value
+   included. *)
+let rec is_overwritten_by_implicit_assignment tenv ~visited (typ : Typ.t) =
+  match typ.desc with
+  | Tint _ | Tfloat _ | Tptr _ ->
+      true
+  | Tarray {elt} ->
+      is_overwritten_by_implicit_assignment tenv ~visited elt
+  | Tstruct name ->
+      is_class_overwritten_by_implicit_assignment tenv ~visited name
+  | Tvoid | Tfun _ | TVar _ ->
+      false
+
+
+and is_class_overwritten_by_implicit_assignment tenv ~visited name =
+  is_std_basic_string name
+  || (not (Typ.Name.Set.mem name visited))
+     &&
+     match Tenv.lookup tenv name with
+     | Some {fields; supers; methods; dummy= false} ->
+         let visited = Typ.Name.Set.add name visited in
+         List.for_all methods ~f:(fun {Struct.name= method_name} ->
+             (not (Procname.is_cpp_assignment_operator method_name))
+             || Option.exists (IRAttributes.load method_name) ~f:(fun attrs ->
+                 attrs.ProcAttributes.is_cpp_implicit ) )
+         && List.for_all supers ~f:(is_class_overwritten_by_implicit_assignment tenv ~visited)
+         && List.for_all fields ~f:(fun ({typ} : Struct.field) ->
+             is_overwritten_by_implicit_assignment tenv ~visited typ )
+     | Some {dummy= true} | None ->
+         false
+
+
+(* Whether the call gives the object its first argument points to a whole new value without reading
+   the old one: proved for the assignments of [std::basic_string] and for compiler-generated
+   assignments of classes made of such members, never assumed from the name alone. *)
+let is_proven_overwrite tenv pname actuals =
+  (not (List.is_empty actuals))
+  && ( is_string_overwrite tenv pname
+     || Procname.is_cpp_assignment_operator pname
+        && Option.exists (IRAttributes.load pname) ~f:(fun attrs ->
+            attrs.ProcAttributes.is_cpp_implicit )
+        && Option.exists
+             (Procname.get_class_type_name pname)
+             ~f:(is_class_overwritten_by_implicit_assignment tenv ~visited:Typ.Name.Set.empty) )
+
+
+(* A callee whose body only gives a part of what one of its arguments points to a new value, with
+   one call that [is_proven_overwrite] proves, e.g. [void reset() { text.clear(); }]: that argument
+   and the fields that lead from it to that part. The other arguments of that call are constants or
+   the callee's other arguments, which the caller counts as read as usual. Besides loading its
+   arguments, the body may only check that the object of a method call exists, a load whose value
+   nothing uses ([_=*n$0.text] before [text.clear()]). *)
+let overwrite_wrapper tenv proc_desc =
+  let formals = List.map (Procdesc.get_pvar_formals proc_desc) ~f:fst in
+  let formal_index pvar =
+    List.findi formals ~f:(fun _ formal -> Pvar.equal formal pvar) |> Option.map ~f:fst
+  in
+  let rec fields_to (exp : Exp.t) fields =
+    match exp with
+    | Lfield ({exp}, field, _) ->
+        fields_to exp (field :: fields)
+    | Var id ->
+        Some (id, fields)
+    | _ ->
+        None
+  in
+  let exception Not_a_wrapper in
+  match
+    Procdesc.fold_instrs proc_desc ~init:(Ident.Map.empty, [], [])
+      ~f:(fun (loaded, checked, calls) _ (instr : Sil.instr) ->
+        match instr with
+        | Load {id; e= Lvar pvar} -> (
+          match formal_index pvar with
+          | Some index ->
+              (Ident.Map.add id index loaded, checked, calls)
+          | None ->
+              raise_notrace Not_a_wrapper )
+        | Load {id; e} when Ident.is_none id -> (
+          match fields_to e [] with
+          | Some (root, _) ->
+              (loaded, root :: checked, calls)
+          | None ->
+              raise_notrace Not_a_wrapper )
+        | Store {e1= Lvar pvar} when Pvar.is_return pvar ->
+            (loaded, checked, calls)
+        | Metadata _ ->
+            (loaded, checked, calls)
+        | Call (_, Const (Cfun pname), actuals, _, _) ->
+            (loaded, checked, (pname, actuals) :: calls)
+        | Load _ | Store _ | Prune _ | Call _ ->
+            raise_notrace Not_a_wrapper )
+  with
+  | exception Not_a_wrapper ->
+      None
+  | loaded, checked, [(pname, ((overwritten, _) :: others as actuals))]
+    when List.for_all checked ~f:(fun root -> Ident.Map.mem root loaded)
+         && is_proven_overwrite tenv pname actuals ->
+      let is_other_formal index (exp : Exp.t) =
+        match exp with
+        | Const _ ->
+            true
+        | Var id ->
+            Option.exists (Ident.Map.find_opt id loaded) ~f:(fun other ->
+                not (Int.equal other index) )
+        | _ ->
+            false
+      in
+      let open IOption.Let_syntax in
+      let* id, fields = fields_to overwritten [] in
+      let* index = Ident.Map.find_opt id loaded in
+      Option.some_if
+        (List.for_all others ~f:(fun (exp, _) -> is_other_formal index exp))
+        (index, fields)
+  | _ ->
+      None
+
+
+let eval_pointer_actuals path loc actuals astate =
+  List.fold_map actuals ~init:astate ~f:(fun astate (actual, (typ : Typ.t)) ->
+      match typ.desc with
+      | Tptr _ -> (
+        match try_eval path loc actual astate with
+        | Some (astate, address) ->
+            (astate, (actual, Some address))
+        | None ->
+            (astate, (actual, None)) )
+      | _ ->
+          (astate, (actual, None)) )
+
+
+(* the values of the integer arguments: a cast to an integer keeps the address it casts *)
+let eval_integer_actuals path loc actuals astate =
+  List.fold actuals ~init:(astate, []) ~f:(fun (astate, values) (actual, (typ : Typ.t)) ->
+      match typ.desc with
+      | Tint _ -> (
+        match try_eval path loc actual astate with
+        | Some (astate, value) ->
+            (astate, value :: values)
+        | None ->
+            (astate, values) )
+      | _ ->
+          (astate, values) )
+
+
+(* An object proved overwritten no longer holds the contents any copy of it, or of a part of it,
+   copied: on this path, end its [LiveCopies] so that [NonDisjDomain.record_source_uses] stops
+   counting reads of it. Its copied mark stays: an assignment or [clear] keeps the buffer and its
+   capacity, which a later move hands on, so a copy whose source is moved later keeps being withheld
+   as without the overwrite, and an overwrite never adds a report. Each of these copies is kept as it
+   is now first, see [NonDisjDomain.keep_overwritten_copy]. The object is the part [fields] leads to
+   from what argument [index] points to. *)
+let forget_overwritten_sources path loc copies (index, fields) actuals astate_n astate =
+  let part =
+    let open IOption.Let_syntax in
+    let* actual, _ = List.nth actuals index in
+    let* astate, address = try_eval path loc actual astate in
+    let+ part =
+      List.fold fields ~init:(Some address) ~f:(fun address field ->
+          let* address = address in
+          AbductiveDomain.Memory.find_edge_opt address (FieldAccess field) astate
+          |> Option.map ~f:fst )
+    in
+    (astate, part)
+  in
+  match part with
+  | Some (astate, part) ->
+      let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+      let overwritten =
+        AbductiveDomain.reachable_addresses_from (Seq.return part)
+          ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
+          astate `Post
+      in
+      List.fold copies ~init:(astate_n, astate) ~f:(fun (astate_n, astate) copy ->
+          let source = NonDisjDomain.field_source_copy_source copy in
+          if AbstractValue.Set.mem (get_repr source) overwritten then
+            ( NonDisjDomain.keep_overwritten_copy copy astate astate_n
+            , AddressAttributes.remove_live_copies source astate )
+          else (astate_n, astate) )
+  | None ->
+      (astate_n, astate)
+
+
+let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~astates_before ~copies
+    ~callee_footprints ~overwrite_wrapper astates astate_n =
   match (call_exp : Exp.t) with
   | Const (Cfun pname) | Closure {name= pname} ->
+      (* a value copied from a part of a variable that a path before the call still holds *)
+      let live =
+        (not (List.is_empty copies))
+        && List.exists astates_before ~f:(fun astate ->
+            List.exists copies ~f:(fun copy ->
+                AddressAttributes.get_live_copies
+                  (NonDisjDomain.field_source_copy_source copy)
+                  astate
+                |> Option.is_some ) )
+      in
+      (* the argument, and the part of what it points to, that the call proves to give a new value
+         without reading it: directly, or through a callee that does only that *)
+      let overwritten =
+        if not live then None
+        else if is_proven_overwrite tenv pname actuals then Some (0, [])
+        else Lazy.force overwrite_wrapper
+      in
+      let shares = List.length actuals >= 2 && NonDisjDomain.has_intermediate_copies astate_n in
       let astate_n =
-        if List.length actuals < 2 || not (NonDisjDomain.has_intermediate_copies astate_n) then
-          astate_n
+        if (not shares) && not live then astate_n
         else
           List.fold astates_before ~init:astate_n ~f:(fun astate_n astate ->
-              let astate, addresses =
-                List.fold actuals ~init:(astate, []) ~f:(fun (astate, addresses) (actual, typ) ->
-                    let astate, address =
-                      match typ.Typ.desc with
-                      | Tptr _ -> (
-                        match try_eval path loc actual astate with
-                        | Some (astate, address) ->
-                            (astate, Some address)
-                        | None ->
-                            (astate, None) )
-                      | _ ->
-                          (astate, None)
-                    in
-                    (astate, (actual, address) :: addresses) )
+              let astate, addresses = eval_pointer_actuals path loc actuals astate in
+              let astate_n =
+                if shares then
+                  NonDisjDomain.mark_intermediates_with_shared_source addresses astate astate_n
+                else astate_n
               in
-              NonDisjDomain.mark_intermediates_with_shared_source addresses astate astate_n )
+              if not live then astate_n
+              else
+                (* A part of a variable, e.g. a field of a local, is passed by address: a call that
+                   reads it neither loads nor takes the variable itself. This runs before the
+                   copies this call makes, so that a copy is not a use of its own source. The
+                   argument whose part a proven overwrite assigns is not read. *)
+                let reads =
+                  List.filter_mapi addresses ~f:(fun index (_, address) ->
+                      if Option.exists overwritten ~f:(fun (arg, _) -> Int.equal index arg) then
+                        None
+                      else Option.map address ~f:(fun address -> (index, address)) )
+                in
+                let astate, integer_reads = eval_integer_actuals path loc actuals astate in
+                NonDisjDomain.record_source_uses loc path.PathContext.timestamp call_exp actuals
+                  copies ~reads ~integer_reads ~footprints:callee_footprints astate astate_n )
       in
       (* the paths that reach the end of the scope of the copy may not include this assignment,
          e.g. when it is in a loop whose condition is an unknown call on the copy, which Pulse
@@ -934,12 +1187,23 @@ let call integer_type_widths tenv proc_desc node path loc ~call_exp ~actuals ~as
             astate_n
       in
       continue_fold_map astates ~init:astate_n ~f:(fun astate_n astate ->
+          (* before the copies this call makes, which record their own sources *)
+          let astate_n, astate =
+            match overwritten with
+            | Some overwritten ->
+                forget_overwritten_sources path loc copies overwritten actuals astate_n astate
+            | None ->
+                (astate_n, astate)
+          in
           let default = (astate_n, astate) in
           let ( |-> ) = IOption.continue ~default in
           add_copies integer_type_widths tenv proc_desc node path loc pname actuals ~astates_before
             default
           |-> add_copied_return node path loc pname actuals
-          |-> mark_copies_of_moved_sources path loc pname actuals )
+          |-> mark_copies_of_moved_sources path loc pname actuals
+          (* keep [astate] when none of them applies: it may have forgotten a source *)
+          |> Option.value ~default
+          |> Option.some )
   | _ ->
       (astate_n, astates)
 

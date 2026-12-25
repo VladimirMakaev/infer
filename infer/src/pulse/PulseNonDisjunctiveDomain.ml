@@ -269,6 +269,25 @@ module CalleeWithUnknown = struct
         F.pp_print_string f "unknown"
 
 
+  let of_call (call_exp : Exp.t) actuals =
+    match call_exp with
+    | Const (Cfun callee) | Closure {name= callee} ->
+        let copy_tgt =
+          match actuals with
+          | (tgt, _) :: _
+            when Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
+                     attrs.ProcAttributes.is_cpp_copy_ctor
+                     || attrs.ProcAttributes.is_cpp_copy_assignment
+                     || attrs.ProcAttributes.is_cpp_move_ctor ) ->
+              Some tgt
+          | _ ->
+              None
+        in
+        V {copy_tgt; callee}
+    | _ ->
+        Unknown
+
+
   let is_copy_to_field_or_global = function
     | V {copy_tgt= Some (Lindex _ | Lfield _); callee} ->
         Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
@@ -312,6 +331,159 @@ module PassedTo = struct
 
   let is_moved var x = find_opt var x |> Option.exists ~f:CalleesWithLoc.is_moved
 end
+
+(** a copy made at a given location *)
+module CopyVarAtSite = struct
+  type t = {copy_var: CopyVar.t; location: Location.t} [@@deriving compare]
+
+  let pp fmt {copy_var; location} =
+    F.fprintf fmt "%a at %a" CopyVar.pp copy_var Location.pp location
+end
+
+(** for a copy whose source is a part of a variable, e.g. a field of a local, the calls that may
+    read the value it copied *)
+module SourceUses = struct
+  include MakeMapToCollection (CopyVarAtSite) (CalleesWithLoc)
+
+  let add site callee loc timestamp x = add site (CalleesWithLoc.add callee loc timestamp) x
+end
+
+let copy_spec_location (spec : CopySpec.t) =
+  match spec with Copied {location} | Modified {location} -> location
+
+
+(** for a copy whose source is a part of a variable, the copy as it was when an assignment gave the
+    source a new value: a later copy of the same source into a field of the same name replaces it in
+    the copy map, but it still has to be checked, against the uses of its own site *)
+module OverwrittenCopies = AbstractDomain.Map (CopyVarAtSite) (CopySpec)
+
+let is_part_of_variable (source_opt : DecompilerExpr.source_expr option) =
+  match source_opt with
+  | Some (PVar _, rev_accesses) ->
+      List.exists rev_accesses ~f:(fun (access : DecompilerExpr.access) ->
+          match access with
+          | FieldAccess _ | ArrayAccess _ | CaptureFieldAccess _ ->
+              true
+          | Dereference | MethodCall _ ->
+              false )
+  | Some _ | None ->
+      false
+
+
+type callee_footprint =
+  { formal_values: AbstractValue.t option list
+  ; heap: BaseMemory.t
+  ; escapes: (int * Fieldname.t list) list }
+
+(* No footprint for a precondition that names a global: what the callee reads through it, maybe the
+   caller's source through an address stored there, does not hang off a formal. *)
+let callee_footprint_of_pre formals ~escapes ({stack; heap} : PulseBaseDomain.t) =
+  if BaseStack.exists (fun var _ -> Var.is_global var) stack then None
+  else
+    let formal_values =
+      List.map formals ~f:(fun formal ->
+          BaseStack.find_opt (Var.of_pvar formal) stack
+          |> Option.bind ~f:(fun cell ->
+              BaseMemory.find_edge_opt (ValueOrigin.value cell) Dereference heap )
+          |> Option.map ~f:fst )
+    in
+    Some {formal_values; heap; escapes}
+
+
+module AddressPairs = Stdlib.Set.Make (struct
+  type t = AbstractValue.t * AbstractValue.t [@@deriving compare]
+end)
+
+(* The addresses of the caller that the callee may read through its formal [formal], which the
+   caller passes [address]: walking the caller's heap from [address] and one of the callee's
+   preconditions from the formal's value together, along the edges both have, every address the
+   walk reaches is one the callee computed, and [address] itself is one it reads if the
+   precondition has any edge out of the formal's value. Array indices of the caller and of the
+   callee are unrelated values, so any array access matches any other. The walk follows the
+   callee's precondition only, so it stays as small as that. A part of the formal's object that the
+   callee hands to a function it calls ([escapes]) may be read whole: the addresses on the way to it
+   and everything it reaches count too. [None] if the walk goes too deep. *)
+let footprint_touches {formal_values; heap; escapes} ~formal ~get_repr address astate =
+  match List.nth formal_values formal with
+  | None | Some None ->
+      None
+  | Some (Some formal_value) -> (
+      let max_depth = 8 in
+      let callee_edges node =
+        BaseMemory.find_opt node heap
+        |> Option.value_map ~default:[] ~f:(fun edges ->
+            BaseMemory.Edges.fold edges ~init:[] ~f:(fun acc (access, (target, _)) ->
+                (access, target) :: acc ) )
+      in
+      let matches (caller : Access.t) (callee : Access.t) =
+        match (caller, callee) with
+        | FieldAccess f1, FieldAccess f2 ->
+            Fieldname.equal f1 f2
+        | Dereference, Dereference | ArrayAccess _, ArrayAccess _ ->
+            true
+        | (FieldAccess _ | Dereference | ArrayAccess _), _ ->
+            false
+      in
+      let exception Too_deep in
+      let rec walk todo visited touched =
+        match todo with
+        | [] ->
+            touched
+        | (depth, caller_node, callee_node) :: todo ->
+            let next =
+              List.concat_map (callee_edges callee_node) ~f:(fun (callee_access, callee_next) ->
+                  AbductiveDomain.Memory.fold_edges caller_node astate ~init:[]
+                    ~f:(fun next (caller_access, (caller_next, _)) ->
+                      if matches caller_access callee_access then
+                        (get_repr caller_next, callee_next) :: next
+                      else next ) )
+            in
+            if (not (List.is_empty next)) && depth >= max_depth then raise_notrace Too_deep ;
+            let todo, visited, touched =
+              List.fold next ~init:(todo, visited, touched)
+                ~f:(fun (todo, visited, touched) ((caller_next, callee_next) as pair) ->
+                  let touched = AbstractValue.Set.add caller_next touched in
+                  if AddressPairs.mem pair visited then (todo, visited, touched)
+                  else
+                    ( (depth + 1, caller_next, callee_next) :: todo
+                    , AddressPairs.add pair visited
+                    , touched ) )
+            in
+            walk todo visited touched
+      in
+      let touched =
+        if List.is_empty (callee_edges formal_value) then AbstractValue.Set.empty
+        else AbstractValue.Set.singleton address
+      in
+      let escaped touched =
+        List.fold escapes ~init:touched ~f:(fun touched (index, fields) ->
+            if not (Int.equal index formal) then touched
+            else
+              let rec follow node touched fields =
+                let touched = AbstractValue.Set.add node touched in
+                match fields with
+                | [] ->
+                    AbstractValue.Set.union touched
+                      (AbductiveDomain.reachable_addresses_from (Seq.return node) astate `Post)
+                | field :: fields -> (
+                  match AbductiveDomain.Memory.find_edge_opt node (FieldAccess field) astate with
+                  | Some (next, _) ->
+                      follow (get_repr next) touched fields
+                  | None ->
+                      (* the caller never reached that part, so nothing of its own is there *)
+                      touched )
+              in
+              follow address touched fields )
+      in
+      try
+        Some
+          ( walk
+              [(0, address, formal_value)]
+              (AddressPairs.singleton (address, formal_value))
+              touched
+          |> escaped )
+      with Too_deep -> None )
+
 
 module CopyOrder = struct
   type t =
@@ -384,6 +556,8 @@ module IntraDomElt = struct
     ; loads: Loads.t
     ; stores: Stores.t
     ; passed_to: PassedTo.t
+    ; source_uses: SourceUses.t
+    ; overwritten_copies: OverwrittenCopies.t
     ; reached_end: ReachedEnd.t
     ; shared_intermediates: SharedIntermediates.t
     ; intermediates_with_moved_source: SharedIntermediates.t
@@ -401,18 +575,22 @@ module IntraDomElt = struct
       ; locked
       ; loads
       ; passed_to
+      ; source_uses
+      ; overwritten_copies
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
       ; suspensions } =
     F.fprintf fmt
       "@[@[copy map: %a@],@ @[parameter map: %a@],@ @[destructor checked: %a@],@ @[captured: \
-       %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[reached end: %a@],@ @[shared \
-       intermediates: %a@],@ @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ \
-       @[escaped sources: %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
+       %a@],@ @[locked: %a@],@ @[loads: %a@],@ @[passed to: %a@],@ @[source uses: %a@],@ \
+       @[overwritten copies: %a@],@ @[reached end: %a@],@ @[shared intermediates: %a@],@ \
+       @[intermediates with moved source: %a@],@ @[closure captures: %a@],@ @[escaped sources: \
+       %a@],@ @[escaped copies: %a@],@ @[suspensions: %a@]@]"
       CopyMap.pp copy_map ParameterMap.pp parameter_map DestructorChecked.pp destructor_checked
-      Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to ReachedEnd.pp
-      reached_end SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
+      Captured.pp captured Locked.pp locked Loads.pp loads PassedTo.pp passed_to SourceUses.pp
+      source_uses OverwrittenCopies.pp overwritten_copies ReachedEnd.pp reached_end
+      SharedIntermediates.pp shared_intermediates SharedIntermediates.pp
       intermediates_with_moved_source ClosureCaptures.pp closure_captures CapturedSources.pp
       escaped_sources EscapedCopies.pp escaped_copies TrackedLoc.pp suspensions
 
@@ -429,6 +607,8 @@ module IntraDomElt = struct
     ; loads= Loads.bottom
     ; stores= Stores.bottom
     ; passed_to= PassedTo.bottom
+    ; source_uses= SourceUses.bottom
+    ; overwritten_copies= OverwrittenCopies.empty
     ; reached_end= ReachedEnd.empty
     ; shared_intermediates= SharedIntermediates.empty
     ; intermediates_with_moved_source= SharedIntermediates.empty
@@ -447,18 +627,21 @@ module IntraDomElt = struct
       ; loads
       ; stores
       ; passed_to
+      ; source_uses
+      ; overwritten_copies
       ; reached_end
       ; shared_intermediates
       ; intermediates_with_moved_source
       ; suspensions } =
     TrackedLoc.is_bottom suspensions && CopyMap.is_bottom copy_map
+    && OverwrittenCopies.is_bottom overwritten_copies
     && ReachedEnd.is_bottom reached_end
     && SharedIntermediates.is_bottom shared_intermediates
     && SharedIntermediates.is_bottom intermediates_with_moved_source
     && ParameterMap.is_bottom parameter_map
     && DestructorChecked.is_bottom destructor_checked
     && Captured.is_bottom captured && Locked.is_bottom locked && Loads.is_bottom loads
-    && Stores.is_bottom stores && PassedTo.is_bottom passed_to
+    && Stores.is_bottom stores && PassedTo.is_bottom passed_to && SourceUses.is_bottom source_uses
     && ClosureCaptures.is_bottom closure_captures
     && CapturedSources.is_bottom escaped_sources
     && EscapedCopies.is_bottom escaped_copies
@@ -563,10 +746,14 @@ module IntraDomElt = struct
   (* A copy-map entry keeps the node, location and timestamp of one path (see [CopySpec.join]),
      while the uses of the source are collected from all of them, each with its own path-local
      timestamp. So a use is only compared with the copy if it can follow it in the control flow,
-     and the copy's own call, which every path that makes the copy records too, is not a use. *)
+     and the copy's own call, which every path that makes the copy records too, is not a use.
+     A source that is a part of [pvar] is mostly read without loading or passing [pvar] itself, so
+     the calls that may read the value this copy copied ([source_uses]) count as uses too. Each of
+     those was recorded on a path where this copy had run and its source had kept the value it
+     copied, so it runs after the copy, whatever its location: only a destructor is left out. *)
   let is_never_used_after_copy_into_intermediate_or_field ~copy_order copy_var pvar
       (copy_node : Procdesc.Node.t) (copied_location : Location.t) (copied_timestamp : Timestamp.t)
-      {passed_to; loads; stores; escaped_copies} =
+      {passed_to; source_uses; loads; stores; escaped_copies} =
     let is_after_copy ?(ignore_copy_site = false) =
       TrackedLoc.exists (fun location timestamp ->
           SourceFile.equal copied_location.file location.file
@@ -576,9 +763,9 @@ module IntraDomElt = struct
           && CopyOrder.may_run_after copy_order ~copy_node location )
     in
     let source_var = Var.of_pvar pvar in
-    let is_passed_to_non_destructor_after_copy =
-      PassedTo.find source_var passed_to
-      |> CalleesWithLoc.exists (fun callee tracked_loc ->
+    let is_passed_to_non_destructor_after_copy callees =
+      CalleesWithLoc.exists
+        (fun callee tracked_loc ->
           match callee with
           | V {callee; copy_tgt} ->
               let is_defining_copy =
@@ -606,12 +793,25 @@ module IntraDomElt = struct
               && not (Procname.is_destructor callee)
           | Unknown ->
               false )
+        callees
     in
     let is_loaded_after_copy = Loads.get_loaded_locations source_var loads |> is_after_copy in
     let is_stored_after_copy = Stores.find pvar stores |> is_after_copy in
+    let is_source_used_after_copy =
+      CalleesWithLoc.exists
+        (fun callee _ ->
+          match (callee : CalleeWithUnknown.t) with
+          | V {callee} ->
+              not (Procname.is_destructor callee)
+          | Unknown ->
+              true )
+        (SourceUses.find {copy_var; location= copied_location} source_uses)
+    in
     not
       ( EscapedCopies.mem copy_var escaped_copies
-      || is_loaded_after_copy || is_stored_after_copy || is_passed_to_non_destructor_after_copy )
+      || is_loaded_after_copy || is_stored_after_copy
+      || is_passed_to_non_destructor_after_copy (PassedTo.find source_var passed_to)
+      || is_source_used_after_copy )
 
 
   module CopiedSet = PrettyPrintable.MakePPSet (Attribute.CopiedInto)
@@ -628,6 +828,7 @@ module IntraDomElt = struct
 
   let get_copied ~ref_formals ~ptr_formals ~ref_captures ~copy_order ~has_dropped_disjuncts
       ( { copy_map
+        ; overwritten_copies
         ; captured
         ; reached_end
         ; shared_intermediates
@@ -662,8 +863,21 @@ module IntraDomElt = struct
       | _ ->
           false
     in
-    CopyMap.fold
-      (fun (CopyVar.{copied_into} as copy_var) (copy_spec : CopySpec.t) acc ->
+    (* the overwritten copies whose entry in the copy map a later copy at another site replaced *)
+    let displaced =
+      OverwrittenCopies.fold
+        (fun {CopyVarAtSite.copy_var; location} spec displaced ->
+          if
+            Option.exists (CopyMap.find_opt copy_var copy_map) ~f:(fun current ->
+                not (Location.equal location (copy_spec_location current)) )
+          then (copy_var, spec) :: displaced
+          else displaced )
+        overwritten_copies []
+    in
+    List.fold
+      (CopyMap.bindings copy_map @ displaced)
+      ~init:[]
+      ~f:(fun acc ((CopyVar.{copied_into} as copy_var), (copy_spec : CopySpec.t)) ->
         match (copied_into, copy_spec) with
         | _, _ when is_captured copied_into ->
             acc
@@ -743,7 +957,6 @@ module IntraDomElt = struct
             (copied_into, source_typ, source_opt, node, location, copied_location, from) :: acc
         | _, Modified _ ->
             acc )
-      copy_map []
 
 
   let get_const_refable_parameters {parameter_map; captured; loads; passed_to} =
@@ -827,6 +1040,139 @@ module IntraDomElt = struct
                 shared_intermediates=
                   SharedIntermediates.add copied_var astate_n.shared_intermediates }
             else astate_n ) )
+
+
+  (* The copies into a field or an intermediate whose source is a part of a variable, e.g. a field
+     of a local, with the address of that source. A whole variable is left out: the loads and
+     calls that name it are its uses. *)
+  let field_source_copies {copy_map} =
+    CopyMap.fold
+      (fun ({CopyVar.copied_into; source_addr_opt} as copy_var) (spec : CopySpec.t) copies ->
+        match (copied_into, source_addr_opt, spec) with
+        | ( (IntoField _ | IntoIntermediate _)
+          , Some source
+          , (Copied {source_opt} | Modified {source_opt}) )
+          when is_part_of_variable source_opt ->
+            (copy_var, source) :: copies
+        | _ ->
+            copies )
+      copy_map []
+
+
+  (* Each copy-map entry stands for the copies made at one or more sites, and on this path only the
+     sites in the source's [LiveCopies] copied the value it holds now. A call may read that value
+     if one of the addresses it reads can reach the source -- the variable owning it, an enclosing
+     object, the source itself, or a reference or a pointer to it -- or is a part of the source.
+     The [footprints] of a callee known to read only what its preconditions show narrow this to the
+     addresses those touch from the matching formals. An integer argument may hold an address (a
+     cast keeps the value), so [integer_reads] count by what they reach, never narrowed. *)
+  let record_source_uses loc timestamp call_exp actuals copies ~reads ~integer_reads ~footprints
+      astate ({source_uses} as astate_n) =
+    let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+    let live =
+      List.filter_map copies ~f:(fun (copy_var, source) ->
+          let sites =
+            AbductiveDomain.AddressAttributes.get_live_copies source astate
+            |> Option.value_map ~default:[] ~f:(fun sites ->
+                Attribute.CopySites.elements sites
+                |> List.filter ~f:(fun {Attribute.CopySite.copied_into} ->
+                    Attribute.CopiedInto.equal copied_into copy_var.CopyVar.copied_into ) )
+          in
+          if List.is_empty sites then None else Some (copy_var, get_repr source, sites) )
+    in
+    if List.is_empty live then astate_n
+    else
+      let reads = List.map reads ~f:(fun (formal, address) -> (formal, get_repr address)) in
+      let integer_reads = List.map integer_reads ~f:get_repr in
+      let roots = List.map reads ~f:snd @ integer_reads in
+      (* computed once for all the sources *)
+      let read_addresses =
+        lazy
+          (let reachable addresses =
+             AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq addresses) astate `Post
+           in
+           let pointers = List.map reads ~f:snd in
+           let narrowed =
+             if List.is_empty pointers then AbstractValue.Set.empty
+             else
+               match Lazy.force footprints with
+               | None ->
+                   reachable pointers
+               | Some footprints -> (
+                   let exception Give_up in
+                   try
+                     List.fold reads ~init:AbstractValue.Set.empty
+                       ~f:(fun touched (formal, address) ->
+                         List.fold footprints ~init:touched ~f:(fun touched footprint ->
+                             match footprint_touches footprint ~formal ~get_repr address astate with
+                             | Some more ->
+                                 AbstractValue.Set.union more touched
+                             | None ->
+                                 raise_notrace Give_up ) )
+                   with Give_up -> reachable pointers )
+           in
+           if List.is_empty integer_reads then narrowed
+           else AbstractValue.Set.union narrowed (reachable integer_reads) )
+      in
+      (* Only the source itself, or an argument that is a part of it: a copy may share a part of its
+         source in the heap (the model of [std::basic_string]'s copy constructor shares the length),
+         and reading the copy does not read the source. *)
+      let is_read source =
+        let read_addresses = Lazy.force read_addresses in
+        AbstractValue.Set.mem source read_addresses
+        || List.exists roots ~f:(fun address -> AbstractValue.Set.mem address read_addresses)
+           &&
+           let parts =
+             AbductiveDomain.reachable_addresses_from (Seq.return source)
+               ~edge_filter:(function
+                 | Access.FieldAccess _ | ArrayAccess _ -> true | Dereference -> false )
+               astate `Post
+           in
+           List.exists roots ~f:(fun address ->
+               AbstractValue.Set.mem address read_addresses && AbstractValue.Set.mem address parts )
+      in
+      let callee = CalleeWithUnknown.of_call call_exp actuals in
+      let read_sources = ref [] in
+      let is_read source =
+        match List.Assoc.find !read_sources ~equal:AbstractValue.equal source with
+        | Some read ->
+            read
+        | None ->
+            let read = is_read source in
+            read_sources := (source, read) :: !read_sources ;
+            read
+      in
+      let source_uses =
+        List.fold live ~init:source_uses ~f:(fun source_uses (copy_var, source, sites) ->
+            if is_read source then
+              List.fold sites ~init:source_uses ~f:(fun source_uses {Attribute.CopySite.location} ->
+                  SourceUses.add {copy_var; location} callee loc timestamp source_uses )
+            else source_uses )
+      in
+      {astate_n with source_uses}
+
+
+  (* Called when an assignment gives the source of this copy a new value on this path, before its
+     [LiveCopies] end: if the copy recorded in the copy map is one of them, keep it, see
+     [OverwrittenCopies]. *)
+  let keep_overwritten_copy (copy_var, source) astate ({copy_map; overwritten_copies} as astate_n) =
+    match CopyMap.find_opt copy_var copy_map with
+    | Some spec ->
+        let location = copy_spec_location spec in
+        let is_live =
+          AbductiveDomain.AddressAttributes.get_live_copies source astate
+          |> Option.exists ~f:(fun sites ->
+              Attribute.CopySites.mem
+                {Attribute.CopySite.copied_into= copy_var.CopyVar.copied_into; location}
+                sites )
+        in
+        if is_live then
+          { astate_n with
+            overwritten_copies=
+              OverwrittenCopies.add {CopyVarAtSite.copy_var; location} spec overwritten_copies }
+        else astate_n
+    | None ->
+        astate_n
 
 
   (* A suspension point: the coroutine gives control back to its caller here, so anything the
@@ -1064,24 +1410,7 @@ module IntraDomElt = struct
 
 
   let set_passed_to loc timestamp call_exp actuals ({loads; passed_to} as astate_n) =
-    let new_callee =
-      match (call_exp : Exp.t) with
-      | Const (Cfun callee) | Closure {name= callee} ->
-          let copy_tgt =
-            match actuals with
-            | (tgt, _) :: _
-              when Option.exists (IRAttributes.load callee) ~f:(fun attrs ->
-                       attrs.ProcAttributes.is_cpp_copy_ctor
-                       || attrs.ProcAttributes.is_cpp_copy_assignment
-                       || attrs.ProcAttributes.is_cpp_move_ctor ) ->
-                Some tgt
-            | _ ->
-                None
-          in
-          CalleeWithUnknown.V {copy_tgt; callee}
-      | _ ->
-          CalleeWithUnknown.Unknown
-    in
+    let new_callee = CalleeWithUnknown.of_call call_exp actuals in
     let vars =
       List.fold actuals ~init:Var.Set.empty ~f:(fun acc (actual, _) ->
           match (actual : Exp.t) with
@@ -1142,6 +1471,17 @@ module IntraDom = struct
   let mark_intermediates_with_shared_source actuals astate =
     map (IntraDomElt.mark_intermediates_with_shared_source actuals astate)
 
+
+  let field_source_copies = get ~default:[] IntraDomElt.field_source_copies
+
+  let record_source_uses loc timestamp call_exp actuals copies ~reads ~integer_reads ~footprints
+      astate =
+    map
+      (IntraDomElt.record_source_uses loc timestamp call_exp actuals copies ~reads ~integer_reads
+         ~footprints astate )
+
+
+  let keep_overwritten_copy copy astate = map (IntraDomElt.keep_overwritten_copy copy astate)
 
   let mark_intermediate_with_moved_source copied_var =
     map (IntraDomElt.mark_intermediate_with_moved_source copied_var)
@@ -1382,6 +1722,21 @@ let has_intermediate_copies {intra} = IntraDom.has_intermediate_copies intra
 let mark_intermediates_with_shared_source actuals astate =
   map_intra (IntraDom.mark_intermediates_with_shared_source actuals astate)
 
+
+type field_source_copy = CopyVar.t * AbstractValue.t
+
+let field_source_copies {intra} = IntraDom.field_source_copies intra
+
+let field_source_copy_source (_, source) = source
+
+let record_source_uses loc timestamp call_exp actuals copies ~reads ~integer_reads ~footprints
+    astate =
+  map_intra
+    (IntraDom.record_source_uses loc timestamp call_exp actuals copies ~reads ~integer_reads
+       ~footprints astate )
+
+
+let keep_overwritten_copy copy astate = map_intra (IntraDom.keep_overwritten_copy copy astate)
 
 let mark_intermediate_with_moved_source copied_var =
   map_intra (IntraDom.mark_intermediate_with_moved_source copied_var)
