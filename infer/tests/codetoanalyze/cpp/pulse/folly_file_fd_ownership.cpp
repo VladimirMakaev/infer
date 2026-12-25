@@ -437,4 +437,55 @@ void close_then_closeNoInt_bad(const char* path) {
   folly::closeNoInt(fd);
 }
 
+// The model keeps the descriptor itself in fd_, not an address, and 0 is a
+// valid descriptor, even when another value known to be 0 is around.
+
+static bool is_stdin(int fd) { return fd == 0; }
+
+int deref_null_if_stdin_bad(int index, int fd) {
+  if (index == 0) {
+    const folly::File file(fd, true);
+    if (is_stdin(fd)) {
+      const int* p = nullptr;
+      return *p;
+    }
+    return file.fd();
+  }
+  return 0;
+}
+
+int deref_null_on_stdin_bad() { return deref_null_if_stdin_bad(0, 0); }
+
+// release() hands the descriptor back, and 0 is a valid one: cast to a pointer,
+// it does not prove that the element at index 0 is not null
+struct Slot {
+  int tag;
+};
+
+static Slot* checked_slot(Slot* p) {
+  if (p == nullptr) {
+    return nullptr;
+  }
+  return p;
+}
+
+static int take_descriptor(int fd) {
+  folly::File file(fd, true);
+  return file.release();
+}
+
+int released_slot_null_bad(int k, int fd) {
+  if (k == 0) {
+    unsigned long descriptor = static_cast<unsigned long>(take_descriptor(fd));
+    Slot* slots = reinterpret_cast<Slot*>(descriptor);
+    if (checked_slot(&slots[k]) == nullptr) {
+      int* p = nullptr;
+      return *p;
+    }
+  }
+  return 0;
+}
+
+int released_stdin_slot_null_bad() { return released_slot_null_bad(0, 0); }
+
 } // namespace folly_file_fd_ownership

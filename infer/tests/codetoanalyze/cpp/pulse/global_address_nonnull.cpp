@@ -85,4 +85,16 @@ int null_after_global_read_bad() {
   return *pointer;
 }
 
+// A weak symbol defined in this translation unit has storage.
+bool weak_defined __attribute__((weak)) = true;
+
+int weak_definition_address_ok() {
+  bool* p = &weak_defined;
+  if (p == nullptr) {
+    int* q = nullptr;
+    return *q;
+  }
+  return 0;
+}
+
 } // namespace global_address_nonnull
