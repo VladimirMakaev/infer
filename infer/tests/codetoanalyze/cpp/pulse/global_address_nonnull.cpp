@@ -78,6 +78,18 @@ bool weak_if_equal(const bool* candidate) {
 
 bool weak_alias_bad() { return weak_if_equal(nullptr); }
 
+// A weak symbol defined in this translation unit has storage.
+bool weak_defined __attribute__((weak)) = true;
+
+int weak_definition_address_ok() {
+  bool* p = &weak_defined;
+  if (p == nullptr) {
+    int* q = nullptr;
+    return *q;
+  }
+  return 0;
+}
+
 // Reading a global must not constrain unrelated pointers.
 int null_after_global_read_bad() {
   (void)Flags::enabled;

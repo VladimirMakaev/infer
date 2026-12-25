@@ -1291,6 +1291,43 @@ module Internal = struct
       AbstractValue.Set.diff addresses roots
 
 
+  (** The addresses of the elements of arrays whose storage the translation unit proves, so that
+      none of them can be null: those reached through array accesses only from the address of a
+      local variable, or of a variable with static storage class (a file-scope or function-scope
+      [static]). The latter is always a definition, except for a weak reference, which may be left
+      unresolved and is marked weak. Other global variables are not roots, whatever their
+      attributes: a declaration may be resolved to address 0 when linking, e.g. if it is weak or
+      only available on newer systems. Field edges are not followed, as models may store a plain
+      value there, e.g. a file descriptor, which can be 0. Neither are allocations roots: models
+      also mark resources that are not memory as allocated, e.g. a file descriptor or a shared
+      memory identifier, which can be 0 too. Only used for C-family code. *)
+  let get_array_element_addresses astate =
+    let heap = (astate.post :> base_domain).heap in
+    let rec add_elements v elements =
+      match RawMemory.find_opt v heap with
+      | None ->
+          elements
+      | Some edges ->
+          RawMemory.Edges.fold edges ~init:elements ~f:(fun elements (access, (dest, _)) ->
+              match (access : RawMemory.Access.t) with
+              | ArrayAccess _ when not (AbstractValue.Set.mem dest elements) ->
+                  add_elements dest (AbstractValue.Set.add dest elements)
+              | ArrayAccess _ | FieldAccess _ | Dereference ->
+                  elements )
+    in
+    let has_storage pvar =
+      Pvar.is_local pvar || (Pvar.is_static_global pvar && not (Pvar.is_weak pvar))
+    in
+    SafeStack.fold `Post
+      (fun var vo elements ->
+        match var with
+        | Var.ProgramVar pvar when has_storage pvar ->
+            add_elements (downcast (ValueOrigin.value vo)) elements
+        | Var.ProgramVar _ | Var.LogicalVar _ ->
+            elements )
+      astate AbstractValue.Set.empty
+
+
   let check_new_eqs (eqs : Formula.new_eq list) =
     let module V = struct
       module K = struct
@@ -1354,6 +1391,31 @@ module Internal = struct
     if Config.pulse_sanity_checks then check_new_eqs new_eqs ;
     let stack_allocations = lazy (get_stack_allocated astate) in
     let live_allocation_sub_objects = lazy (get_live_allocation_sub_objects astate) in
+    (* The sets above are computed from heap edges, whose destinations [subst_var] does not rename:
+       after [Equal (v1, v2)] they still name [v1], and an [EqZero v2] misses that [v2] is
+       allocated, e.g. when the address of an array element is merged into an index known to be 0.
+       So collect the values that the merges of this batch, in order, make equal to the address of
+       an array element with known storage: that address is not null and [v1 = v2], so [v2] is not
+       null either. Merges made by an earlier batch are not seen. *)
+    let merged_with_array_elements =
+      if not (Language.curr_language_is Clang) then Lazy.from_val AbstractValue.Set.empty
+      else
+        lazy
+          (let merges =
+             List.filter_map new_eqs ~f:(function
+               | PulseFormula.Equal (v1, v2) when not (AbstractValue.equal v1 v2) ->
+                   Some (v1, v2)
+               | PulseFormula.Equal _ | PulseFormula.EqZero _ ->
+                   None )
+           in
+           if List.is_empty merges then AbstractValue.Set.empty
+           else
+             let elements = get_array_element_addresses astate in
+             List.fold merges ~init:AbstractValue.Set.empty ~f:(fun merged (v1, v2) ->
+                 if AbstractValue.Set.mem v1 merged || AbstractValue.Set.mem v1 elements then
+                   AbstractValue.Set.add v2 merged
+                 else merged ) )
+    in
     List.fold_until new_eqs ~init:(astate, None)
       ~finish:(fun astate_error -> Sat astate_error)
       ~f:(fun (astate, error) (new_eq : PulseFormula.new_eq) ->
@@ -1377,6 +1439,12 @@ module Internal = struct
                contents, so it need not have any outgoing heap edges. It still cannot be null. *)
             let reason () =
               F.asprintf "CONTRADICTION: %a = 0 but is a live allocation sub-object"
+                AbstractValue.pp v
+            in
+            Stop (Unsat {reason; source= __POS__})
+        | EqZero v when AbstractValue.Set.mem v (Lazy.force merged_with_array_elements) ->
+            let reason () =
+              F.asprintf "CONTRADICTION: %a = 0 but is the address of an array element"
                 AbstractValue.pp v
             in
             Stop (Unsat {reason; source= __POS__})

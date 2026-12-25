@@ -42,7 +42,13 @@ let mk_sil_global_var tenv {CFrontend_config.source_file} ?(mk_name = fun _ x ->
   let is_const = qt.Clang_ast_t.qt_is_const in
   let is_volatile = qt.Clang_ast_t.qt_is_volatile in
   let is_weak =
-    List.exists decl_info.Clang_ast_t.di_attributes ~f:(function `WeakAttr _ -> true | _ -> false)
+    (* a weak reference may be left unresolved too, its address then being null; it can be neither
+       initialised nor defined, so this never applies to a definition *)
+    List.exists decl_info.Clang_ast_t.di_attributes ~f:(function
+      | `WeakAttr _ | `WeakRefAttr _ ->
+          true
+      | _ ->
+          false )
   in
   let desugared_type = CAst_utils.get_desugared_type qt.Clang_ast_t.qt_type_ptr in
   let is_constant_array =
