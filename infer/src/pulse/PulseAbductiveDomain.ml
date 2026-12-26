@@ -3249,6 +3249,114 @@ let cannot_be_equal_to_local_address astate v1 v2 =
   && (is_address_of_local astate v1 || is_address_of_local astate v2)
 
 
+(* The fields that the program declares lead to sub-objects of the object they are accessed from.
+   The fields that the models add keep the state of a model, and may lead to a cell of another
+   object. *)
+let is_declared_field_access (access : SafeMemory.Access.t) =
+  match access with
+  | FieldAccess field ->
+      not
+        ( Fieldname.is_internal field
+        || Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class )
+  | ArrayAccess _ | Dereference ->
+      false
+
+
+(** whether the edges to declared fields lead from [root] to [v1], and to [v2], [root] included *)
+let reached_by_declared_fields astate root v1 v2 =
+  let rec walk visited ((in1, in2) as found) = function
+    | [] ->
+        found
+    | _ when in1 && in2 ->
+        found
+    | cell :: todo when CanonValue.Set.mem cell visited ->
+        walk visited found todo
+    | cell :: todo ->
+        let found = (in1 || CanonValue.equal cell v1, in2 || CanonValue.equal cell v2) in
+        let todo =
+          SafeMemory.fold_edges `Post cell astate ~init:todo ~f:(fun todo (access, (cell', _)) ->
+              if is_declared_field_access access then cell' :: todo else todo )
+        in
+        walk (CanonValue.Set.add cell visited) found todo
+  in
+  walk CanonValue.Set.empty (false, false) [root]
+
+
+(** The addresses of objects that exist apart from every local of the current function: the storage
+    of each global and of each formal, and the object that a formal pointed to when the function was
+    called, while the formal still points to it. Not the contents of any memory: unknown code may
+    have stored an address of a local there. *)
+let storage_roots_outside_locals astate =
+  SafeStack.fold `Post
+    (fun var vo roots ->
+      if (not (Var.is_pvar var)) || Var.is_return var || is_local var astate then roots
+      else
+        let storage = ValueOrigin.value vo in
+        let roots = storage :: roots in
+        let entry_object =
+          let open IOption.Let_syntax in
+          let* entry_storage = SafeStack.find_opt `Pre var astate >>| ValueOrigin.value in
+          let* entry_value, _ = SafeMemory.find_edge_opt `Pre entry_storage Dereference astate in
+          let* current_value, _ = SafeMemory.find_edge_opt `Post storage Dereference astate in
+          Option.some_if (CanonValue.equal entry_value current_value) entry_value
+        in
+        if Var.is_global var then roots
+        else Option.fold entry_object ~init:roots ~f:(Fn.flip List.cons) )
+    astate []
+
+
+(* [cannot_be_equal_to_local_address] extended to the sub-objects of a local, on a proof that the
+   storage is disjoint. A sub-object of an object is its address or what edges to declared fields
+   lead to from it, never the contents of some memory. A sub-object of a local [L] is not equal to
+   a sub-object of another local, nor of an object of [storage_roots_outside_locals]: these are
+   other objects. Nothing else is refuted, in particular not a pointer read from memory, even from a
+   global or from what a parameter points to, since unknown code given an address in [L] may have
+   stored it there; nor a value returned by unknown code; nor a field of a computed address, e.g.
+   from [container_of]; nor two sub-objects of the same local, e.g. two members of a union. *)
+let cannot_be_equal_by_local_storage astate v1 v2 =
+  cannot_be_equal_to_local_address astate v1 v2
+  ||
+  let v1 = CanonValue.canon' astate v1 in
+  let v2 = CanonValue.canon' astate v2 in
+  let is_computed v =
+    Formula.occurs_in_linear_equation_rhs astate.path_condition (downcast v)
+    || Option.is_some (SafeAttributes.get_derived_from v astate)
+  in
+  let is_value_of_pre v =
+    (* the pre registers every address it mentions, and none of a local *)
+    BaseMemory.mem v (astate.pre :> base_domain).heap
+  in
+  (not (CanonValue.equal v1 v2))
+  && (not (is_computed v1))
+  && (not (is_computed v2))
+  && (not (is_value_of_pre v1 && is_value_of_pre v2))
+  &&
+  let locals1, locals2 =
+    SafeStack.fold `Post
+      (fun var vo ((locals1, locals2) as acc) ->
+        if Var.is_pvar var && is_local var astate then
+          let in1, in2 = reached_by_declared_fields astate (ValueOrigin.value vo) v1 v2 in
+          ((if in1 then var :: locals1 else locals1), if in2 then var :: locals2 else locals2)
+        else acc )
+      astate ([], [])
+  in
+  (not (List.is_empty locals1 && List.is_empty locals2))
+  && (not (List.exists locals1 ~f:(List.mem ~equal:Var.equal locals2)))
+  &&
+  let outside1, outside2 =
+    List.fold (storage_roots_outside_locals astate) ~init:(false, false)
+      ~f:(fun ((outside1, outside2) as acc) root ->
+        if outside1 && outside2 then acc
+        else
+          let in1, in2 = reached_by_declared_fields astate root v1 v2 in
+          (outside1 || in1, outside2 || in2) )
+  in
+  let local1 = (not (List.is_empty locals1)) && not outside1 in
+  let local2 = (not (List.is_empty locals2)) && not outside2 in
+  (local1 && (local2 || (outside2 && List.is_empty locals2)))
+  || (local2 && outside1 && List.is_empty locals1)
+
+
 let is_allocated_this_pointer proc_attrs astate address =
   let open IOption.Let_syntax in
   let address = CanonValue.canon' astate address in

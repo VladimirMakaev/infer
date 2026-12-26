@@ -439,6 +439,13 @@ val is_address_of_local : t -> AbstractValue.t -> bool
     function, so they cannot be equal: the values of the precondition are older than the local, and
     the values created since then, e.g. by unknown calls, are assumed not to be its address *)
 
+val cannot_be_equal_by_local_storage : t -> AbstractValue.t -> AbstractValue.t -> bool
+(** [cannot_be_equal_to_local_address], or the two values are distinct, neither is a computed
+    address, and one of them is reached from the address of a local variable through declared fields
+    while the other is reached in the same way from the address of another local variable only, or
+    from the storage of a global or of a formal, or from the object that a formal still points to
+    since the call *)
+
 val find_post_cell_opt : AbstractValue.t -> t -> BaseDomain.cell option
 
 val fold_all :
