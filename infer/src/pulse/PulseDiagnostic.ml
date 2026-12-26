@@ -1436,19 +1436,6 @@ let get_trace = function
           [] ]
 
 
-let memory_leak_issue_type (allocator : Attribute.allocator) =
-  match allocator with
-  | CMalloc | CustomMalloc _ | CRealloc | CustomRealloc _ ->
-      Some IssueType.pulse_memory_leak_c
-  | CppNew | CppNewArray ->
-      Some IssueType.pulse_memory_leak_cpp
-  | FileDescriptor _ ->
-      Some IssueType.pulse_resource_leak
-  | JavaResource _ | CSharpResource _ | HackBuilderResource _ | Awaitable | ObjCAlloc | SwiftAlloc
-    ->
-      None
-
-
 let get_issue_type ~latent issue_type =
   match (issue_type, latent) with
   | AssertionError _, _ ->
@@ -1505,10 +1492,15 @@ let get_issue_type ~latent issue_type =
   | ReadUninitialized {typ= DictMissingKey _}, _ ->
       IssueType.pulse_dict_missing_key
   | ResourceLeak {resource= Memory allocator}, false -> (
-    match memory_leak_issue_type allocator with
-    | Some issue_type ->
-        issue_type
-    | None ->
+    match allocator with
+    | CMalloc | CustomMalloc _ | CRealloc | CustomRealloc _ ->
+        IssueType.pulse_memory_leak_c
+    | CppNew | CppNewArray ->
+        IssueType.pulse_memory_leak_cpp
+    | FileDescriptor _ ->
+        IssueType.pulse_resource_leak
+    | JavaResource _ | CSharpResource _ | HackBuilderResource _ | Awaitable | ObjCAlloc | SwiftAlloc
+      ->
         L.die InternalError
           "Memory leaks should not have a Java resource, Hack async, C sharp, or Objective-C alloc \
            or Swift alloc  as allocator" )
