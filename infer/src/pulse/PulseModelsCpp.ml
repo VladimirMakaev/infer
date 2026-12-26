@@ -1387,6 +1387,19 @@ module Std = struct
           astate
     in
     make_move_iterator vector model_data astate_with_result
+
+
+  (* [std::is_constant_evaluated()] and the builtin behind it tell code the compiler evaluates from
+     code that runs. Unmodelled, every call is one unknown value shared by all procedures: each
+     procedure keeps a compile-time branch that never runs, and a summary taken on one answer does
+     not apply in a caller that took the other. The code analysed here runs, so the answer is
+     [false], as for [if consteval], of which only the run-time branch is translated. A call the
+     frontend marks as constant-evaluated, such as an argument of an immediate invocation, is
+     evaluated by the compiler and answers [true]. *)
+  let is_constant_evaluated ~desc : model_no_non_disj =
+   fun ({call_flags} as model_data) astate ->
+    let answer = if call_flags.CallFlags.cf_constant_evaluated then Int64.one else Int64.zero in
+    Basic.return_int ~desc answer model_data astate
 end
 
 (** [std::distance], [std::next], [std::prev] and [std::advance] on raw pointers are pointer
@@ -5713,6 +5726,11 @@ let simple_matchers =
         let s = Procname.to_string proc_name in
         Str.string_match r s 0 )
   in
+  (* a free function: a method spelled the same, such as a static member of a class named [std] or
+     an Objective-C class method, is someone else's code *)
+  let free_function_named name (_tenv, (proc_name : Procname.t)) s =
+    String.equal s name && match proc_name with C _ -> true | _ -> false
+  in
   map_matchers @ thrift_matchers @ condition_variable_matchers @ AbortIfFieldEquals.matchers
   @ ReturnConstant.matchers
   @ [ +is_std_string_equality &:: "operator=="
@@ -5821,6 +5839,13 @@ let simple_matchers =
       <>$ capt_arg_payload $+? capt_arg_payload $--> AtomicInteger.operator_t |> with_non_disj
     ; -"std" &:: "as_const" $ capt_arg_payload
       $--> Basic.id_first_arg ~desc:"std::as_const()"
+      |> with_non_disj
+    ; -"std"
+      &::+ free_function_named "is_constant_evaluated"
+      $$--> Std.is_constant_evaluated ~desc:"std::is_constant_evaluated()"
+      |> with_non_disj
+    ; +free_function_named "__builtin_is_constant_evaluated"
+      $$--> Std.is_constant_evaluated ~desc:"__builtin_is_constant_evaluated()"
       |> with_non_disj
     ; -"std" &:: "move_if_noexcept" $ capt_arg_payload
       $--> Basic.id_first_arg ~desc:"std::move_if_noexcept()"
