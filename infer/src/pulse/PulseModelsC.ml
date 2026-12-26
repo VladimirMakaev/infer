@@ -687,37 +687,6 @@ include struct
 
   let close fd : model = start_model @@ fun () -> close_fd fd
 
-  (* [close_range(first, last, flags)] returns [-1] and closes nothing on failure. On success it
-     returns [0] and has closed the descriptors from [first] to [last], unless [flags] has
-     [CLOSE_RANGE_CLOEXEC], which only marks them close-on-exec. Only a range of one descriptor is
-     released, and only when [flags] is known not to have [CLOSE_RANGE_CLOEXEC]: the other
-     descriptors of a longer range cannot be found, and flags that are not known, e.g. passed by a
-     caller, may only mark it. Unlike [close], it is not an error to include descriptors that are
-     already closed. *)
-  let close_range first last flags : model =
-    start_model
-    @@ fun () ->
-    let close_range_cloexec = 4 in
-    let* flags_value = as_constant_int (to_aval flags) in
-    let closes =
-      match flags_value with
-      | Some flags_value ->
-          Int.equal (flags_value land close_range_cloexec) 0
-      | None ->
-          false
-    in
-    let release_single_descriptor =
-      if closes then
-        disj
-          [ ( prune_eq (to_aval first) (to_aval last)
-            @@> let* {callee_procname} = get_data in
-                release_fd (FClose callee_procname) first )
-          ; prune_ne (to_aval first) (to_aval last) ]
-      else ret ()
-    in
-    disj [assign_ret @= int (-1); release_single_descriptor @@> assign_ret @= int 0]
-
-
   (* Which descriptor a [folly::File] took over, remembered on the [File] itself so that
      [release()] can hand back the same one. A model-only field: folly's [fd_] is written by the
      out-of-line constructor, which Pulse never sees, so it says nothing about what this [File]
@@ -1790,7 +1759,6 @@ let matchers : matcher list =
   ; -"bzero" <>$ capt_arg_payload $+ capt_exp $--> bzero
   ; -"clearerr" <>$ capt_arg_payload $--> valid_arg
   ; -"close" <>$ capt_arg_payload_of_prim_typ StdTyp.int $--> close
-  ; -"close_range" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_arg_payload $--> close_range
   ; -"closedir" <>$ capt_arg $--> closedir
   ; -"confstr" <>$ any_arg $+ capt_arg_payload $+ capt_arg_payload $--> confstr
   ; -"creat" <>$ any_arg $+ any_arg $--> open_

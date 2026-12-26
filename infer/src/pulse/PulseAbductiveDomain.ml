@@ -2446,12 +2446,6 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
            else Stop false )
        |> snd
   in
-  let is_filtered_out allocator =
-    (* same test as [Reporting.log_issue_from_errlog] *)
-    Config.filtering
-    && Option.exists (PulseDiagnostic.memory_leak_issue_type allocator) ~f:(fun issue_type ->
-        not issue_type.IssueType.enabled )
-  in
   let check_memory_leak addr attributes =
     L.d_printfln ~color:Orange "check_memory_leak on %a" CanonValue.pp addr ;
     let allocated_not_freed_opt = Attributes.get_allocated_not_freed attributes in
@@ -2492,65 +2486,17 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
           let location = Attributes.get_unreachable_at attributes in
           Error (location, allocator, trace)
   in
-  let has_live_offset addr =
-    (* whether a live address is an offset of [addr], i.e. reached from [addr] through field and
-       array element accesses only, whatever the order of the fields: unlike in [reaches_into],
-       dereferences are skipped instead of ending the search; array indices are not offsets and
-       are not visited *)
-    let rec visit visited addr' =
-      SafeMemory.fold_edges `Post addr' astate ~init:(visited, false)
-        ~f:(fun ((visited, found) as acc) (access, (dest, _)) ->
-          if found then acc
-          else
-            match (access : SafeMemory.Access.t) with
-            | Dereference ->
-                acc
-            | FieldAccess _ | ArrayAccess _ ->
-                if CanonValue.Set.mem dest live_addresses then (
-                  L.d_printfln ~color:Orange "Live address %a is an offset of %a" CanonValue.pp dest
-                    CanonValue.pp addr ;
-                  (visited, true) )
-                else if CanonValue.Set.mem dest visited then acc
-                else visit (CanonValue.Set.add dest visited) dest )
-    in
-    visit (CanonValue.Set.singleton addr) addr |> snd
-  in
-  (* Only one leak is reported per state, the first one found. With filtering on, a leak whose
-     issue type is disabled would not be reported, so it must not hide the next leak, e.g. a
-     descriptor held by a leaked C++ object, unless a live address is an offset of it: then it may
-     not be a leak at all, as [reaches_into] depends on the order of the fields, and what it holds
-     may still be reachable. A disabled leak is still the result when no other leak is found, which
-     leaves such states as they were. *)
-  let rec find_leak ~filtered_out = function
-    | [] ->
-        Option.value_map filtered_out ~default:(Ok ()) ~f:(fun leak -> Error leak)
-    | addr :: addrs -> (
-        let addr = CanonValue.canon' astate addr in
-        let leak =
-          match SafeAttributes.find_opt `Post addr astate with
-          | Some unreachable_attrs ->
-              check_memory_leak addr unreachable_attrs
-          | None ->
-              Ok ()
-        in
-        match leak with
-        | Ok () ->
-            find_leak ~filtered_out addrs
-        | Error ((_, allocator, _) as leak) when is_filtered_out allocator ->
-            let filtered_out = Option.value filtered_out ~default:leak in
-            if has_live_offset addr then (
-              L.d_printfln ~color:Orange
-                "not reported: the issue type of the leak of %a is disabled; it ends the search"
-                CanonValue.pp addr ;
-              Error filtered_out )
-            else (
-              L.d_printfln ~color:Orange
-                "not reported: the issue type of the leak of %a is disabled" CanonValue.pp addr ;
-              find_leak ~filtered_out:(Some filtered_out) addrs )
-        | Error _ as error ->
-            error )
-  in
-  find_leak ~filtered_out:None unreachable_addresses
+  (* Only one leak is reported per state, the first one found, even when its issue type is
+     disabled and it is not reported: a C++ object Pulse believes leaked is often owned by a
+     container or a wrapper whose operations are not modelled, and the leaks found next to it are
+     then mostly false positives. *)
+  List.fold_result unreachable_addresses ~init:() ~f:(fun () addr ->
+      let addr = CanonValue.canon' astate addr in
+      match SafeAttributes.find_opt `Post addr astate with
+      | Some unreachable_attrs ->
+          check_memory_leak addr unreachable_attrs
+      | None ->
+          Ok () )
 
 
 let get_all_addrs_marked_as_always_reachable {post} =

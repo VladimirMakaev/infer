@@ -8,14 +8,18 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-// MEMORY_LEAK_CPP is disabled by default: an object that leaks together with
-// what it holds must not hide the leak of what it holds.
+// MEMORY_LEAK_CPP is disabled by default, and the first leak found in a state
+// ends the search even when it is not reported: an object Pulse believes
+// leaked is often still owned by a container or a wrapper whose operations
+// are not modelled, and the leaks found after it are then mostly false
+// positives. The newest allocation is found first.
 
 struct DescriptorHolder {
   int fd;
 };
 
-void new_holder_and_fd_leak_bad() {
+// the leak of the object, found first, hides the leak of what it holds
+void FN_new_holder_and_fd_leak_bad() {
   int fd = open("hi.txt", O_RDONLY);
   if (fd == -1) {
     return;
@@ -39,7 +43,8 @@ struct BufferHolder {
   char* buf;
 };
 
-void new_holder_and_malloc_buffer_leak_bad() {
+// same with a buffer
+void FN_new_holder_and_malloc_buffer_leak_bad() {
   char* buf = (char*)malloc(16);
   if (buf == nullptr) {
     return;
@@ -52,6 +57,19 @@ void new_holder_and_malloc_buffer_leak_bad() {
 void fd_opened_after_new_holder_leak_bad() {
   DescriptorHolder* h = new DescriptorHolder();
   h->fd = open("hi.txt", O_RDONLY);
+}
+
+// The leak of the object, found first, also hides the leak of a descriptor it
+// does not hold. This lasts until the container models keep what containers
+// own reachable: until then, most leaks found after a leaked object are false
+// positives.
+void FN_new_holder_and_unheld_fd_leak_bad() {
+  int fd = open("hi.txt", O_RDONLY);
+  if (fd == -1) {
+    return;
+  }
+  DescriptorHolder* h = new DescriptorHolder();
+  h->fd = -1;
 }
 
 // two enabled leaks: one is reported, the memory allocated last
@@ -68,8 +86,8 @@ void independent_fd_and_malloc_leaks_bad() {
   b->buf = nullptr;
 }
 
-// closing a range of one descriptor closes it on success
-void fd_closed_by_range_ok() {
+// close_range is not modelled, so the descriptor it closes looks leaked
+void FP_fd_closed_by_range_ok() {
   int fd = open("hi.txt", O_RDONLY);
   if (fd == -1) {
     return;
@@ -79,7 +97,9 @@ void fd_closed_by_range_ok() {
   }
 }
 
-// only the object leaks: the descriptor it holds is closed
+// only the object leaks, the descriptor it holds is closed: silent because the
+// leak of the object, found first, ends the search before the unmodelled
+// close_range matters
 void closed_by_range_ok() {
   int fd = open("hi.txt", O_RDONLY);
   if (fd == -1) {
@@ -101,7 +121,7 @@ void range_marked_close_on_exec_leak_bad() {
   close_range(fd, fd, 4);
 }
 
-// the descriptors of a longer range are not known, so none is closed
+// same with a longer range
 void FP_closed_by_longer_range_ok() {
   int fd = open("hi.txt", O_RDONLY);
   if (fd == -1) {
@@ -110,6 +130,34 @@ void FP_closed_by_longer_range_ok() {
   if (close_range(fd, fd + 1, 0) == -1) {
     close(fd);
   }
+}
+
+// same, but the leak of an unrelated object is found first
+void closes_fd_with_unrelated_new_ok() {
+  int fd = open("hi.txt", O_RDONLY);
+  if (fd == -1) {
+    return;
+  }
+  if (close_range(fd, fd + 1, 0) == -1) {
+    close(fd);
+  }
+  DescriptorHolder* unrelated = new DescriptorHolder();
+  unrelated->fd = -1;
+}
+
+// the leak of the array, found first, hides the leak of the descriptor that
+// indexes it
+void FN_descriptor_used_only_as_index_bad() {
+  int fd = open("hi.txt", O_RDONLY);
+  if (fd == -1) {
+    return;
+  }
+  if (fd > 127) {
+    close(fd);
+    return;
+  }
+  int* values = new int[128];
+  values[fd] = 0;
 }
 
 static int range_with_flags(unsigned first, unsigned last, int flags) {
