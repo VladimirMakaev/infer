@@ -76,6 +76,98 @@ void large_value_passed_as_byte_bad(void) {
   *p = k;
 }
 
+static int conversion_range_double_plus_one(int c) {
+  return conversion_range_byte_plus_one((unsigned char)(c * 2));
+}
+
+// the callee computes the value it converts
+void large_value_doubled_then_passed_as_byte_bad(void) {
+  int c = conversion_range_int();
+  if (c < 1000) {
+    return;
+  }
+  int k = conversion_range_double_plus_one(c);
+  int* p = 0;
+  *p = k;
+}
+
+static void conversion_range_store_if_large(unsigned char byte,
+                                            int raw,
+                                            int* out) {
+  if (raw >= 1000) {
+    *out = byte;
+  }
+}
+
+static int conversion_range_choose(unsigned char byte, int raw) {
+  if (raw >= 1000) {
+    return byte + 1;
+  }
+  return 0;
+}
+
+// the callee's test of [raw] does not bound the converted [byte]: when
+// [raw == 1000], [byte] is 232 and the store dereferences null
+void exact_alias_callee_bad(void) {
+  int raw = conversion_range_int();
+  conversion_range_store_if_large((unsigned char)raw, raw, 0);
+}
+
+void affine_alias_callee_bad(void) {
+  int raw = conversion_range_int();
+  conversion_range_store_if_large((unsigned char)raw, raw + 1, 0);
+}
+
+void exact_alias_return_bad(void) {
+  int raw = conversion_range_int();
+  if (conversion_range_choose((unsigned char)raw, raw)) {
+    int* p = 0;
+    *p = 1;
+  }
+}
+
+void affine_alias_return_bad(void) {
+  int raw = conversion_range_int();
+  if (conversion_range_choose((unsigned char)raw, raw + 1)) {
+    int* p = 0;
+    *p = 1;
+  }
+}
+
+// the converted value reaches the callee through a local, a return or a field
+void converted_local_passed_bad(void) {
+  int raw = conversion_range_int();
+  unsigned char byte = (unsigned char)raw;
+  conversion_range_store_if_large(byte, raw, 0);
+}
+
+static unsigned char conversion_range_narrow(int raw) {
+  return (unsigned char)raw;
+}
+
+void converted_return_passed_bad(void) {
+  int raw = conversion_range_int();
+  conversion_range_store_if_large(conversion_range_narrow(raw), raw, 0);
+}
+
+struct conversion_range_octet {
+  unsigned char byte;
+};
+
+static void conversion_range_store_field_if_large(
+    struct conversion_range_octet* s, int raw, int* out) {
+  if (raw >= 1000) {
+    *out = s->byte;
+  }
+}
+
+void converted_field_read_by_callee_bad(void) {
+  int raw = conversion_range_int();
+  struct conversion_range_octet s;
+  s.byte = (unsigned char)raw;
+  conversion_range_store_field_if_large(&s, raw, 0);
+}
+
 void byte_conversion_then_large_test_bad(void) {
   int n = conversion_range_int();
   unsigned char low = (unsigned char)n;
@@ -144,4 +236,84 @@ void FN_byte_read_of_sum_then_large_test_bad(void) {
     int* p = 0;
     *p = copy;
   }
+}
+
+// The tests below need the converted value itself to reach the callee: a
+// value computed from it, or read without a conversion, is a new value, so the
+// callee's range of [converted] still prunes the path where [raw <= -10] and
+// the store through null is missed. Restore when that provenance is kept.
+
+static void conversion_range_store_if_negative(unsigned converted,
+                                               int raw,
+                                               unsigned* out) {
+  if (raw <= -10) {
+    *out = converted;
+  }
+}
+
+// expected FN, one added to a converted value: [(unsigned)raw + 1u] is passed
+void FN_converted_value_plus_one_passed_bad(void) {
+  int raw = conversion_range_int();
+  conversion_range_store_if_negative((unsigned)raw + 1u, raw, 0);
+}
+
+// expected FN, one added to a converted local: [converted + 1u] is passed
+void FN_converted_local_plus_one_passed_bad(void) {
+  int raw = conversion_range_int();
+  unsigned converted = (unsigned)raw;
+  conversion_range_store_if_negative(converted + 1u, raw, 0);
+}
+
+static void conversion_range_read_if_negative(unsigned converted,
+                                              int raw,
+                                              unsigned* in) {
+  if (raw <= -10) {
+    conversion_range_log(*in + converted);
+  }
+}
+
+// expected FN, the same with an uninitialized read instead of the null store
+void FN_converted_local_plus_one_uninitialized_read_bad(void) {
+  int raw = conversion_range_int();
+  unsigned converted = (unsigned)raw;
+  unsigned uninitialized;
+  conversion_range_read_if_negative(converted + 1u, raw, &uninitialized);
+}
+
+static void conversion_range_convert_out(int raw, unsigned* out) {
+  *out = (unsigned)raw;
+}
+
+// expected FN, one added to a value a callee converted into an out-parameter
+void FN_out_parameter_plus_one_passed_bad(void) {
+  int raw = conversion_range_int();
+  unsigned converted;
+  conversion_range_convert_out(raw, &converted);
+  conversion_range_store_if_negative(converted + 1u, raw, 0);
+}
+
+static void conversion_range_convert_plus_one_and_store(int raw,
+                                                        unsigned* out) {
+  unsigned converted = (unsigned)raw;
+  conversion_range_store_if_negative(converted + 1u, raw, out);
+}
+
+// expected FN, the conversion and the addition inside an intermediate callee
+void FN_conversion_in_intermediate_callee_bad(void) {
+  conversion_range_convert_plus_one_and_store(conversion_range_int(), 0);
+}
+
+static void conversion_range_read_as_unsigned_if_negative(int* storage,
+                                                          int raw,
+                                                          unsigned* out) {
+  if (raw <= -10) {
+    *out = *(unsigned*)storage;
+  }
+}
+
+// expected FN, an int read through an unsigned pointer: no conversion is
+// evaluated at all
+void FN_int_read_through_unsigned_pointer_bad(void) {
+  int raw = conversion_range_int();
+  conversion_range_read_as_unsigned_if_negative(&raw, raw, 0);
 }

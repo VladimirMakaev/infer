@@ -267,6 +267,11 @@ type t =
           it. The object's lifetime ended but its storage may not have been released, so a caller
           does not extend the invalidation to its fields and elements. Post-only, payload-free.
           Appended to preserve existing ranks. *)
+  | ConvertedInteger
+      (** the value was stored or passed through an integer conversion of a non-constant, which
+          Pulse evaluates as the identity: it may be outside the range of the type it is then read
+          with, so a callee's range fact about it that contradicts a call does not make the call
+          infeasible. Post-only, payload-free. Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -302,6 +307,8 @@ module Attributes : sig
   val is_copied_somewhere_unseen : t -> bool
 
   val is_cpp_delete_may_keep_storage : t -> bool
+
+  val is_converted_integer : t -> bool
 
   val remove_allocation : t -> t
 

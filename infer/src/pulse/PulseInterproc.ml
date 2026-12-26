@@ -870,10 +870,14 @@ let materialize_pre_for_globals path call_state =
 let conjoin_callee_arith callee_path_condition call_state =
   L.d_printfln "applying callee path condition: (%a)[%a]" Formula.pp callee_path_condition
     pp_to_caller_subst call_state.subst ;
+  let is_converted v =
+    AddressAttributes.find_opt `Post v call_state.astate
+    |> Option.exists ~f:Attributes.is_converted_integer
+  in
   let subst, path_condition, new_eqs =
     Formula.and_callee_formula ~default:ValueHistory.epoch
       ~subst:(raw_map_of_to_caller_subst call_state.subst)
-      call_state.astate.path_condition ~callee:callee_path_condition
+      ~is_converted call_state.astate.path_condition ~callee:callee_path_condition
     |> raise_if_unsat
   in
   let astate = AbductiveDomain.set_path_condition path_condition call_state.astate in

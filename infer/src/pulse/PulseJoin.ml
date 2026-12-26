@@ -245,6 +245,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CopiedReturn _
   (* a caller extends the invalidation to the interiors only if no path may have kept the storage *)
   | CppDeleteMayKeepStorage
+  (* the value may be outside its range if it was converted on one of the two paths *)
+  | ConvertedInteger
   | DerivedFrom _
   | InReportedRetainCycle
   | LastLookup _

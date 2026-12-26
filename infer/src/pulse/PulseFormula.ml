@@ -471,44 +471,127 @@ let and_dynamic_type v t ?source_file formula =
   ({formula with phi}, new_eqns)
 
 
-(** translate each variable in [formula_foreign] according to [f] then incorporate each fact into
-    [formula0] *)
-let and_fold_subst_variables_phi (phi0, new_eqs) ~up_to_f:phi_foreign ~init ~f:f_var =
-  let f_subst acc v =
-    let acc', v' = f_var acc v in
-    (acc', Term.VarSubst v')
+let f_subst_of f_var acc v =
+  let acc', v' = f_var acc v in
+  (acc', Term.VarSubst v')
+
+
+(* the equalities of a foreign formula, with each of its variables translated by [f_var] *)
+
+let and_var_eqs_foreign ~sat_value_exn ~f_var var_eqs_foreign acc_phi_new_eqs =
+  VarUF.fold_congruences var_eqs_foreign ~init:acc_phi_new_eqs
+    ~f:(fun (acc_f, phi_new_eqs) (repr_foreign, vs_foreign) ->
+      let acc_f, repr = f_var acc_f (repr_foreign :> Var.t) in
+      IContainer.fold_of_pervasives_set_fold Var.Set.fold vs_foreign ~init:(acc_f, phi_new_eqs)
+        ~f:(fun (acc_f, phi_new_eqs) v_foreign ->
+          let acc_f, v = f_var acc_f v_foreign in
+          let phi_new_eqs = Formula.Normalizer.and_var_var repr v phi_new_eqs |> sat_value_exn in
+          (acc_f, phi_new_eqs) ) )
+
+
+let and_linear_eqs_foreign ~sat_value_exn ~f_var linear_eqs_foreign acc_phi_new_eqs =
+  IContainer.fold_of_pervasives_map_fold Var.Map.fold linear_eqs_foreign ~init:acc_phi_new_eqs
+    ~f:(fun (acc_f, phi_new_eqs) (v_foreign, l_foreign) ->
+      let acc_f, v = f_var acc_f v_foreign in
+      let acc_f, l = LinArith.fold_subst_variables l_foreign ~init:acc_f ~f:(f_subst_of f_var) in
+      let phi_new_eqs = Formula.Normalizer.and_var_linarith v l phi_new_eqs |> sat_value_exn in
+      (acc_f, phi_new_eqs) )
+
+
+let and_term_eqs_foreign ~sat_value_exn ~f_var phi_foreign acc_phi_new_eqs =
+  IContainer.fold_of_pervasives_map_fold Formula.term_eqs_fold phi_foreign ~init:acc_phi_new_eqs
+    ~f:(fun (acc_f, phi_new_eqs) (t_foreign, v_foreign) ->
+      let acc_f, t = Term.fold_subst_variables t_foreign ~init:acc_f ~f_subst:(f_subst_of f_var) in
+      let acc_f, v = f_var acc_f v_foreign in
+      let phi_new_eqs = Formula.Normalizer.and_var_term v t phi_new_eqs |> sat_value_exn in
+      (acc_f, phi_new_eqs) )
+
+
+(** Decides whether a range fact [is_int(t)] of the callee [phi_callee] that contradicts a call may
+    be dropped, i.e. is about a value of the caller that Pulse holds unconverted because it
+    evaluates conversions as the identity, and the path kept. That holds when
+    - [t] is a callee value that [subst] maps to a caller value satisfying [is_converted], i.e.
+      stored or passed through such a conversion, as [byte] in [f((unsigned char)c, c)] or after
+      [unsigned char byte = c; f(byte, c)], whatever the callee tests; or
+    - [t] is false in [caller_phi] given only the equalities of [phi_callee], read with [subst] for
+      the values that the caller provided and fresh unrestricted variables for the others, which
+      drops the inequalities of the callee (encoded with restricted variables): the callee computed
+      a value from the caller's and converted it, as [(int64_t)(s * 1e9)]. It does not hold when
+      only the callee's own tests need the value outside the range that the callee assumed, as
+      [if (size + n + 1 <= cap)] needs [n = -1] when [size == cap == 0] because Pulse does not wrap:
+      that path of the callee is infeasible. The projection of the second case is built at most once
+      per call, when a fact needs it. *)
+let caller_range_check ~caller:(caller_phi, subst, is_converted_caller) phi_callee =
+  let caller_value v = Var.Map.find_opt v subst |> Option.map ~f:fst in
+  let fresh = ref Var.Map.empty in
+  let f_var () v_foreign =
+    match caller_value v_foreign with
+    | Some v ->
+        ((), v)
+    | None -> (
+      match Var.Map.find_opt v_foreign !fresh with
+      | Some v ->
+          ((), v)
+      | None ->
+          let v = Var.mk_fresh () in
+          fresh := Var.Map.add v_foreign v !fresh ;
+          ((), v) )
   in
+  let projection =
+    lazy
+      (let exception Contradiction in
+       let sat_value_exn = function Sat x -> x | Unsat _ -> raise_notrace Contradiction in
+       match
+         ((), (caller_phi, RevList.empty))
+         |> and_var_eqs_foreign ~sat_value_exn ~f_var phi_callee.Formula.var_eqs
+         |> and_linear_eqs_foreign ~sat_value_exn ~f_var phi_callee.Formula.linear_eqs
+         |> and_term_eqs_foreign ~sat_value_exn ~f_var phi_callee
+       with
+       | exception Contradiction ->
+           None
+       | (), phi_new_eqs ->
+           Some phi_new_eqs )
+  in
+  let is_converted ~phi_foreign (t : Term.t) =
+    let subject = match t with Var v -> Some v | _ -> Formula.get_term_eq phi_foreign t in
+    Option.exists subject ~f:(fun v ->
+        Var.Map.exists
+          (fun c (c_caller, _) ->
+            Var.equal (Formula.get_repr phi_foreign c :> Var.t) v && is_converted_caller c_caller )
+          subst )
+  in
+  fun ~phi_foreign atom_foreign ->
+    match (atom_foreign : Atom.t) with
+    | Equal (IsInt (t, _), _) when is_converted ~phi_foreign t ->
+        true
+    | _ -> (
+      match Lazy.force projection with
+      | None ->
+          (* cannot tell, keep the path *)
+          true
+      | Some phi_new_eqs -> (
+          let (), atom =
+            Atom.fold_subst_variables atom_foreign ~init:() ~f_subst:(f_subst_of f_var)
+          in
+          match Formula.Normalizer.and_atom atom phi_new_eqs with Unsat _ -> true | Sat _ -> false )
+      )
+
+
+(** translate each variable in [formula_foreign] according to [f] then incorporate each fact into
+    [formula0]. A fact [is_int(t)] of [formula_foreign] that contradicts the result is dropped when
+    [keep_out_of_range] holds of it (see [caller_range_check]), and makes the result [Unsat]
+    otherwise. Without [keep_out_of_range], every such fact is dropped. *)
+let and_fold_subst_variables_phi ?keep_out_of_range (phi0, new_eqs) ~up_to_f:phi_foreign ~init
+    ~f:f_var =
+  let f_subst = f_subst_of f_var in
   (* propagate [Unsat] faster using this exception *)
   let exception Contradiction of unsat_info in
   let sat_value_exn (norm : 'a SatUnsat.t) =
     match norm with Unsat unsat_info -> raise_notrace (Contradiction unsat_info) | Sat x -> x
   in
-  let and_var_eqs var_eqs_foreign acc_phi_new_eqs =
-    VarUF.fold_congruences var_eqs_foreign ~init:acc_phi_new_eqs
-      ~f:(fun (acc_f, phi_new_eqs) (repr_foreign, vs_foreign) ->
-        let acc_f, repr = f_var acc_f (repr_foreign :> Var.t) in
-        IContainer.fold_of_pervasives_set_fold Var.Set.fold vs_foreign ~init:(acc_f, phi_new_eqs)
-          ~f:(fun (acc_f, phi_new_eqs) v_foreign ->
-            let acc_f, v = f_var acc_f v_foreign in
-            let phi_new_eqs = Formula.Normalizer.and_var_var repr v phi_new_eqs |> sat_value_exn in
-            (acc_f, phi_new_eqs) ) )
-  in
-  let and_linear_eqs linear_eqs_foreign acc_phi_new_eqs =
-    IContainer.fold_of_pervasives_map_fold Var.Map.fold linear_eqs_foreign ~init:acc_phi_new_eqs
-      ~f:(fun (acc_f, phi_new_eqs) (v_foreign, l_foreign) ->
-        let acc_f, v = f_var acc_f v_foreign in
-        let acc_f, l = LinArith.fold_subst_variables l_foreign ~init:acc_f ~f:f_subst in
-        let phi_new_eqs = Formula.Normalizer.and_var_linarith v l phi_new_eqs |> sat_value_exn in
-        (acc_f, phi_new_eqs) )
-  in
-  let and_term_eqs phi_foreign acc_phi_new_eqs =
-    IContainer.fold_of_pervasives_map_fold Formula.term_eqs_fold phi_foreign ~init:acc_phi_new_eqs
-      ~f:(fun (acc_f, phi_new_eqs) (t_foreign, v_foreign) ->
-        let acc_f, t = Term.fold_subst_variables t_foreign ~init:acc_f ~f_subst in
-        let acc_f, v = f_var acc_f v_foreign in
-        let phi_new_eqs = Formula.Normalizer.and_var_term v t phi_new_eqs |> sat_value_exn in
-        (acc_f, phi_new_eqs) )
-  in
+  let and_var_eqs = and_var_eqs_foreign ~sat_value_exn ~f_var in
+  let and_linear_eqs = and_linear_eqs_foreign ~sat_value_exn ~f_var in
+  let and_term_eqs = and_term_eqs_foreign ~sat_value_exn ~f_var in
   let and_intervals intervals_foreign acc_phi_new_eqs =
     IContainer.fold_of_pervasives_map_fold Var.Map.fold intervals_foreign ~init:acc_phi_new_eqs
       ~f:(fun (acc_f, ((phi, _) as phi_new_eqs)) (v_foreign, interval_foreign) ->
@@ -533,18 +616,14 @@ let and_fold_subst_variables_phi (phi0, new_eqs) ~up_to_f:phi_foreign ~init ~f:f
     IContainer.fold_of_pervasives_set_fold Atom.Set.fold atoms_foreign ~init:acc_phi_new_eqs
       ~f:(fun (acc_f, phi_new_eqs) atom_foreign ->
         let acc_f, atom = Atom.fold_subst_variables atom_foreign ~init:acc_f ~f_subst in
-        let phi_new_eqs =
-          match (atom, Formula.Normalizer.and_atom atom phi_new_eqs) with
-          | Atom.Equal (IsInt _, _), Unsat unsat_info ->
-              (* the callee read a parameter or a cell with its type, but the caller's value is
-                 outside that range: it comes from a conversion Pulse evaluates as the identity, as
-                 in [f((unsigned char)c)], so the range does not hold of it and the call happens *)
-              SatUnsat.log_unsat unsat_info ;
-              phi_new_eqs
-          | _, normalized ->
-              sat_value_exn normalized
-        in
-        (acc_f, phi_new_eqs) )
+        match (atom, Formula.Normalizer.and_atom atom phi_new_eqs) with
+        | Atom.Equal (IsInt _, _), Unsat unsat_info
+          when Option.for_all keep_out_of_range ~f:(fun keep -> keep ~phi_foreign atom_foreign) ->
+            (* the range does not hold of the caller's value and the call happens *)
+            SatUnsat.log_unsat unsat_info ;
+            (acc_f, phi_new_eqs)
+        | _, normalized ->
+            (acc_f, sat_value_exn normalized) )
   in
   let and_ phi_foreign acc phi =
     try
@@ -564,15 +643,17 @@ let and_fold_subst_variables_phi (phi0, new_eqs) ~up_to_f:phi_foreign ~init ~f:f
 
 
 (** translate each variable in [formula_foreign] according to [f] then incorporate each fact into
-    [formula0] *)
-let and_fold_subst_variables formula0 ~up_to_f:formula_foreign ~init ~f =
+    [formula0]; [caller] is as in [caller_range_check] *)
+let and_fold_subst_variables ~caller formula0 ~up_to_f:formula_foreign ~init ~f =
+  let keep_out_of_range = caller_range_check ~caller formula_foreign.phi in
   let* acc, phi_no_prunes, new_eqs =
-    and_fold_subst_variables_phi
+    and_fold_subst_variables_phi ~keep_out_of_range
       (formula0.phi_no_prunes, RevList.empty)
       ~up_to_f:formula_foreign.phi_no_prunes ~init ~f
   in
   let+ acc, phi, new_eqs =
-    and_fold_subst_variables_phi (formula0.phi, new_eqs) ~up_to_f:formula_foreign.phi ~init:acc ~f
+    and_fold_subst_variables_phi ~keep_out_of_range (formula0.phi, new_eqs)
+      ~up_to_f:formula_foreign.phi ~init:acc ~f
   in
   (acc, {formula0 with phi; phi_no_prunes}, new_eqs)
 
@@ -1145,14 +1226,16 @@ let subst_find_or_new ~default subst addr_callee =
       (subst, fst addr_hist_caller)
 
 
-let and_callee_formula ~default ~subst formula ~callee:formula_callee =
+let and_callee_formula ~default ~subst ~is_converted formula ~callee:formula_callee =
+  (* before the callee's conditions, which are its own tests, are added *)
+  let caller = (formula.phi, subst, is_converted) in
   let* subst, formula, new_eqs =
     and_conditions_fold_subst_variables formula ~up_to_f:formula_callee
       ~f:(subst_find_or_new ~default) ~init:subst
   in
   let+ subst, formula, new_eqs' =
-    and_fold_subst_variables ~up_to_f:formula_callee ~f:(subst_find_or_new ~default) ~init:subst
-      formula
+    and_fold_subst_variables ~caller ~up_to_f:formula_callee ~f:(subst_find_or_new ~default)
+      ~init:subst formula
   in
   (subst, formula, RevList.append new_eqs' new_eqs)
 
