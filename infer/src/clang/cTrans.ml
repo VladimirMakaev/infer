@@ -4582,6 +4582,13 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
               ~return:var_exp_typ
               [mk_trans_result var_exp_typ {empty_control with instrs}]
       else
+        (* The initializer of a constexpr variable is a constant expression: the compiler evaluated
+           it, so the calls in it returned normally, as for the operand of a [ConstantExpr]. Clang
+           does not wrap such an initializer in a [ConstantExpr], so mark its calls here. *)
+        let trans_state =
+          if vdi.vdi_is_constexpr then {trans_state with is_constant_evaluated= true}
+          else trans_state
+        in
         init_expr_trans ~is_structured_binding trans_state var_exp_typ ~qual_type stmt_info
           init_expr
     in

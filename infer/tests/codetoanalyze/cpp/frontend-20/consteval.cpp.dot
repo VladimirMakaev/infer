@@ -1,5 +1,53 @@
 /* @generated */
 digraph cfg {
+"constexpr_initializer#18277450542.79210d4aa2da55be_1" [label="1: Start constexpr_initializer\nFormals: \nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$0:int const & kind:int const  p:pair_of const  \n  " color=yellow style=filled]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_1" -> "constexpr_initializer#18277450542.79210d4aa2da55be_12" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_2" [label="2: Exit constexpr_initializer \n  " color=yellow style=filled]
+	
+
+"constexpr_initializer#18277450542.79210d4aa2da55be_3" [label="3: + \n  " ]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_3" -> "constexpr_initializer#18277450542.79210d4aa2da55be_9" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_4" [label="4:  BinaryOperatorStmt: EQ \n   n$1=*&kind:int [line 42, column 10]\n " shape="box"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_4" -> "constexpr_initializer#18277450542.79210d4aa2da55be_5" ;
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_4" -> "constexpr_initializer#18277450542.79210d4aa2da55be_6" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_5" [label="5: Prune (true branch, boolean exp) \n   PRUNE((n$1 == 1), true); [line 42, column 10]\n " shape="invhouse"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_5" -> "constexpr_initializer#18277450542.79210d4aa2da55be_7" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_6" [label="6: Prune (false branch, boolean exp) \n   PRUNE(!(n$1 == 1), false); [line 42, column 10]\n " shape="invhouse"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_6" -> "constexpr_initializer#18277450542.79210d4aa2da55be_8" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$0:int const &=&p.second [line 42, column 10]\n " shape="box"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_7" -> "constexpr_initializer#18277450542.79210d4aa2da55be_3" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_8" [label="8:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$0:int const &=&p.first [line 42, column 10]\n " shape="box"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_8" -> "constexpr_initializer#18277450542.79210d4aa2da55be_3" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_9" [label="9:  Return Stmt \n   n$2=*&0$?%__sil_tmpSIL_temp_conditional___n$0:int const & [line 42, column 10]\n  n$3=*n$2:int [line 42, column 10]\n " shape="box"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_9" -> "constexpr_initializer#18277450542.79210d4aa2da55be_10" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_10" [label="10:  Return Stmt \n   *&return:int=n$3 [line 42, column 3]\n " shape="box"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_10" -> "constexpr_initializer#18277450542.79210d4aa2da55be_2" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(kind:int const ); [line 41, column 3]\n  n$4=_fun_kind_of(\"{}\":char const *) constant_evaluated [line 41, column 31]\n  *&kind:int=n$4 [line 41, column 3]\n " shape="box"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_11" -> "constexpr_initializer#18277450542.79210d4aa2da55be_4" ;
+"constexpr_initializer#18277450542.79210d4aa2da55be_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(p:pair_of const ); [line 40, column 3]\n  n$6=_fun_make_pair_of(4:int,&p:pair_of*) assign_last constant_evaluated [line 40, column 25]\n " shape="box"]
+	
+
+	 "constexpr_initializer#18277450542.79210d4aa2da55be_12" -> "constexpr_initializer#18277450542.79210d4aa2da55be_11" ;
 "immediate_construction#1970171057.55153574bac73d3e_1" [label="1: Start immediate_construction\nFormals: \nLocals:  0$?%__sil_tmp__temp_construct_n$0:squared \n  " color=yellow style=filled]
 	
 
@@ -26,6 +74,42 @@ digraph cfg {
 	
 
 	 "immediate_invocation#623818096180.f10475d1c9f56704_3" -> "immediate_invocation#623818096180.f10475d1c9f56704_2" ;
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_1" [label="1: Start kind_of\nFormals:  s:char const *\nLocals:  \n  " color=yellow style=filled]
+	
+
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_1" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_4" ;
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_2" [label="2: Exit kind_of \n  " color=yellow style=filled]
+	
+
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_3" [label="3: + \n  " ]
+	
+
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_3" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_9" ;
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_4" [label="4:  BinaryOperatorStmt: EQ \n   n$0=*&s:char const * [line 35, column 10]\n  n$1=*n$0[0]:char [line 35, column 10]\n " shape="box"]
+	
+
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_4" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_5" ;
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_4" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_6" ;
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_5" [label="5: Prune (true branch, boolean exp) \n   PRUNE((n$1 == 123), true); [line 35, column 10]\n " shape="invhouse"]
+	
+
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_5" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_7" ;
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_6" [label="6: Prune (false branch, boolean exp) \n   PRUNE(!(n$1 == 123), false); [line 35, column 10]\n " shape="invhouse"]
+	
+
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_6" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_8" ;
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_7" [label="7:  ConditionalStmt Branch \n   *&return:int=1 [line 35, column 10]\n " shape="box"]
+	
+
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_7" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_3" ;
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_8" [label="8:  ConditionalStmt Branch \n   *&return:int=0 [line 35, column 10]\n " shape="box"]
+	
+
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_8" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_3" ;
+"kind_of#5502284003748918449.7c98b8a40ad71ea3_9" [label="9:  Return Stmt \n  " shape="box"]
+	
+
+	 "kind_of#5502284003748918449.7c98b8a40ad71ea3_9" -> "kind_of#5502284003748918449.7c98b8a40ad71ea3_2" ;
 "make_pair_of#18394660765360722805.03c72922ad17e464_1" [label="1: Start make_pair_of\nFormals:  x:int __return_param:pair_of*\nLocals:  \n  " color=yellow style=filled]
 	
 
@@ -64,6 +148,54 @@ digraph cfg {
 	
 
 	 "runtime_construction#161925577251.773f25cfb118a240_5" -> "runtime_construction#161925577251.773f25cfb118a240_2" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_1" [label="1: Start runtime_initializer\nFormals: \nLocals:  0$?%__sil_tmpSIL_temp_conditional___n$0:int& kind:int p:pair_of \n  " color=yellow style=filled]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_1" -> "runtime_initializer#1194279249498.cc479389ca3067db_12" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_2" [label="2: Exit runtime_initializer \n  " color=yellow style=filled]
+	
+
+"runtime_initializer#1194279249498.cc479389ca3067db_3" [label="3: + \n  " ]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_3" -> "runtime_initializer#1194279249498.cc479389ca3067db_9" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_4" [label="4:  BinaryOperatorStmt: EQ \n   n$1=*&kind:int [line 49, column 10]\n " shape="box"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_4" -> "runtime_initializer#1194279249498.cc479389ca3067db_5" ;
+	 "runtime_initializer#1194279249498.cc479389ca3067db_4" -> "runtime_initializer#1194279249498.cc479389ca3067db_6" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_5" [label="5: Prune (true branch, boolean exp) \n   PRUNE((n$1 == 1), true); [line 49, column 10]\n " shape="invhouse"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_5" -> "runtime_initializer#1194279249498.cc479389ca3067db_7" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_6" [label="6: Prune (false branch, boolean exp) \n   PRUNE(!(n$1 == 1), false); [line 49, column 10]\n " shape="invhouse"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_6" -> "runtime_initializer#1194279249498.cc479389ca3067db_8" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_7" [label="7:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$0:int&=&p.second [line 49, column 10]\n " shape="box"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_7" -> "runtime_initializer#1194279249498.cc479389ca3067db_3" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_8" [label="8:  ConditionalStmt Branch \n   *&0$?%__sil_tmpSIL_temp_conditional___n$0:int&=&p.first [line 49, column 10]\n " shape="box"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_8" -> "runtime_initializer#1194279249498.cc479389ca3067db_3" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_9" [label="9:  Return Stmt \n   n$2=*&0$?%__sil_tmpSIL_temp_conditional___n$0:int& [line 49, column 10]\n  n$3=*n$2:int [line 49, column 10]\n " shape="box"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_9" -> "runtime_initializer#1194279249498.cc479389ca3067db_10" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_10" [label="10:  Return Stmt \n   *&return:int=n$3 [line 49, column 3]\n " shape="box"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_10" -> "runtime_initializer#1194279249498.cc479389ca3067db_2" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(kind:int); [line 48, column 3]\n  n$4=_fun_kind_of(\"{}\":char const *) [line 48, column 21]\n  *&kind:int=n$4 [line 48, column 3]\n " shape="box"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_11" -> "runtime_initializer#1194279249498.cc479389ca3067db_4" ;
+"runtime_initializer#1194279249498.cc479389ca3067db_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(p:pair_of); [line 47, column 3]\n  n$6=_fun_make_pair_of(4:int,&p:pair_of*) assign_last [line 47, column 15]\n " shape="box"]
+	
+
+	 "runtime_initializer#1194279249498.cc479389ca3067db_12" -> "runtime_initializer#1194279249498.cc479389ca3067db_11" ;
 "square#7773060727202749708.939abda1a5ef10b8_1" [label="1: Start square\nFormals:  x:int\nLocals:  \n  " color=yellow style=filled]
 	
 

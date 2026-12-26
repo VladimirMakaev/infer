@@ -1634,11 +1634,16 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
         (results, non_disj, contradiction)
   in
   (* A constant-evaluated call returned normally at compile time, or the program would not have
-     compiled, so its exits, exceptions and errors cannot happen. When one of the callee's normal
-     posts applies here, the others are dropped: applying them would end the caller's paths and take
-     its disjunct budget from the ones that continue. When none applies, Pulse's view of the callee
-     is incomplete and the whole summary is applied, as for any other call. Returns the summary
-     used. *)
+     compiled, so its exits, exceptions and errors cannot happen. The compiler evaluated it once,
+     deterministically, so it took exactly one of the callee's normal posts: the first normal post
+     that applies here is kept and the others are dropped, as are the exits. Applying them all would
+     split or end the caller's paths and take its disjunct budget from the ones that continue.
+
+     Limitations: Pulse cannot tell which normal post the compiler's evaluation took, so the kept
+     post under-approximates the callee's return value and effects, e.g. a format check whose posts
+     guess different lengths for the same string keeps the first guess. When no normal post applies,
+     Pulse's view of the callee is incomplete and the whole summary is applied, as for any other
+     call. Returns the summary used. *)
   let call_keeping_normal_returns specialization (summary : PulseSummary.summary) astate =
     let normal_posts =
       if call_flags.CallFlags.cf_constant_evaluated then
@@ -1650,17 +1655,19 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       else []
     in
     let call_whole_summary () = (summary, call_specialized specialization summary astate) in
-    if
-      List.is_empty normal_posts
-      || Int.equal (List.length normal_posts) (List.length summary.pre_post_list)
-    then call_whole_summary ()
-    else
-      let normal_summary = {summary with pre_post_list= normal_posts} in
-      let ((res, _, _) as result) = call_specialized specialization normal_summary astate in
-      if has_continue_program res then (normal_summary, result)
-      else (
-        L.d_printfln "no normal post of the constant-evaluated call applies, applying them all" ;
-        call_whole_summary () )
+    let rec first_applying_normal_post = function
+      | [] ->
+          L.d_printfln "no normal post of the constant-evaluated call applies, applying them all" ;
+          call_whole_summary ()
+      | post :: posts ->
+          let one_post_summary = {summary with pre_post_list= [post]} in
+          let ((res, _, _) as result) = call_specialized specialization one_post_summary astate in
+          if has_continue_program res then (one_post_summary, result)
+          else first_applying_normal_post posts
+    in
+    if List.is_empty normal_posts || Int.equal (List.length summary.pre_post_list) 1 then
+      call_whole_summary ()
+    else first_applying_normal_post normal_posts
   in
   let rec iter_call ~max_iteration ~nth_iteration ~is_pulse_specialization_limit_reached
       ?(specialization = Specialization.Pulse.bottom) already_given summary astate =
