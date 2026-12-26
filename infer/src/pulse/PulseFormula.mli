@@ -85,6 +85,13 @@ val pp_with_pp_var : (F.formatter -> Var.t -> unit) -> F.formatter -> t -> unit
 
 type function_symbol = Unknown of Var.t | Procname of Procname.t [@@deriving compare, equal]
 
+val numeric_value_function : fresh:bool -> Procname.t -> function_symbol
+(** the function that a skipped operation on numeric value types computes from the numbers it reads
+    (see [PulseCallOperations]): applications of it tie repeated calls together. With [fresh], for
+    an operation that writes an object, a test on its result does not make issues latent in callers,
+    as for the fresh result of other skipped calls that write through their arguments; otherwise the
+    test is kept as for other pure skipped calls. *)
+
 type operand =
   | AbstractValueOperand of Var.t
   | ConstOperand of Const.t

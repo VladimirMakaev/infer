@@ -371,6 +371,336 @@ let print_arity_mismatch_message ?(extra_call_prefix = "") callee_pname_opt ~for
   ()
 
 
+(** The operator names that the operations below use, longest first, so that a name followed by
+    template arguments, like [operator<<hash>], is told apart from a longer operator. *)
+let numeric_value_operator_names =
+  [ "operator<=>"
+  ; "operator<<"
+  ; "operator>>"
+  ; "operator<="
+  ; "operator>="
+  ; "operator=="
+  ; "operator!="
+  ; "operator+="
+  ; "operator-="
+  ; "operator++"
+  ; "operator--"
+  ; "operator->"
+  ; "operator<"
+  ; "operator>"
+  ; "operator+"
+  ; "operator-"
+  ; "operator=" ]
+
+
+(** A component of a qualified name without its template arguments. *)
+let strip_template_arguments component =
+  let is_name_then_arguments name =
+    String.is_prefix component ~prefix:name
+    &&
+    let rest = String.drop_prefix component (String.length name) in
+    String.is_empty rest || Char.equal rest.[0] '<'
+  in
+  match List.find numeric_value_operator_names ~f:is_name_then_arguments with
+  | Some operator ->
+      operator
+  | None -> (
+    match String.index component '<' with Some i -> String.prefix component i | None -> component )
+
+
+(** The components of a name of the standard library after [std], without template arguments and
+    without the libraries' inline namespaces ([std::__1] in libc++, [std::chrono::_V2] in
+    libstdc++), or [None] outside [std]. *)
+let std_components qual_name =
+  match QualifiedCppName.to_list qual_name with
+  | "std" :: components ->
+      let is_inline_namespace c =
+        let is_version prefix =
+          String.length c > String.length prefix
+          && String.is_prefix c ~prefix
+          && String.for_all (String.drop_prefix c (String.length prefix)) ~f:Char.is_digit
+        in
+        is_version "__" || is_version "_V"
+      in
+      Some
+        (List.filter_map components ~f:(fun c ->
+             if is_inline_namespace c then None else Some (strip_template_arguments c) ) )
+  | _ ->
+      None
+
+
+(** The clocks whose time points are supported: their time points hold an integral count. *)
+let is_supported_clock (typ : Typ.t) =
+  match typ.desc with
+  | Tstruct name -> (
+    match std_components (Typ.Name.qual_name name) with
+    | Some ["chrono"; ("steady_clock" | "system_clock")] ->
+        true
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+(** The value types whose operations below are taken to be pure functions of the numbers they hold:
+    [std::chrono] durations, time points of the steady and system clocks, and the comparison
+    categories of [operator<=>], with the type of the literal [0] they are compared with, which
+    holds no number. *)
+let numeric_value_class_kind (name : Typ.Name.t) =
+  match std_components (Typ.Name.qual_name name) with
+  | Some ["chrono"; "duration"] | Some [("strong_ordering" | "weak_ordering" | "partial_ordering")]
+    ->
+      Some `Numbers
+  | Some ["chrono"; "time_point"] -> (
+    match name with
+    | Typ.CppClass {template_spec_info= Typ.Template {args= Typ.TType clock :: _; _}; _}
+      when is_supported_clock clock ->
+        Some `Numbers
+    | _ ->
+        None )
+  | Some (["__cmp_cat"; "__unspec"] | ["_CmpUnspecifiedParam"]) ->
+      Some `ZeroLiteral
+  | _ ->
+      None
+
+
+(** The paths to the numbers held by an object of a numeric value class [name], in field order:
+    every field must be a non-volatile integer or an object of such a class, e.g. a time point holds
+    a duration that holds its count. Durations with a floating-point representation are not
+    supported, as their conversions depend on the rounding mode, nor are those with a class
+    representation, as their operations run the code of that class. *)
+let numeric_value_leaves tenv name =
+  let rec leaves ~depth name =
+    match numeric_value_class_kind name with
+    | Some `ZeroLiteral ->
+        Some []
+    | Some `Numbers when depth < 2 -> (
+      match Tenv.lookup tenv name with
+      | Some {Struct.fields= _ :: _ as fields; supers= []} ->
+          List.fold_until fields ~init:[]
+            ~f:(fun acc {Struct.name= field; typ} ->
+              match typ.Typ.desc with
+              | Tint _ when not (Typ.is_volatile typ.quals) ->
+                  Continue ([field] :: acc)
+              | Tstruct field_class when not (Typ.is_volatile typ.quals) -> (
+                match leaves ~depth:(depth + 1) field_class with
+                | Some (_ :: _ as field_leaves) ->
+                    Continue (List.rev_map field_leaves ~f:(fun path -> field :: path) @ acc)
+                | _ ->
+                    Stop None )
+              | _ ->
+                  Stop None )
+            ~finish:(fun acc -> Some (List.rev acc))
+      | _ ->
+          None )
+    | _ ->
+        None
+  in
+  leaves ~depth:0 name
+
+
+(** The supported operations: construction of durations and time points (copies, conversions and
+    construction from a count or a duration), [count] and [time_since_epoch], the arithmetic and
+    comparison operators of [std::chrono], [duration_cast] and [time_point_cast], and the
+    comparisons of a comparison category with the literal [0]. Their arguments are checked
+    separately: only integers and objects of the value types above. Clock reads, clock conversions
+    and the rounding functions are not supported. *)
+let is_numeric_value_operation callee_pname =
+  match std_components (Procname.get_qualifiers callee_pname) with
+  | Some ["chrono"; ("duration" | "time_point"); _] when Procname.is_constructor callee_pname ->
+      true
+  | Some ["chrono"; "duration"; "count"] | Some ["chrono"; "time_point"; "time_since_epoch"] ->
+      true
+  | Some
+      [ "chrono"
+      ; ( "operator+"
+        | "operator-"
+        | "operator=="
+        | "operator!="
+        | "operator<"
+        | "operator<="
+        | "operator>"
+        | "operator>="
+        | "operator<=>"
+        | "duration_cast"
+        | "time_point_cast" ) ] ->
+      true
+  | Some [("operator==" | "operator!=" | "operator<" | "operator<=" | "operator>" | "operator>=")]
+    ->
+      true
+  | _ ->
+      false
+
+
+type numeric_input =
+  | NumberArg of AbstractValue.t  (** a number passed by value *)
+  | NumberRef of AbstractValue.t  (** a number passed by const reference *)
+  | NumericObject of AbstractValue.t * Fieldname.t list list
+      (** the address of a numeric value object the callee can only read, and its numbers *)
+
+type numeric_value_call =
+  { inputs: numeric_input list
+  ; result: [`Number | `Object of AbstractValue.t * Fieldname.t list list]
+        (** the returned number, or the object the callee writes (its constructed object or the
+            object it returns by value) *)
+  ; fresh: bool
+        (** the callee writes an object, its result or a copy it receives by value: as other skipped
+            calls that write through their arguments, its result is not tied to the state of callers
+            (see [PulseFormula.numeric_value_function]) *) }
+
+(** A skipped supported operation (see [is_numeric_value_operation]) that only reads integers,
+    passed by value or by non-volatile const reference, and numeric value objects, received by
+    non-volatile const reference, by value or as the const receiver, and that only writes its
+    result: an integer, or a numeric value object that it constructs or returns by value. At least
+    one numeric value object is involved. Such a call is taken to be a pure function of the numbers
+    it reads, like a skipped call with scalar arguments, so that repeating it on the same numbers
+    gives the same result even though the objects that carry them are fresh temporaries. A call
+    whose result is not fresh also keeps the relation of other pure skipped calls to the addresses
+    of its arguments. Calls that read no number at all are excluded: their results stay independent.
+*)
+let get_numeric_value_call tenv callee_pname_opt ~(ret : Ident.t * Typ.t) ~actuals ~formals_opt =
+  let open IOption.Let_syntax in
+  let* callee_pname = callee_pname_opt in
+  let* () = Option.some_if (is_numeric_value_operation callee_pname) () in
+  let* formals = formals_opt in
+  let* attrs = IRAttributes.load callee_pname in
+  let is_constructor = Procname.is_constructor callee_pname in
+  let* formals_actuals =
+    if attrs.ProcAttributes.is_clang_variadic || Procname.is_destructor callee_pname then None
+    else match List.zip formals actuals with Ok pairs -> Some pairs | Unequal_lengths -> None
+  in
+  let last_index = List.length formals_actuals - 1 in
+  let numeric_leaves (typ : Typ.t) =
+    match typ.desc with Tstruct name -> numeric_value_leaves tenv name | _ -> None
+  in
+  let classify index ((pvar, (formal_typ : Typ.t)), ((value, _), _)) =
+    match formal_typ.desc with
+    | Tint _ ->
+        Some (`Input (NumberArg value, `Shared))
+    | Tptr (pointee, _) when Typ.is_volatile pointee.quals ->
+        (* a volatile object can change between two reads *)
+        None
+    | Tptr (pointee, ptr_kind) ->
+        if
+          (Int.equal index last_index && Mangled.is_return_param (Pvar.get_name pvar))
+          || (is_constructor && Int.equal index 0)
+        then numeric_leaves pointee >>| fun leaves -> `Result (`Object (value, leaves))
+        else
+          (* numbers are read through C++ references and the const receiver only, never through
+             plain pointers *)
+          let is_reference = match ptr_kind with Typ.Pk_lvalue_reference -> true | _ -> false in
+          let is_by_value =
+            is_reference
+            && not (List.mem attrs.ProcAttributes.reference_formals index ~equal:Int.equal)
+          in
+          let is_const = Typ.is_ptr_to_const formal_typ in
+          let is_const_receiver = is_const && Int.equal index 0 && Pvar.is_this pvar in
+          let is_number = match pointee.desc with Tint _ -> true | _ -> false in
+          if is_reference && is_const && is_number then Some (`Input (NumberRef value, `Shared))
+          else if is_by_value then
+            numeric_leaves pointee >>| fun leaves -> `Input (NumericObject (value, leaves), `Copy)
+          else if (is_reference && is_const) || is_const_receiver then
+            numeric_leaves pointee >>| fun leaves -> `Input (NumericObject (value, leaves), `Shared)
+          else None
+    | _ ->
+        None
+  in
+  let* classified = List.mapi formals_actuals ~f:classify |> Option.all in
+  let inputs, copies =
+    List.filter_map classified ~f:(function `Input input -> Some input | `Result _ -> None)
+    |> List.unzip
+  in
+  let reads_a_number =
+    List.exists inputs ~f:(function
+      | NumberArg _ | NumberRef _ ->
+          true
+      | NumericObject (_, leaves) ->
+          not (List.is_empty leaves) )
+  in
+  let* result =
+    match
+      ( List.filter_map classified ~f:(function `Result result -> Some result | `Input _ -> None)
+      , snd ret )
+    with
+    | [], {desc= Tint _} when not is_constructor ->
+        Some `Number
+    | [result], {desc= Tvoid} ->
+        Some result
+    | _ ->
+        None
+  in
+  let involves_a_numeric_object =
+    List.exists inputs ~f:(function
+      | NumericObject (_, leaves) ->
+          not (List.is_empty leaves)
+      | NumberArg _ | NumberRef _ ->
+          false )
+    || match result with `Object (_, leaves) -> not (List.is_empty leaves) | `Number -> false
+  in
+  let fresh =
+    (match result with `Object _ -> true | `Number -> false)
+    || List.exists copies ~f:(function `Copy -> true | `Shared -> false)
+  in
+  Option.some_if (reads_a_number && involves_a_numeric_object) {inputs; result; fresh}
+
+
+(** Read the numbers of a numeric value call and write its result as the pure function of them,
+    field by field for an object. *)
+let apply_numeric_value_call path call_loc callee_pname ~ret_val hist {inputs; result; fresh} astate
+    =
+  (* the inputs are read without access checks: as for other skipped calls, passing an argument
+     does not dereference it *)
+  let read_number astate address leaf =
+    let astate, cell =
+      List.fold leaf
+        ~init:(astate, (address, hist))
+        ~f:(fun (astate, cell) field ->
+          AbductiveDomain.Memory.eval_edge cell (FieldAccess field) astate )
+    in
+    let astate, (value, _) = AbductiveDomain.Memory.eval_edge cell Dereference astate in
+    (astate, value)
+  in
+  let astate, rev_numbers =
+    List.fold inputs ~init:(astate, []) ~f:(fun (astate, numbers) input ->
+        match input with
+        | NumberArg value ->
+            (astate, value :: numbers)
+        | NumberRef address ->
+            let astate, value = read_number astate address [] in
+            (astate, value :: numbers)
+        | NumericObject (address, leaves) ->
+            List.fold leaves ~init:(astate, numbers) ~f:(fun (astate, numbers) leaf ->
+                let astate, value = read_number astate address leaf in
+                (astate, value :: numbers) ) )
+  in
+  let numbers = List.rev rev_numbers in
+  let f = PulseFormula.numeric_value_function ~fresh callee_pname in
+  match result with
+  | `Number ->
+      PulseArithmetic.and_equal (AbstractValueOperand ret_val)
+        (FunctionApplicationOperand {f; actuals= numbers})
+        astate
+  | `Object (address, leaves) ->
+      PulseOperationResult.list_fold
+        (List.mapi leaves ~f:(fun i leaf -> (i, leaf)))
+        ~init:astate
+        ~f:(fun astate (i, leaf) ->
+          let astate, index = PulseArithmetic.absval_of_int astate (IntLit.of_int i) in
+          let value = AbstractValue.mk_fresh () in
+          let** astate =
+            PulseArithmetic.and_equal (AbstractValueOperand value)
+              (FunctionApplicationOperand {f; actuals= index :: numbers})
+              astate
+          in
+          let=* astate, cell =
+            PulseResult.list_fold leaf
+              ~init:(astate, (address, hist))
+              ~f:(fun (astate, cell) field ->
+                PulseOperations.eval_access path NoAccess call_loc cell (FieldAccess field) astate )
+          in
+          Sat (PulseOperations.write_deref path call_loc ~ref:cell ~obj:(value, hist) astate) )
+
+
 let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallEvent.t)
     ?(force_pure = false) callee_pname_opt ~ret ~actuals ~formals_opt astate0 =
   let hist =
@@ -383,6 +713,13 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   let astate = PulseOperations.write_id (fst ret) (ret_val, hist) astate in
   let astate = Decompiler.add_call_source ret_val reason actuals astate in
   let astate = AbductiveDomain.declare_unknown_values astate in
+  let numeric_value_call =
+    match reason with
+    | SkippedKnownCall _ ->
+        get_numeric_value_call tenv callee_pname_opt ~ret ~actuals ~formals_opt
+    | Call _ | Model _ | ModelName _ | SkippedUnknownCall _ ->
+        None
+  in
   (* set to [false] if we think the procedure called does not behave "purely", i.e. return the same
      value for the same inputs *)
   let is_pure = ref true in
@@ -577,7 +914,12 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     in
     let++ astate =
       match f with
-      | Some f when !is_pure || force_pure ->
+      | Some f
+        when (* a call with a fresh result writes through an argument (see
+                [get_numeric_value_call]); others keep the relation to their arguments' addresses,
+                alongside the relation to their numbers added below *)
+             (match numeric_value_call with None -> true | Some {fresh; _} -> not fresh)
+             && (!is_pure || force_pure) ->
           let ret_val =
             match (Option.bind formals_opt ~f:List.last, List.last actuals) with
             | Some (pvar, _), Some ((return_param_val, _), _)
@@ -661,8 +1003,11 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
   in
   L.d_printfln ~color:Orange "skipping unknown procedure %a" (Pp.option Procname.pp)
     callee_pname_opt ;
-  let++ astate =
+  let** astate =
     ( match (actuals, formals_opt) with
+      | _ when Option.is_some numeric_value_call ->
+          (* its inputs are only read and its result is written below *)
+          astate
       | actual_typ :: _, _ when Option.exists callee_pname_opt ~f:Procname.is_constructor ->
           (* when the callee is an unknown constructor, havoc the first arg (the constructed object)
          only *)
@@ -684,6 +1029,13 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
               result ) )
     |> forget_file_descriptors_owned_by_result |> forget_file_descriptors_owned_by_constructor
     |> forget_file_descriptors_owned_by_callee |> add_skipped_proc
+  in
+  let++ astate =
+    match (numeric_value_call, callee_pname_opt) with
+    | Some numeric_value_call, Some callee_pname ->
+        apply_numeric_value_call path call_loc callee_pname ~ret_val hist numeric_value_call astate
+    | _ ->
+        Sat (Ok astate)
   in
   ( match reason with
   | SkippedUnknownCall _ ->

@@ -602,6 +602,20 @@ let and_conditions_fold_subst_variables phi0 ~up_to_f:phi_foreign ~init ~f:f_var
   with Contradiction unsat_info -> Unsat unsat_info
 
 
+(* the heads of the applications made by [numeric_value_function] *)
+let numeric_value_function_prefix ~fresh =
+  if fresh then "__infer_fresh_numeric_value_call " else "__infer_numeric_value_call "
+
+
+let is_fresh_numeric_value_function (f : Term.t) =
+  match f with
+  | Procname proc_name ->
+      String.is_prefix (Procname.get_method proc_name)
+        ~prefix:(numeric_value_function_prefix ~fresh:true)
+  | _ ->
+      false
+
+
 module QuantifierElimination : sig
   val eliminate_vars : precondition_vocabulary:Var.Set.t -> keep:Var.Set.t -> t -> t SatUnsat.t
   (** [eliminate_vars ~precondition_vocabulary ~keep formula] substitutes every variable [x] in
@@ -750,6 +764,18 @@ module DeadVariables = struct
     fixpoint Var.Set.empty
 
 
+  (** add [src->vs] to [graph] (but not the symmetric edges) *)
+  let add_edge_set graph src vs =
+    let dest =
+      match Stdlib.Hashtbl.find_opt graph src with
+      | None ->
+          vs
+      | Some dest0 ->
+          Var.Set.union vs dest0
+    in
+    Stdlib.Hashtbl.replace graph src dest
+
+
   (** Intermediate step of [simplify]: build a directed graph between variables:
 
       - when two variables are in an atom or a linear equation, there are bi-directional edges
@@ -759,8 +785,11 @@ module DeadVariables = struct
       - for a term equality [t = v] where [t] is the application of an uninterpreted function and
         some variables of [t] are not in [ground_vars phi], there are edges from each of these to
         [v] and to the ground variables of [t], and no other edges: if they are not live otherwise
-        then callers cannot refer to them, nor use the equality. *)
-  let build_var_graph phi =
+        then callers cannot refer to them, nor use the equality.
+
+      With [fresh_result_edges], the edges of the applications of fresh [numeric_value_function]s
+      are added to that list instead of the graph. *)
+  let build_var_graph ?fresh_result_edges phi =
     (* a map where a vertex maps to the set of destination vertices *)
     (* unused but can be useful for debugging *)
     let _pp_graph fmt graph =
@@ -769,18 +798,10 @@ module DeadVariables = struct
     (* 16 because why not *)
     let graph = Stdlib.Hashtbl.create 16 in
     (* add [src->vs] to [graph] (but not the symmetric edges) *)
-    let add_set src vs =
-      let dest =
-        match Stdlib.Hashtbl.find_opt graph src with
-        | None ->
-            vs
-        | Some dest0 ->
-            Var.Set.union vs dest0
-      in
-      Stdlib.Hashtbl.replace graph src dest
-    in
+    let add_set src vs = add_edge_set graph src vs in
     (* add edges between all pairs of [vs] *)
-    let add_all vs = Var.Set.iter (fun v -> add_set v vs) vs in
+    let add_all_with add_set vs = Var.Set.iter (fun v -> add_set v vs) vs in
+    let add_all vs = add_all_with add_set vs in
     (* add an edge *)
     let add src v = add_set src (Var.Set.singleton v) in
     Container.iter ~fold:VarUF.fold_congruences phi.Formula.var_eqs
@@ -809,18 +830,25 @@ module DeadVariables = struct
       union_vars_of_term t1 Var.Set.empty |> union_vars_of_term t2 |> add_all
     in
     let ground_vars = ground_vars phi in
+    let add_term_eq add_set t v =
+      match (t : Term.t) with
+      | FunctionApplication _ when Term.has_var_notin ground_vars t ->
+          let v_and_ground_vars =
+            Term.fold_variables t ~init:(Var.Set.singleton v) ~f:(fun vs x ->
+                if Var.Set.mem x ground_vars then Var.Set.add x vs else vs )
+          in
+          Term.iter_variables t ~f:(fun x ->
+              if not (Var.Set.mem x ground_vars) then add_set x v_and_ground_vars )
+      | _ ->
+          union_vars_of_term t (Var.Set.singleton v) |> add_all_with add_set
+    in
     Formula.term_eqs_iter
       (fun t v ->
-        match (t : Term.t) with
-        | FunctionApplication _ when Term.has_var_notin ground_vars t ->
-            let v_and_ground_vars =
-              Term.fold_variables t ~init:(Var.Set.singleton v) ~f:(fun vs x ->
-                  if Var.Set.mem x ground_vars then Var.Set.add x vs else vs )
-            in
-            Term.iter_variables t ~f:(fun x ->
-                if not (Var.Set.mem x ground_vars) then add_set x v_and_ground_vars )
+        match (fresh_result_edges, (t : Term.t)) with
+        | Some edges, FunctionApplication {f} when is_fresh_numeric_value_function f ->
+            add_term_eq (fun src vs -> edges := (src, vs) :: !edges) t v
         | _ ->
-            union_vars_of_term t (Var.Set.singleton v) |> add_all )
+            add_term_eq add_set t v )
       phi ;
     Atom.Set.iter
       (fun atom ->
@@ -865,7 +893,13 @@ module DeadVariables = struct
       HACK: since this only used for summary creation we take the opportunity to also get rid of
       redundant facts in the formula. *)
   let eliminate ~precondition_vocabulary ~keep formula =
-    let var_graph = build_var_graph formula.phi in
+    let fresh_result_edges = ref [] in
+    let var_graph = build_var_graph ~fresh_result_edges formula.phi in
+    (* the variables related to variables in the pre, used below to discard the atoms that callers
+       have no way of influencing; the fresh result of a numeric value call is not related to its
+       arguments here, as for the fresh result of other skipped calls *)
+    let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
+    List.iter !fresh_result_edges ~f:(fun (src, vs) -> add_edge_set var_graph src vs) ;
     let var_graph' = build_var_graph formula.phi_no_prunes in
     (* INVARIANT: [vars_to_keep] contains a var in an atom of the formula (a linear eq or term eq
        or actual atom) iff it contains all vars in that atom, except for term eqs [t = v] where [t]
@@ -936,7 +970,6 @@ module DeadVariables = struct
     let conditions =
       (* discard atoms that callers have no way of influencing, i.e. more or less those that do not
          contain variables related to variables in the pre *)
-      let closed_prunable_vars = get_reachable_from var_graph precondition_vocabulary in
       L.d_printfln "closed_prunable_vars: %a" Var.Set.pp_hov closed_prunable_vars ;
       Atom.Map.filter
         (fun atom _depth -> not (Atom.has_var_notin closed_prunable_vars atom))
@@ -1337,6 +1370,12 @@ let pp_path_stamp fmt {path_cond} = F.fprintf fmt "{@[<v>path_cond=%a@@]}" pp_pa
 
 type function_symbol = Term.function_symbol = Unknown of Var.t | Procname of Procname.t
 [@@deriving compare, equal]
+
+let numeric_value_function ~fresh callee =
+  Procname
+    (Procname.from_string_c_fun
+       (numeric_value_function_prefix ~fresh ^ Procname.to_unique_id callee) )
+
 
 type operand = Term.operand =
   | AbstractValueOperand of Var.t
