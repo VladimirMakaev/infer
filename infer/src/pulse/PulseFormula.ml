@@ -533,17 +533,7 @@ let and_fold_subst_variables_phi (phi0, new_eqs) ~up_to_f:phi_foreign ~init ~f:f
     IContainer.fold_of_pervasives_set_fold Atom.Set.fold atoms_foreign ~init:acc_phi_new_eqs
       ~f:(fun (acc_f, phi_new_eqs) atom_foreign ->
         let acc_f, atom = Atom.fold_subst_variables atom_foreign ~init:acc_f ~f_subst in
-        let phi_new_eqs =
-          match (atom, Formula.Normalizer.and_atom atom phi_new_eqs) with
-          | Atom.Equal (IsInt _, _), Unsat unsat_info ->
-              (* the callee read a parameter or a cell with its type, but the caller's value is
-                 outside that range: it comes from a conversion Pulse evaluates as the identity, as
-                 in [f((unsigned char)c)], so the range does not hold of it and the call happens *)
-              SatUnsat.log_unsat unsat_info ;
-              phi_new_eqs
-          | _, normalized ->
-              sat_value_exn normalized
-        in
+        let phi_new_eqs = Formula.Normalizer.and_atom atom phi_new_eqs |> sat_value_exn in
         (acc_f, phi_new_eqs) )
   in
   let and_ phi_foreign acc phi =

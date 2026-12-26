@@ -128,15 +128,7 @@ let is_manifest summary =
 
 
 let and_is_int v ikind astate =
-  match map_path_condition astate ~f:(fun phi -> Formula.and_is_int v ikind phi) with
-  | Sat result ->
-      result
-  | Unsat unsat_info ->
-      (* [v] is already known to be outside the range of [ikind]: it is the value of another type
-         that a conversion Pulse evaluates as the identity, or of a reinterpreted object, so the
-         range does not hold of it and the path is feasible *)
-      SatUnsat.log_unsat unsat_info ;
-      PulseResult.Ok astate
+  map_path_condition astate ~f:(fun phi -> Formula.and_is_int v ikind phi)
 
 
 let and_equal_instanceof v1 v2 t ?(nullable = false) astate =

@@ -151,9 +151,7 @@ int FP_read_after_signed_read_is_not_negative_ok(int x) {
   return 0;
 }
 
-// [x] is known to be negative when it is read as an [unsigned]: the read gives [x] and not
-// [x + 2^32], so the test is decided on the negative value (the path used to be dropped here)
-int FP_negative_read_is_large_ok(int x) {
+int negative_read_is_large_ok(int x) {
   if (x < 0) {
     unsigned v = *(unsigned*)&x;
     if (v < 0x80000000u) {

@@ -2218,7 +2218,7 @@ module PulseTransferFunctions = struct
   let and_is_int_if_integer_type (typ : Typ.t) v astate =
     match typ.desc with
     | Tint ikind ->
-        Sat (PulseArithmetic.and_is_int v ikind astate)
+        PulseArithmetic.and_is_int v ikind astate
     | _ ->
         Sat (Ok astate)
 
@@ -2227,20 +2227,22 @@ module PulseTransferFunctions = struct
   let and_is_int_ret (ret_id, (ret_typ : Typ.t)) astates =
     match ret_typ.desc with
     | Tint ikind ->
-        List.map astates ~f:(fun (exec_state : ExecutionDomain.t) ->
+        List.filter_map astates ~f:(fun (exec_state : ExecutionDomain.t) ->
             match exec_state with
             | ContinueProgram astate -> (
               match PulseOperations.read_id ret_id astate with
               | None ->
-                  exec_state
+                  Some exec_state
               | Some (ret_value, _) -> (
                 match PulseArithmetic.and_is_int ret_value ikind astate with
-                | Ok astate ->
-                    ContinueProgram astate
-                | Recoverable _ | FatalError _ ->
-                    exec_state ) )
+                | Sat (Ok astate) ->
+                    Some (ContinueProgram astate)
+                | Sat (Recoverable _ | FatalError _) ->
+                    Some exec_state
+                | Unsat _ ->
+                    None ) )
             | ExceptionRaised _ | Stopped _ ->
-                exec_state )
+                Some exec_state )
     | _ ->
         astates
 
@@ -2654,16 +2656,7 @@ module PulseTransferFunctions = struct
             | _ ->
                 () ) ;
             let hist = ValueHistory.sequence event rhs_history in
-            let** astate =
-              match rhs_exp with
-              | Cast ({desc= Tint _}, exp) when not (Exp.is_const exp) ->
-                  (* the conversion of a non-constant is the identity, so the stored value is the
-                     operand, of another type: the range of [typ] does not hold of it and would
-                     wrongly bound the operand for the rest of the path *)
-                  Sat (Ok astate)
-              | _ ->
-                  and_is_int_if_integer_type typ rhs_addr astate
-            in
+            let** astate = and_is_int_if_integer_type typ rhs_addr astate in
             let** astate =
               PulseOperations.cleanup_attribute_store proc_desc path loc astate ~lhs_exp ~rhs_exp
             in
