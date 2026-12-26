@@ -358,6 +358,10 @@ module Attribute = struct
       (* Deleted by a [delete] whose deallocation function is not known to be the global one,
          e.g. a class-specific [operator delete] that keeps the storage for a new object. Post-only,
          payload-free; appended to preserve existing ranks. *)
+    | ConvertedInteger
+      (* Stored or passed through an integer conversion that Pulse evaluates as the identity, so
+         the value may be outside the range of the type it is read with. Post-only, payload-free;
+         appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -477,6 +481,8 @@ module Attribute = struct
         F.pp_print_string f "CopiedSomewhereUnseen"
     | CppDeleteMayKeepStorage ->
         F.pp_print_string f "CppDeleteMayKeepStorage"
+    | ConvertedInteger ->
+        F.pp_print_string f "ConvertedInteger"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -618,6 +624,7 @@ module Attribute = struct
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
+    | ConvertedInteger
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -680,6 +687,7 @@ module Attribute = struct
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
+    | ConvertedInteger
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -737,6 +745,7 @@ module Attribute = struct
     | AddressOfAllocatedBlock
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
+    | ConvertedInteger
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -881,6 +890,7 @@ module Attribute = struct
     | ( AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
+      | ConvertedInteger
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -1007,6 +1017,7 @@ module Attribute = struct
       | AddressOfAllocatedBlock
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
+      | ConvertedInteger
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1379,6 +1390,10 @@ module Attributes = struct
 
   let is_cpp_delete_may_keep_storage attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.cppdeletemaykeepstorage.rank)
+
+
+  let is_converted_integer attrs =
+    Option.is_some (Set.find_rank attrs Attribute.Variants.convertedinteger.rank)
 
 
   let get_allocation =

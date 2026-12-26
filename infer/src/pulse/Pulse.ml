@@ -2659,8 +2659,9 @@ module PulseTransferFunctions = struct
               | Cast ({desc= Tint _}, exp) when not (Exp.is_const exp) ->
                   (* the conversion of a non-constant is the identity, so the stored value is the
                      operand, of another type: the range of [typ] does not hold of it and would
-                     wrongly bound the operand for the rest of the path *)
-                  Sat (Ok astate)
+                     wrongly bound the operand for the rest of the path, nor do the ranges that
+                     callees give it *)
+                  Sat (Ok (AddressAttributes.add_one rhs_addr ConvertedInteger astate))
               | _ ->
                   and_is_int_if_integer_type typ rhs_addr astate
             in

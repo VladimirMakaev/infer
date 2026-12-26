@@ -206,9 +206,13 @@ val get_var_repr : t -> Var.t -> Var.t
 val and_callee_formula :
      default:'metadata
   -> subst:(Var.t * 'metadata) Var.Map.t
+  -> is_converted:(Var.t -> bool)
   -> t
   -> callee:t
   -> ((Var.t * 'metadata) Var.Map.t * t * new_eqs) SatUnsat.t
+(** conjoin the path condition of the callee, translated by [subst], to the caller's; [is_converted]
+    holds of the caller's values that went through an integer conversion that Pulse evaluates as the
+    identity: the callee's ranges do not hold of them *)
 
 val implies_conditions_up_to :
      subst:Var.t Var.Map.t

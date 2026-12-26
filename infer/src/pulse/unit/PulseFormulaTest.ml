@@ -286,7 +286,7 @@ let test_and_callees ?(caller = fun phi -> Sat phi) ?(after = fun phi -> Sat phi
           >>= PulseFormula.simplify ~precondition_vocabulary:y_w ~keep:y_w
           >>| fst3 |> assert_sat
         in
-        and_callee_formula ~default:() ~subst phi ~callee >>| snd3 )
+        and_callee_formula ~default:() ~subst ~is_converted:(fun _ -> false) phi ~callee >>| snd3 )
     >>= after
   in
   F.printf "@[%a@]" (SatUnsat.pp (pp_with_pp_var pp_var)) phi

@@ -855,6 +855,19 @@ let apply_callee ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
     let astate, variadic_globals =
       bind_variadic_actuals path call_loc (Some callee_proc_name) ~formals ~actuals astate
     in
+    let astate =
+      (* as for a store, the conversion of a non-constant is the identity: the value passed is the
+         operand, whose range is not the formal's *)
+      let exps = actuals_without_closure call_flags ~actuals:tb_arg_exps in
+      List.zip_with_remainder actuals exps
+      |> fst
+      |> List.fold ~init:astate ~f:(fun astate (((value, _), _), (exp : Exp.t)) ->
+          match exp with
+          | Cast ({desc= Tint _}, operand) when not (Exp.is_const operand) ->
+              AddressAttributes.add_one value ConvertedInteger astate
+          | _ ->
+              astate )
+    in
     let sat_unsat, contradiction =
       PulseInterproc.apply_summary analysis_data path ~callee_proc_name call_loc ~callee_summary
         ~source_actuals ~captured_formals ~captured_actuals ~formals
