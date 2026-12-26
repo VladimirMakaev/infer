@@ -19,6 +19,7 @@ type if_kind =
   | Ik_while
   | Ik_switch
   | Ik_switch_exhaustive_fallback
+  | Ik_assume
 [@@deriving compare, equal, hash, normalize, yojson_of]
 
 let pp_if_kind fmt = function
@@ -40,6 +41,8 @@ let pp_if_kind fmt = function
       F.pp_print_string fmt "switch"
   | Ik_switch_exhaustive_fallback ->
       F.pp_print_string fmt "exhaustive switch fallback"
+  | Ik_assume ->
+      F.pp_print_string fmt "assumption"
 
 
 type instr_metadata =

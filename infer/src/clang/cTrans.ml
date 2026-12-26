@@ -663,6 +663,136 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     List.fold children ~init:pvars ~f:(add_named_local_pvars context)
 
 
+  (** The condition [C] of the discarded branch [stmt] of an [if constexpr] when that branch is an
+      assertion compiled out: once compound statements are entered, its first statement is
+      [if (!(C)) S] where [S] calls a function that does not return. [!(C)] may sit in parentheses,
+      in casts and in a [__builtin_expect]. [C] is never evaluated, so it is only returned when it
+      calls, constructs and writes nothing: assuming it must not invent any effect. *)
+  let disabled_assertion_condition (stmt : Clang_ast_t.stmt) =
+    let rec strip_casts_and_parens (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `ParenExpr (_, [stmt], _) | `ImplicitCastExpr (_, [stmt], _, _, _) ->
+          strip_casts_and_parens stmt
+      | stmt ->
+          stmt
+    in
+    let callee_decl callee =
+      match strip_casts_and_parens callee with
+      | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_decl_pointer}})
+      | `MemberExpr (_, _, _, {Clang_ast_t.mei_decl_ref= {Clang_ast_t.dr_decl_pointer}}) ->
+          CAst_utils.get_decl dr_decl_pointer
+      | _ ->
+          None
+    in
+    let is_builtin_expect callee =
+      match strip_casts_and_parens callee with
+      | `DeclRefExpr
+          ( _
+          , _
+          , _
+          , { Clang_ast_t.drti_decl_ref=
+                Some {Clang_ast_t.dr_kind= `Function; dr_name= Some {Clang_ast_t.ni_name}} } ) ->
+          String.equal ni_name CFrontend_config.builtin_expect
+      | _ ->
+          false
+    in
+    let rec negated_condition (stmt : Clang_ast_t.stmt) =
+      match strip_casts_and_parens stmt with
+      | `CallExpr (_, [callee; arg; _], _) when is_builtin_expect callee ->
+          negated_condition arg
+      | `CXXStaticCastExpr (_, [arg], _, _, _, _)
+      | `CStyleCastExpr (_, [arg], _, _, _)
+      | `CXXFunctionalCastExpr (_, [arg], _, _, _) ->
+          (* e.g. [__builtin_expect(static_cast<bool>(!(c)), 0)] *)
+          negated_condition arg
+      | `UnaryOperator (_, [cond], _, {Clang_ast_t.uoi_kind= `LNot}) ->
+          Some cond
+      | _ ->
+          None
+    in
+    let rec calls_no_return (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `LambdaExpr _ | `BlockExpr _ ->
+          (* a call in a closure body happens only if the closure is called *)
+          false
+      | `UnaryExprOrTypeTraitExpr _ | `CXXNoexceptExpr _ | `CXXTypeidExpr _ ->
+          (* nor is a call in an operand that may be unevaluated *)
+          false
+      | _ ->
+          ( match stmt with
+            | `CallExpr (_, callee :: _, _)
+            | `CXXMemberCallExpr (_, callee :: _, _)
+            | `CXXOperatorCallExpr (_, callee :: _, _) ->
+                Option.exists (callee_decl callee) ~f:CMethodProperties.is_no_return
+            | _ ->
+                false )
+          ||
+          let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+          List.exists children ~f:calls_no_return
+    in
+    let rec has_no_effect (stmt : Clang_ast_t.stmt) =
+      ( match stmt with
+        | `ParenExpr _
+        | `ImplicitCastExpr _
+        | `CStyleCastExpr _
+        | `CXXStaticCastExpr _
+        | `CXXConstCastExpr _
+        | `CXXReinterpretCastExpr _
+        | `ConstantExpr _
+        | `DeclRefExpr _
+        | `MemberExpr _
+        | `ArraySubscriptExpr _
+        | `CXXThisExpr _
+        | `ConditionalOperator _
+        | `IntegerLiteral _
+        | `CharacterLiteral _
+        | `FloatingLiteral _
+        | `StringLiteral _
+        | `CXXBoolLiteralExpr _
+        | `CXXNullPtrLiteralExpr _
+        | `GNUNullExpr _ ->
+            true
+        | `UnaryOperator (_, _, _, {Clang_ast_t.uoi_kind}) -> (
+          match uoi_kind with
+          | `PostInc | `PostDec | `PreInc | `PreDec | `Coawait ->
+              false
+          | _ ->
+              true )
+        | `BinaryOperator (_, _, _, boi) ->
+            not (is_binary_assign_op boi)
+        | _ ->
+            false )
+      &&
+      let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+      List.for_all children ~f:has_no_effect
+    in
+    let rec first_stmt (stmt : Clang_ast_t.stmt) =
+      match stmt with `CompoundStmt (_, stmt :: _) -> first_stmt stmt | stmt -> stmt
+    in
+    match first_stmt stmt with
+    | `IfStmt
+        ( stmt_info
+        , _
+        , { Clang_ast_t.isi_init= None
+          ; isi_cond_var= None
+          ; isi_cond
+          ; isi_then
+          ; isi_else= None
+          ; isi_is_constexpr= false
+          ; isi_is_consteval= false } ) -> (
+        let source_range = stmt_info.Clang_ast_t.si_source_range in
+        match
+          ( Option.bind (CAst_utils.get_stmt isi_cond source_range) ~f:negated_condition
+          , CAst_utils.get_stmt isi_then source_range )
+        with
+        | Some cond, Some then_branch when has_no_effect cond && calls_no_return then_branch ->
+            Some cond
+        | _ ->
+            None )
+    | _ ->
+        None
+
+
   (** The operand of [sizeof] and of the [__alignof__] extension is unevaluated, so it is not
       translated and the variables it names get no instruction of their own. Record the mention as
       metadata at this program point: it tells liveness that the program refers to the variable
@@ -3140,8 +3270,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
   (** Translate a condition for if/loops statement. It shorts-circuit and/or. The invariant is that
       the translation of a condition always contains (at least) the prune nodes. Moreover these are
-      always the leaf nodes of the translation. *)
-  and cond_trans ~if_kind ~negate_cond trans_state cond : trans_result =
+      always the leaf nodes of the translation. With [~assume:true] the condition is assumed: only
+      the prune nodes on which it holds are made, so every leaf node is a true prune node. *)
+  and cond_trans ?(assume = false) ~if_kind ~negate_cond trans_state cond : trans_result =
     L.debug Capture Verbose "cond_trans trans_state: %a@\n" pp_trans_state trans_state ;
     let context = trans_state.context in
     let cond_source_range = source_range_of_stmt cond in
@@ -3177,17 +3308,20 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       let ((e', _) as return), instrs' =
         define_condition_side_effects res_trans_cond.return res_trans_cond.control.instrs sil_loc
       in
-      let prune_t = mk_prune_node ~branch:true ~negate_cond e' instrs' in
-      let prune_f = mk_prune_node ~branch:false ~negate_cond:(not negate_cond) e' instrs' in
+      let prune_nodes =
+        let prune_t = mk_prune_node ~branch:true ~negate_cond e' instrs' in
+        if assume then [prune_t]
+        else [prune_t; mk_prune_node ~branch:false ~negate_cond:(not negate_cond) e' instrs']
+      in
       List.iter
-        ~f:(fun n' -> Procdesc.node_set_succs context.procdesc n' ~normal:[prune_t; prune_f] ~exn:[])
+        ~f:(fun n' -> Procdesc.node_set_succs context.procdesc n' ~normal:prune_nodes ~exn:[])
         res_trans_cond.control.leaf_nodes ;
       let root_nodes =
-        if List.is_empty res_trans_cond.control.root_nodes then [prune_t; prune_f]
+        if List.is_empty res_trans_cond.control.root_nodes then prune_nodes
         else res_trans_cond.control.root_nodes
       in
       mk_trans_result return
-        {empty_control with root_nodes; leaf_nodes= [prune_t; prune_f]; instrs= instrs'}
+        {empty_control with root_nodes; leaf_nodes= prune_nodes; instrs= instrs'}
     in
     (* This function translate (s1 binop s2) doing shortcircuit for '&&' and '||' *)
     (* At the high level it does cond_trans s1; cond_trans s2; glue_nodes *)
@@ -3197,11 +3331,13 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     (* translation of s2 (i.e., the case when we need to fully evaluate*)
     (* the condition to decide its truth value). *)
     let short_circuit binop s1 s2 =
-      let res_trans_s1 = cond_trans ~if_kind ~negate_cond trans_state s1 in
+      (* assuming [s1 || s2] assumes [s2] where [s1] is false, so it needs both sides of [s1] *)
+      let assume_s1 = assume && match binop with Binop.LAnd -> true | _ -> false in
+      let res_trans_s1 = cond_trans ~assume:assume_s1 ~if_kind ~negate_cond trans_state s1 in
       let prune_nodes_t, prune_nodes_f =
         List.partition_tf ~f:is_true_prune_node res_trans_s1.control.leaf_nodes
       in
-      let res_trans_s2 = cond_trans ~if_kind ~negate_cond trans_state s2 in
+      let res_trans_s2 = cond_trans ~assume ~if_kind ~negate_cond trans_state s2 in
       (* prune_to_s2 is the prune node that is connected with the root node of the *)
       (* translation of s2.*)
       (* prune_to_short_c is the prune node that is connected directly with the branch *)
@@ -3249,9 +3385,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           no_short_circuit_cond ~is_cmp:false cond )
     | `ParenExpr (_, [s], _) ->
         (* condition can be wrapped in parentheses *)
-        cond_trans ~if_kind ~negate_cond trans_state s
+        cond_trans ~assume ~if_kind ~negate_cond trans_state s
     | `UnaryOperator (_, [s], _, {uoi_kind= `LNot}) ->
-        cond_trans ~if_kind ~negate_cond:(not negate_cond) trans_state s
+        cond_trans ~assume ~if_kind ~negate_cond:(not negate_cond) trans_state s
     | `ExprWithCleanups (_, [s], _, _)
     (* Skip destructors of temporaries inside conditionals otherwise
        we would destroy them before dereferencing them in the prune
@@ -3270,7 +3406,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   (** Only the branch selected at compile time is translated: pruning on the constant instead would
-      not hide the discarded branch from the checkers that are not path-sensitive. *)
+      not hide the discarded branch from the checkers that are not path-sensitive. A discarded
+      [then] branch that is an assertion compiled out still states what the program relies on, so
+      its condition is assumed where the branch would have run. *)
   and constexprIfStmt_trans trans_state stmt_info (if_stmt_info : Clang_ast_t.if_stmt_info) =
     let source_range = stmt_info.Clang_ast_t.si_source_range in
     let cond_value =
@@ -3292,16 +3430,42 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         Option.iter discarded_branch ~f:(fun stmt_ptr ->
             let vars = context.CContext.vars_in_discarded_branches in
             vars := add_referenced_local_vars context !vars (get_stmt stmt_ptr) ) ;
-        let stmts =
-          List.filter_opt
-            [ Option.map if_stmt_info.isi_init ~f:get_stmt
-            ; if_stmt_info.isi_cond_var
-            ; Option.map taken_branch ~f:get_stmt ]
+        let stmts_trans stmts =
+          List.filter_opt stmts |> List.map ~f:(get_clang_stmt_trans Procdesc.Node.IfStmtBranch)
         in
-        let control, _ = instructions Procdesc.Node.IfStmtBranch trans_state stmts in
+        let assumption_trans =
+          if IntLit.iszero cond_value then
+            disabled_assertion_condition (get_stmt if_stmt_info.isi_then)
+            |> Option.map ~f:(fun cond trans_state -> assume_trans trans_state cond)
+          else None
+        in
+        let control, _ =
+          exec_trans_instrs trans_state
+            ( stmts_trans [Option.map if_stmt_info.isi_init ~f:get_stmt; if_stmt_info.isi_cond_var]
+            @ Option.to_list assumption_trans
+            @ stmts_trans [Option.map taken_branch ~f:get_stmt] )
+        in
         mk_trans_result (mk_fresh_void_exp_typ ()) control
     | None ->
         ifStmt_trans trans_state stmt_info if_stmt_info
+
+
+  (** keep only the paths on which [cond] holds: [cond] gets prune nodes for its true side only *)
+  and assume_trans trans_state cond =
+    let procdesc = trans_state.context.CContext.procdesc in
+    let res_trans_cond =
+      let continuation = mk_cond_continuation trans_state.continuation in
+      cond_trans ~assume:true ~if_kind:Sil.Ik_assume ~negate_cond:false
+        {trans_state with continuation; succ_nodes= []}
+        cond
+    in
+    List.iter res_trans_cond.control.leaf_nodes ~f:(fun node ->
+        Procdesc.node_set_succs procdesc node ~normal:trans_state.succ_nodes ~exn:[] ) ;
+    let root_nodes =
+      if List.is_empty res_trans_cond.control.root_nodes then res_trans_cond.control.leaf_nodes
+      else res_trans_cond.control.root_nodes
+    in
+    mk_trans_result (mk_fresh_void_exp_typ ()) {empty_control with root_nodes}
 
 
   (* An [if consteval] is false outside constant evaluation and an [if ! consteval] is true, so

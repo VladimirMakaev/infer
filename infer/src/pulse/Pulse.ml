@@ -2868,6 +2868,14 @@ module PulseTransferFunctions = struct
              inventing one makes every variable the switch assigns look untouched. Keep the edge
              only once the scrutinee is known to match no enumerator. *)
           ([], path, astate_n)
+      | Prune (condition, loc, _is_then_branch, Ik_assume) ->
+          (* The program never evaluates an assumed condition, e.g. that of an assertion compiled
+             out: drop the paths on which it cannot hold and leave the others as they are. Adding it
+             to the state would put a test the program does not make in the summary, which makes
+             the issues found after it latent in callers. *)
+          if is_satisfiable proc_desc path loc ~condition astate then
+            ([ContinueProgram astate], path, astate_n)
+          else ([], path, astate_n)
       | Prune (condition, loc, _is_then_branch, _if_kind) ->
           let results =
             let<*> astate = check_config_usage analysis_data loc condition astate in

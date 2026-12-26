@@ -481,6 +481,8 @@ let pp_event_no_location fmt event =
             "switch condition is false, skipping switch case"
         | _, Ik_switch_exhaustive_fallback ->
             "the value matches no enumerator, leaving the switch"
+        | _, Ik_assume ->
+            "assuming the condition holds"
         | true, Ik_compexch ->
             "pointer contains expected value; writing desired to pointer"
         | false, Ik_compexch ->
