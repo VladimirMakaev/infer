@@ -86,4 +86,20 @@ void handle_moved_into_parameter_bad(void* p) {
   HandleMovedIntoBase_Bad b(std::move(h));
 }
 
+// Copies from a const exception_ptr parameter are not worth a report either:
+// for other types, the check suggests removing the const so that the copy
+// becomes a move, but exception_ptr has no move operations, so it would still
+// copy.
+
+void const_source_assigned_to_field_ok(MovedIntoField_Ok& e,
+                                       const std::exception_ptr p) {
+  e.cause_ = p;
+}
+
+void take_by_value(std::exception_ptr p);
+
+void const_source_passed_by_value_ok(const std::exception_ptr p) {
+  take_by_value(p);
+}
+
 } // namespace unnecessary_copy_exception_ptr
