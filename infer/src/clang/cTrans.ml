@@ -443,9 +443,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       function_sil params_sil sil_loc call_flags ~is_inherited_ctor =
     let ret_id_typ = (Ident.create_fresh Ident.knormal, return_type) in
     let call_flags =
-      { call_flags with
-        CallFlags.cf_is_objc_getter_setter= trans_state.is_objc_getter_setter_call
-      ; cf_constant_evaluated= trans_state.is_constant_evaluated }
+      {call_flags with CallFlags.cf_is_objc_getter_setter= trans_state.is_objc_getter_setter_call}
     in
     let ret_id', params, initd_exps, ret_exps, call_flags =
       (* Assumption: should_add_return_param will return true only for struct types *)
@@ -6596,10 +6594,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     | `ConstantExpr (_, stmt_list, _, _) -> (
       match stmt_list with
       | [stmt] ->
-          (* Clang wraps in a ConstantExpr only what the compiler evaluates: an immediate
-             invocation, a case label, a template argument and the like. The value is exported for
-             integers only, so the operand stands for it here, its calls marked as compile-time. *)
-          instruction_translate {trans_state with is_constant_evaluated= true} stmt
+          instruction_translate trans_state stmt
       | stmts ->
           L.die InternalError "Expected exactly one statement in ConstantExpr, got %d"
             (List.length stmts) )

@@ -82,7 +82,7 @@ let issues_schema prefix =
     before is rejected by the run-state check instead of being misread. Every capture database also
     stores it as its [user_version], so that merging a capture made with another layout is refused:
     a cached capture keeps no run state. *)
-let cfg_format_version = 2
+let cfg_format_version = 3
 
 let schema_hum =
   String.concat ~sep:";\n"
