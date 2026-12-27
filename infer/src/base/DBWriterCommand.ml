@@ -17,10 +17,42 @@ module Implementation : DBWriterS.S = struct
       Database.register_statement CaptureDatabase
         {|
           INSERT OR REPLACE INTO source_files
-          VALUES (:source, :tenv, :integer_type_widths, :proc_names, :freshly_captured, :textual, :target)
+          VALUES (:source, :tenv, :integer_type_widths, :proc_names, :freshly_captured, :textual, :target, :capture_run)
         |}
     in
-    fun ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target ->
+    (* A file captured again by a later run than the one its row records is a new version of it:
+       the definitions of its earlier capture go, so that they neither outrank nor outlive those of
+       the new capture. The same file captured several times by one run, eg with other compiler
+       options, keeps all its definitions. Checked here, under the lock that also writes the row. *)
+    let delete_superseded_statement =
+      Database.register_statement CaptureDatabase
+        {|
+          DELETE FROM procedures
+          WHERE proc_uid = :proc_uid AND definition_unit = :source
+            AND EXISTS
+              ( SELECT 1 FROM source_files
+                WHERE source_file = :source AND capture_run IS NOT :capture_run )
+        |}
+    in
+    fun ~source_file
+      ~tenv
+      ~integer_type_widths
+      ~proc_names
+      ~textual
+      ~target
+      ~capture_run
+      ~superseded_proc_uids
+    ->
+      List.iter superseded_proc_uids ~f:(fun proc_uid ->
+          Database.with_registered_statement delete_superseded_statement ~f:(fun db delete_stmt ->
+              Sqlite3.bind delete_stmt 1 (* :proc_uid *) (Sqlite3.Data.TEXT proc_uid)
+              |> SqliteUtils.check_result_code db ~log:"delete superseded bind proc_uid" ;
+              Sqlite3.bind delete_stmt 2 (* :source *) source_file
+              |> SqliteUtils.check_result_code db ~log:"delete superseded bind source file" ;
+              Sqlite3.bind delete_stmt 3 (* :capture_run *) capture_run
+              |> SqliteUtils.check_result_code db ~log:"delete superseded bind capture run" ;
+              SqliteUtils.result_unit ~finalize:false ~log:"delete superseded definition" db
+                delete_stmt ) ) ;
       Database.with_registered_statement source_file_store_statement ~f:(fun db store_stmt ->
           Sqlite3.bind store_stmt 1 source_file
           (* :source *)
@@ -43,6 +75,9 @@ module Implementation : DBWriterS.S = struct
           Sqlite3.bind store_stmt 7 target
           (* :target *)
           |> SqliteUtils.check_result_code db ~log:"store bind target" ;
+          Sqlite3.bind store_stmt 8 capture_run
+          (* :capture_run *)
+          |> SqliteUtils.check_result_code db ~log:"store bind capture run" ;
           SqliteUtils.result_unit ~finalize:false ~log:"Cfg.store" db store_stmt )
 
 
@@ -99,11 +134,49 @@ module Implementation : DBWriterS.S = struct
     |> SqliteUtils.exec ~stmt:"UPDATE source_files SET freshly_captured = 0" ~log:"mark_all_stale"
 
 
+  (* In the SQL conditions below, the two rows of one procedure are named by the prefixes [a] and
+     [b] of their columns: a table alias followed by a dot, the empty string for the table of the
+     statement, or [":"] for parameters named after the columns. *)
+
+  (** The SQL rank of the linkage of a row ([Database]): 2 for a strong definition, 1 for a weak
+      one, 0 when unknown and for a declaration. A linker lets a strong definition replace a weak
+      one, and a weak external definition is the one it links to rather than a C inline definition,
+      which emits no symbol. *)
+  let linkage_rank x =
+    Printf.sprintf "(CASE %sweak_definition WHEN 0 THEN 2 WHEN 1 THEN 1 ELSE 0 END)" x
+
+
+  (** The SQL condition that the row [a] is strictly preferred to the row [b]. Only one row of a
+      procedure is kept: the greatest in this lexicographic order, which is total, so that the row
+      kept does not depend on the order in which rows are stored or merged:
+      + a row with a CFG, ie a definition, over one without;
+      + the greater [linkage_rank];
+      + (reserved: a further rule between two definitions goes here;)
+      + the greater attributes, which only makes the choice deterministic.
+
+      A row of an earlier capture of a file that is captured again is not compared but replaced
+      ([add_source_file], [merge_captures]).
+
+      TRICK: older versions of sqlite (prior to version 3.15.0 (2016-10-14)) do not support row
+      values so the lexicographic ordering is done by hand *)
+  let strictly_preferred ~a ~b =
+    Printf.sprintf
+      {|( (%scfg IS NOT NULL) > (%scfg IS NOT NULL)
+          OR
+          ( (%scfg IS NOT NULL) = (%scfg IS NOT NULL)
+            AND ( %s > %s
+                  OR
+                  ( %s = %s
+                    -- reserved: a further rule between two definitions goes here
+                    AND %sproc_attributes > %sproc_attributes ) ) ) )|}
+      a b a b (linkage_rank a) (linkage_rank b) (linkage_rank a) (linkage_rank b) a b
+
+
   let merge_procedures_table ~db ~to_db ~db_file =
     (* Do the merge purely in SQL for great speed. The query works by doing a left join between the
-       sub-table and the main one, and applying the same "more defined" logic as in [replace_attributes] in the
-       cases where a proc_name is present in both the sub-table and the main one (main.proc_uid !=
-       NULL). All the rows that pass this filter are inserted/updated into the main table. *)
+       sub-table and the main one, and keeping the row of the sub-table where a proc_name is present
+       in both (main.proc_uid != NULL) only when [strictly_preferred], as [replace_attributes] does.
+       All the rows that pass this filter are inserted/updated into the main table. *)
     Database.get_database db
     |> SqliteUtils.exec
          ~log:(Printf.sprintf "copying procedures of database '%s'" db_file)
@@ -115,7 +188,9 @@ module Implementation : DBWriterS.S = struct
                   sub.proc_uid,
                   sub.proc_attributes,
                   sub.cfg,
-                  sub.callees
+                  sub.callees,
+                  sub.weak_definition,
+                  sub.definition_unit
                 FROM (
                   attached.procedures AS sub
                   LEFT OUTER JOIN %s.procedures AS main
@@ -123,11 +198,10 @@ module Implementation : DBWriterS.S = struct
                 WHERE
                   main.proc_uid IS NULL
                   OR
-                  (main.cfg IS NOT NULL) < (sub.cfg IS NOT NULL)
-                  OR
-                  ((main.cfg IS NULL) = (sub.cfg IS NULL) AND main.proc_attributes < sub.proc_attributes)
+                  %s
               |}
-              to_db to_db )
+              to_db to_db
+              (strictly_preferred ~a:"sub." ~b:"main.") )
 
 
   let merge_captures ~root ~infer_deps_file =
@@ -138,7 +212,7 @@ module Implementation : DBWriterS.S = struct
            ~stmt:
              {|
               INSERT OR REPLACE INTO memdb.source_files
-              SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target_v2
+              SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target_v2, capture_run
               FROM attached.source_files
             |}
     in
@@ -159,30 +233,14 @@ module Implementation : DBWriterS.S = struct
       in
       Int.equal (count "source_files") 0 && count "procedures" > 0
     in
-    (* the procedure descriptions are copied as they are, so a capture written with another layout
-       of them must not be merged: it would be misread *)
-    let check_cfg_format ~db_file infer_out_src =
-      let db = Database.get_database CaptureDatabase in
-      let log = Printf.sprintf "reading the capture format of database '%s'" db_file in
-      let stmt = Sqlite3.prepare db "PRAGMA attached.user_version" in
-      match SqliteUtils.result_single_column_option db ~log stmt with
-      | Some (Sqlite3.Data.INT n) when Int.equal (Int64.to_int_exn n) Database.cfg_format_version ->
-          ()
-      | found ->
-          L.die UserError
-            "The capture in %s was written with procedure format %s, but this infer reads format \
-             %d; capture it again with this infer before merging it.@\n"
-            infer_out_src
-            (Option.value_map found ~default:"unknown" ~f:Sqlite3.Data.to_string_debug)
-            Database.cfg_format_version
-    in
     let merge_db infer_out_src =
       let db_file = ResultsDirEntryName.get_path ~results_dir:infer_out_src CaptureDB in
       if not (ISys.file_exists db_file) then
         L.die InternalError "Tried to merge in DB at %s but path does not exist.@\n" db_file ;
       let main_db = Database.get_database CaptureDatabase in
       SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
-          check_cfg_format ~db_file infer_out_src ;
+          Database.check_attached_capture_format main_db ~db_name:"attached"
+            ~results_dir:infer_out_src ~before:"merging it" ;
           if records_no_source_file ~db_file then
             L.user_error
               "The capture in %s holds procedures but records no source file, so its capture did \
@@ -194,8 +252,25 @@ module Implementation : DBWriterS.S = struct
             merge_source_files_table ~db_file ) )
     in
     let copy_to_main db =
+      (* A merged row replaces the row of the results directory unless that one is
+         [strictly_preferred]. A definition there from a file that a merged capture captured again
+         is not compared but replaced: the merged capture is the newer version of that file. *)
       SqliteUtils.exec db ~log:"Copying procedures into main db"
-        ~stmt:"INSERT OR REPLACE INTO procedures SELECT * FROM memdb.procedures" ;
+        ~stmt:
+          (Printf.sprintf
+             {|
+               INSERT OR REPLACE INTO procedures
+               SELECT sub.*
+               FROM (
+                 memdb.procedures AS sub
+                 LEFT OUTER JOIN procedures AS main
+                 ON sub.proc_uid = main.proc_uid )
+               WHERE
+                 main.proc_uid IS NULL
+                 OR main.definition_unit IN (SELECT source_file FROM memdb.source_files)
+                 OR NOT %s
+             |}
+             (strictly_preferred ~a:"main." ~b:"sub.") ) ;
       SqliteUtils.exec db ~log:"Copying source_files into main db"
         ~stmt:"INSERT OR REPLACE INTO source_files SELECT * FROM memdb.source_files"
     in
@@ -261,6 +336,8 @@ module Implementation : DBWriterS.S = struct
     List.iter infer_outs ~f:(fun results_dir ->
         let db_file = ResultsDirEntryName.get_path ~results_dir AnalysisDB in
         SqliteUtils.with_attached_db main_db ~db_file ~db_name:"attached" ~f:(fun () ->
+            Database.check_attached_procedures_layout main_db ~db_name:"attached" ~results_dir
+              ~before:"merging its summaries" ;
             merge_procedures_table ~db:AnalysisDatabase ~to_db:"main" ~db_file ;
             merge_specs_table ~db_file ;
             merge_issues_table ~db_file ) )
@@ -268,31 +345,24 @@ module Implementation : DBWriterS.S = struct
 
   let replace_attributes =
     let do_attribute_replace_statement db =
-      (* The innermost SELECT returns 1 iff there is a row with the same procedure uid but which is strictly
-         more defined than the one we are trying to store. This is either because the stored proc has a CFG
-         and ours doesn't, or because the procedures are equally (un)defined but the attributes of the stored
-         one are lexicographically smaller. The latter is used purely to impose determinism.
+      (* The innermost SELECT returns 1 iff there is a row with the same procedure uid which is
+         [strictly_preferred] to the one we are trying to store, whose values are the parameters.
 
          The outermost operation will insert or replace the given values only if the innermost query returns
-         nothing. *)
-      (* TRICK: older versions of sqlite (prior to version 3.15.0 (2016-10-14)) do not support row
-         values so the lexicographic ordering for (:cgf, :proc_attributes) is done by hand *)
+         nothing. The parameters are numbered in the order they first appear. *)
       Database.register_statement db
         {|
           INSERT OR REPLACE INTO procedures
-          SELECT :uid, :pattr, :cfg, :callees
+          SELECT :proc_uid, :proc_attributes, :cfg, :callees, :weak_definition, :definition_unit
           WHERE NOT EXISTS
           (
             SELECT 1
             FROM procedures
-            WHERE proc_uid = :uid
-            AND (
-                  (:cfg IS NOT NULL) < (cfg IS NOT NULL)
-                  OR
-                  ((:cfg IS NOT NULL) = (cfg IS NOT NULL) AND :pattr < proc_attributes)
-            )
+            WHERE proc_uid = :proc_uid
+            AND %s
           )
         |}
+        (strictly_preferred ~a:"" ~b:":")
     in
     let attribute_replace_statement_adb = do_attribute_replace_statement AnalysisDatabase in
     let attribute_replace_statement_cdb = do_attribute_replace_statement CaptureDatabase in
@@ -302,7 +372,15 @@ module Implementation : DBWriterS.S = struct
     in
     let select_definition_statement_adb = select_definition_statement AnalysisDatabase in
     let select_definition_statement_cdb = select_definition_statement CaptureDatabase in
-    fun ~check_stored_definition ~proc_uid ~proc_attributes ~cfg ~callees ~analysis ->
+    fun ~check_stored_definition
+      ~proc_uid
+      ~proc_attributes
+      ~cfg
+      ~callees
+      ~weak_definition
+      ~definition_unit
+      ~analysis
+    ->
       Option.iter check_stored_definition ~f:(fun check ->
           let stmt =
             if analysis then select_definition_statement_adb else select_definition_statement_cdb
@@ -317,12 +395,16 @@ module Implementation : DBWriterS.S = struct
         Database.with_registered_statement stmt ~f:(fun db replace_stmt ->
             Sqlite3.bind replace_stmt 1 (* :proc_uid *) (Sqlite3.Data.TEXT proc_uid)
             |> SqliteUtils.check_result_code db ~log:"replace bind proc_uid" ;
-            Sqlite3.bind replace_stmt 2 (* :pattr *) proc_attributes
+            Sqlite3.bind replace_stmt 2 (* :proc_attributes *) proc_attributes
             |> SqliteUtils.check_result_code db ~log:"replace bind proc proc_attributes" ;
             Sqlite3.bind replace_stmt 3 (* :cfg *) cfg
             |> SqliteUtils.check_result_code db ~log:"replace bind cfg" ;
             Sqlite3.bind replace_stmt 4 (* :callees *) callees
             |> SqliteUtils.check_result_code db ~log:"replace bind callees" ;
+            Sqlite3.bind replace_stmt 5 (* :weak_definition *) weak_definition
+            |> SqliteUtils.check_result_code db ~log:"replace bind weak_definition" ;
+            Sqlite3.bind replace_stmt 6 (* :definition_unit *) definition_unit
+            |> SqliteUtils.check_result_code db ~log:"replace bind definition_unit" ;
             SqliteUtils.result_unit db ~finalize:false ~log:"replace_attributes" replace_stmt )
       in
       if analysis then run_query attribute_replace_statement_adb
@@ -516,7 +598,9 @@ type t =
       ; integer_type_widths: Sqlite3.Data.t
       ; proc_names: Sqlite3.Data.t
       ; textual: Sqlite3.Data.t
-      ; target: Sqlite3.Data.t }
+      ; target: Sqlite3.Data.t
+      ; capture_run: Sqlite3.Data.t
+      ; superseded_proc_uids: string list }
   | Checkpoint
   | DeleteAllSpecs
   | DeleteAttributes of {proc_uid: string}
@@ -530,6 +614,8 @@ type t =
       ; proc_attributes: Sqlite3.Data.t
       ; cfg: Sqlite3.Data.t
       ; callees: Sqlite3.Data.t
+      ; weak_definition: Sqlite3.Data.t
+      ; definition_unit: Sqlite3.Data.t
       ; analysis: bool
       ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
   | ShrinkAnalysisDB
@@ -587,9 +673,17 @@ let to_string = function
 let pp fmt cmd = F.pp_print_string fmt (to_string cmd)
 
 let perform = function
-  | AddSourceFile {source_file; tenv; integer_type_widths; proc_names; textual; target} ->
+  | AddSourceFile
+      { source_file
+      ; tenv
+      ; integer_type_widths
+      ; proc_names
+      ; textual
+      ; target
+      ; capture_run
+      ; superseded_proc_uids } ->
       Implementation.add_source_file ~source_file ~tenv ~integer_type_widths ~proc_names ~textual
-        ~target
+        ~target ~capture_run ~superseded_proc_uids
   | Checkpoint ->
       Implementation.canonicalize ()
   | DeleteAllSpecs ->
@@ -606,10 +700,17 @@ let perform = function
       Implementation.merge_captures ~root ~infer_deps_file
   | MergeSummaries {infer_outs} ->
       Implementation.merge_summaries ~infer_outs
-  | ReplaceAttributes {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition}
-    ->
+  | ReplaceAttributes
+      { proc_uid
+      ; proc_attributes
+      ; cfg
+      ; callees
+      ; weak_definition
+      ; definition_unit
+      ; analysis
+      ; check_stored_definition } ->
       Implementation.replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg
-        ~callees ~analysis
+        ~callees ~weak_definition ~definition_unit ~analysis
   | ShrinkAnalysisDB ->
       Implementation.shrink_analysis_db ()
   | Start ->

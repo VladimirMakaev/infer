@@ -1,0 +1,2 @@
+codetoanalyze/cpp/capture-weak-definitions/callers.cpp, strong_over_weak_free_function_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
+codetoanalyze/cpp/capture-weak-definitions/callers.cpp, strong_over_inline_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]

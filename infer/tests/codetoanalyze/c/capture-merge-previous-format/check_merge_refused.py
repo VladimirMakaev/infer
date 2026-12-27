@@ -15,8 +15,14 @@ needing the previous build.
 2. A copy whose capture.db says it holds procedures of an older layout (user_version 0, as in a
    capture made before the layout was recorded there): the merge exits non-zero and merges
    nothing, with and without --keep-going.
-3. A copy whose run state names an older procedure format: analyzing it is refused.
-4. The same capture with the column renamed back: the merge exits non-zero and the merged
+3. A copy in procedure format 2, the format before procedures.weak_definition: the columns are
+   removed and user_version is 2. The merge is refused as in 2, with the message that asks for a
+   new capture, and so are extracting from it (debug --extract-capture-from) and completing a
+   capture from it (debug --complete-capture-from). Analysis results whose procedures have the
+   columns of format 2 are refused by report --merge-summaries, with the message that asks for a
+   new analysis.
+4. A copy whose run state names an older procedure format: analyzing it is refused.
+5. The same capture with the column renamed back: the merge exits non-zero and the merged
    capture.db holds no procedure and no source file, with and without --keep-going.
 """
 
@@ -78,6 +84,31 @@ def merge(infer, project_root, capture, out, extra=()):
     )
 
 
+def run_infer(infer, *arguments):
+    return subprocess.run(
+        [str(infer), *[str(argument) for argument in arguments]],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+# the procedures table of format 2, before procedures.weak_definition, made from a current one
+FORMAT_2_PROCEDURES = """
+    CREATE TABLE procedures_format_2
+      ( proc_uid TEXT PRIMARY KEY NOT NULL
+      , proc_attributes BLOB NOT NULL
+      , cfg BLOB
+      , callees BLOB NOT NULL
+      );
+    INSERT INTO procedures_format_2 SELECT proc_uid, proc_attributes, cfg, callees
+      FROM procedures;
+    DROP TABLE procedures;
+    ALTER TABLE procedures_format_2 RENAME TO procedures;
+    PRAGMA user_version = 2;
+    """
+
+
 def copy_capture(capture, suffix):
     copy = capture.parent / (capture.name + suffix)
     if copy.exists():
@@ -86,8 +117,9 @@ def copy_capture(capture, suffix):
     return copy
 
 
-def refuse_merge(infer, project_root, capture, out, what):
-    """None if merging [capture] fails and merges nothing, with and without --keep-going."""
+def refuse_merge(infer, project_root, capture, out, what, message=None):
+    """None if merging [capture] fails and merges nothing, with and without --keep-going, saying
+    [message] if given."""
     for extra in ([], ["--keep-going"]):
         refused = merge(infer, project_root, capture, out, extra)
         label = " ".join([what] + extra)
@@ -95,6 +127,8 @@ def refuse_merge(infer, project_root, capture, out, what):
             return fail(f"{label} was merged (exit code 0)", refused)
         if rows(out) != (0, 0):
             return fail(f"{label} left {rows(out)} rows", refused)
+        if message is not None and message not in refused.stdout:
+            return fail(f"{label} was refused without the message: {message}", refused)
         print(f"{label}: exit code {refused.returncode}, 0 rows merged")
     return None
 
@@ -140,6 +174,89 @@ def main():
     if error is not None:
         return error
 
+    # a capture in procedure format 2, before procedures.weak_definition
+    format_2 = copy_capture(args.capture, "-format-2")
+    db = sqlite3.connect(str(format_2 / "capture.db"))
+    db.executescript(FORMAT_2_PROCEDURES)
+    db.close()
+    message = (
+        f"The capture in {format_2.resolve()} was written with procedure format INT <2>, but"
+        f" this infer reads format {current}; capture it again with this infer before merging it."
+    )
+    error = refuse_merge(
+        args.infer, args.project_root, format_2, args.refused, "a capture of format 2", message
+    )
+    if error is not None:
+        return error
+    # nor is anything extracted from it
+    index = Path("infer-out-extract.index")
+    index.write_text("codetoanalyze/c/capture-merge-previous-format/merged.c\n")
+    extracted = subprocess.run(
+        [
+            str(args.infer),
+            "debug",
+            "--project-root",
+            str(args.project_root),
+            "--results-dir",
+            "infer-out-extracted",
+            "--source-files",
+            "--extract-capture-from",
+            str(format_2.resolve()),
+            "--changed-files-index",
+            str(index.resolve()),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    extract_message = message.replace("before merging it", "before extracting from it")
+    if extracted.returncode == 0 or extract_message not in extracted.stdout:
+        return fail("a capture of format 2 was extracted from, or refused otherwise", extracted)
+    print(f"extracting from a capture of format 2: exit code {extracted.returncode}")
+    # nor is a capture completed from it
+    to_complete = copy_capture(args.capture, "-to-complete")
+    (to_complete / "missing-procedures").write_text("")
+    (to_complete / "missing-source-files").write_text("")
+    completed = run_infer(
+        args.infer,
+        "debug",
+        "--project-root",
+        args.project_root,
+        "--results-dir",
+        to_complete,
+        "--source-files",
+        "--complete-capture-from",
+        format_2.resolve(),
+    )
+    complete_message = message.replace("before merging it", "before completing a capture from it")
+    if completed.returncode == 0 or complete_message not in completed.stdout:
+        return fail("a capture was completed from one of format 2, or refused otherwise", completed)
+    print(f"completing a capture from one of format 2: exit code {completed.returncode}")
+
+    # analysis results whose procedures have the columns of format 2: their summaries are not merged
+    analyzed = copy_capture(args.capture, "-analyzed")
+    analysis = run_infer(
+        args.infer, "analyze", "--pulse-only", "--project-root", args.project_root,
+        "--results-dir", analyzed,
+    )
+    if analysis.returncode != 0:
+        return fail(f"analyzing a copy of the capture exited {analysis.returncode}", analysis)
+    old_results = copy_capture(analyzed, "-format-2")
+    db = sqlite3.connect(str(old_results / "results.db"))
+    db.executescript(FORMAT_2_PROCEDURES.replace("PRAGMA user_version = 2;", ""))
+    db.close()
+    summaries = run_infer(
+        args.infer, "report", "--project-root", args.project_root, "--results-dir", analyzed,
+        "--merge-summaries", old_results.resolve(),
+    )
+    summaries_message = (
+        f"The results in {old_results.resolve()} were written with another layout of procedures"
+        " than this infer's; analyze them again with this infer before merging its summaries."
+    )
+    if summaries.returncode == 0 or summaries_message not in summaries.stdout:
+        return fail("summaries of format 2 were merged, or refused otherwise", summaries)
+    print(f"merging summaries of format 2: exit code {summaries.returncode}")
+
     # a results directory whose run state names an older procedure format
     old_run_state = copy_capture(args.capture, "-old-run-state")
     state_path = old_run_state / ".infer_runstate.json"
@@ -165,6 +282,10 @@ def main():
     )
     if analyzed.returncode == 0:
         return fail("a results directory of an older procedure format was analyzed", analyzed)
+    if "Incompatible formats" not in analyzed.stdout:
+        return fail(
+            "a results directory of an older procedure format was refused otherwise", analyzed
+        )
     print(f"a results directory of an older procedure format: exit code {analyzed.returncode}")
 
     db_path = args.capture / "capture.db"

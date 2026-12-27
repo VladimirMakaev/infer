@@ -1025,8 +1025,20 @@ let replace_attributes_degrading ~check_stored_definition ~proc_desc (attr : Pro
             too_big "callees" size "storing none" ;
             Procname.SQLiteList.serialize []
       in
+      let weak_definition, definition_unit =
+        if attr.is_defined then
+          ( ( match attr.definition_linkage with
+            | Some Strong ->
+                Sqlite3.Data.INT 0L
+            | Some Weak ->
+                Sqlite3.Data.INT 1L
+            | None ->
+                Sqlite3.Data.NULL )
+          , SourceFile.SQLite.serialize attr.translation_unit )
+        else (Sqlite3.Data.NULL, Sqlite3.Data.NULL)
+      in
       DBWriter.replace_attributes ~check_stored_definition ~proc_uid:(Procname.to_unique_id pname)
-        ~proc_attributes ~cfg ~callees ~analysis
+        ~proc_attributes ~cfg ~callees ~weak_definition ~definition_unit ~analysis
 
 
 let load_uid_ =

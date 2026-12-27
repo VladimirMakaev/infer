@@ -15,8 +15,18 @@ let perform cmd =
   else DBWriterCommand.perform cmd
 
 
-let add_source_file ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target =
-  perform (AddSourceFile {source_file; tenv; integer_type_widths; proc_names; textual; target})
+let add_source_file ~source_file ~tenv ~integer_type_widths ~proc_names ~textual ~target
+    ~capture_run ~superseded_proc_uids =
+  perform
+    (AddSourceFile
+       { source_file
+       ; tenv
+       ; integer_type_widths
+       ; proc_names
+       ; textual
+       ; target
+       ; capture_run
+       ; superseded_proc_uids } )
 
 
 let canonicalize () = perform Checkpoint
@@ -35,9 +45,18 @@ let merge_captures ~root ~infer_deps_file = perform (MergeCaptures {root; infer_
 
 let merge_summaries ~infer_outs = perform (MergeSummaries {infer_outs})
 
-let replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg ~callees ~analysis =
+let replace_attributes ~check_stored_definition ~proc_uid ~proc_attributes ~cfg ~callees
+    ~weak_definition ~definition_unit ~analysis =
   perform
-    (ReplaceAttributes {proc_uid; proc_attributes; cfg; callees; analysis; check_stored_definition})
+    (ReplaceAttributes
+       { proc_uid
+       ; proc_attributes
+       ; cfg
+       ; callees
+       ; weak_definition
+       ; definition_unit
+       ; analysis
+       ; check_stored_definition } )
 
 
 let shrink_analysis_db () = perform ShrinkAnalysisDB

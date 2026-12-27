@@ -1794,6 +1794,7 @@ int ASTExporter<ATDWriter>::FunctionDeclTupleSize() {
 //@atd   ~is_constexpr : bool;
 //@atd   ~is_variadic : bool;
 //@atd   ~is_static : bool;
+//@atd   ~is_external_inline_definition : bool;
 //@atd   ~parameters : decl list;
 //@atd   ?decl_ptr_with_body : pointer option;
 //@atd   ?body : stmt option;
@@ -1819,6 +1820,13 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   if (D->getStorageClass() == SC_Static) {
     IsStatic = true;
   }
+  // A C inline definition that clang emits as an external symbol, as it does for 'extern inline',
+  // for an inline definition with a declaration that is not inline (C99 6.7.4) and for GNU89
+  // inline; an inline definition without one is only for inlining and is not emitted.
+  bool IsExternalInlineDefinition =
+      !Context.getLangOpts().CPlusPlus && D->isInlineSpecified() &&
+      D->doesThisDeclarationHaveABody() && !D->isInvalidDecl() &&
+      Context.GetGVALinkageForFunction(D) == GVA_StrongExternal;
   auto IsNoReturn = D->isNoReturn();
   bool IsConstexpr = D->isConstexpr();
   bool HasParameters = !D->param_empty();
@@ -1855,7 +1863,8 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   bool IsValidPointOfInstantiation = PointOfInstantiation.isValid();
   int size = ShouldMangleName + IsCpp + IsInlineSpecified + IsModulePrivate +
              IsPure + IsDeleted + IsNoReturn + IsConstexpr + IsVariadic +
-             IsStatic + HasParameters + (bool)DeclWithBody +
+             IsStatic + IsExternalInlineDefinition + HasParameters +
+             (bool)DeclWithBody +
              HasDeclarationBody + (bool)TemplateDecl +
              IsValidPointOfInstantiation;
   ObjectScope Scope(OF, size);
@@ -1886,6 +1895,7 @@ void ASTExporter<ATDWriter>::VisitFunctionDecl(const FunctionDecl *D) {
   OF.emitFlag("is_constexpr", IsConstexpr);
   OF.emitFlag("is_variadic", IsVariadic);
   OF.emitFlag("is_static", IsStatic);
+  OF.emitFlag("is_external_inline_definition", IsExternalInlineDefinition);
 
   //  if (const FunctionProtoType *FPT =
   //  D->getType()->getAs<FunctionProtoType>()) {

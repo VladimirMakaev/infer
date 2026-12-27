@@ -290,6 +290,7 @@ module BuildMethodSignature = struct
     ; cpp_constructor_is_nothrow= CMethodProperties.cpp_constructor_is_nothrow method_decl
     ; is_cpp_move_ctor
     ; is_static_ctor
+    ; definition_linkage= CMethodProperties.get_definition_linkage method_decl
     ; is_cpp_deleted
     ; is_cpp_implicit
     ; ret_type= (ret_type, ret_typ_annot)

@@ -307,6 +307,7 @@ let create_attributes_helper ?loc_instantiated ?(set_objc_accessor_attr = false)
   ; cpp_constructor_is_nothrow= ms.CMethodSignature.cpp_constructor_is_nothrow
   ; is_cpp_move_ctor= ms.CMethodSignature.is_cpp_move_ctor
   ; is_static_ctor= ms.CMethodSignature.is_static_ctor
+  ; definition_linkage= ms.CMethodSignature.definition_linkage
   ; is_cpp_copy_assignment= ms.CMethodSignature.is_cpp_copy_assignment
   ; is_cpp_deleted= ms.CMethodSignature.is_cpp_deleted
   ; is_cpp_implicit= ms.CMethodSignature.is_cpp_implicit

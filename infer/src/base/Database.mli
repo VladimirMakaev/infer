@@ -21,6 +21,18 @@ val schema_hum : string
 val cfg_format_version : int
 (** version of the layout of the procedure descriptions stored in the procedures table *)
 
+val check_attached_capture_format :
+  Sqlite3.db -> db_name:string -> results_dir:string -> before:string -> unit
+(** Dies unless the capture database of [results_dir], attached to [db] as [db_name], is of
+    [cfg_format_version]: the procedure descriptions it holds are copied as they are, so one written
+    with another layout would be misread. The message asks for a new capture before [before]. *)
+
+val check_attached_procedures_layout :
+  Sqlite3.db -> db_name:string -> results_dir:string -> before:string -> unit
+(** Dies unless the procedures table of the analysis database of [results_dir], attached to [db] as
+    [db_name], has the columns of the main one, which analysis databases, keeping no format stamp,
+    are checked by. The message asks for a new analysis before [before]. *)
+
 val create_tables : ?prefix:string -> Sqlite3.db -> id -> unit
 
 val get_database : id -> Sqlite3.db

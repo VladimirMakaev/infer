@@ -121,8 +121,10 @@ let store ?(check_closure_types = Config.store_textual) source_file cfg =
   let duplicate_definitions = ref 0 in
   let closure_type_procedures = ref 0 in
   (* Only one definition per procedure name is kept, so a non-static C/C++ function defined in
-     several files of the capture loses all but one of them. Definitions with the same location,
-     eg inline functions of a header, are the same code. *)
+     several files of the capture loses all but one of them; across files, a strong definition is
+     kept over a weak one and both over one whose linkage is unknown, as a linker would (see
+     [DBWriterCommand]). Definitions with the same location, eg inline functions of a header, are
+     the same code. *)
   let check_stored_definition (attributes : ProcAttributes.t) (stored : ProcAttributes.t) =
     if
       (not (SourceFile.equal stored.translation_unit source_file))

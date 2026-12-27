@@ -16,7 +16,11 @@ module type S = sig
     -> proc_names:Sqlite3.Data.t
     -> textual:Sqlite3.Data.t
     -> target:Sqlite3.Data.t
+    -> capture_run:Sqlite3.Data.t
+    -> superseded_proc_uids:string list
     -> unit
+  (** [superseded_proc_uids] are the procedures the file defined when it was last captured: they are
+      deleted first if that capture was by another run than [capture_run] *)
 
   val canonicalize : unit -> unit
   (** put the **capture** database on disk in deterministic form *)
@@ -41,10 +45,13 @@ module type S = sig
     -> proc_attributes:Sqlite3.Data.t
     -> cfg:Sqlite3.Data.t
     -> callees:Sqlite3.Data.t
+    -> weak_definition:Sqlite3.Data.t
+    -> definition_unit:Sqlite3.Data.t
     -> analysis:bool
     -> unit
   (** [check_stored_definition] receives the attributes of the procedure already stored with a CFG
-      under [proc_uid], if any, before the row is replaced *)
+      under [proc_uid], if any, before the row is replaced. [weak_definition] and [definition_unit]
+      are the values of the columns of those names (see [Database]). *)
 
   val shrink_analysis_db : unit -> unit
   (** Delete all analysis summaries (by overwriting with [NULL]) and [VACUUM]ing. *)

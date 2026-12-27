@@ -42,6 +42,11 @@ type block_as_arg_attributes =
   {passed_to: Procname.t; passed_as_noescape_block: bool; in_outer_block: bool}
 [@@deriving compare, equal]
 
+(** What a linker does with a definition, when the frontend can tell: a [Strong] external definition
+    replaces a [Weak] one of the same name, and both are kept over a definition whose linkage is
+    unknown. *)
+type definition_linkage = Strong | Weak [@@deriving compare, equal]
+
 type t =
   { access: access  (** visibility access *)
   ; captured: CapturedVar.t list
@@ -69,6 +74,9 @@ type t =
             declarations the translation unit need not have translated. *)
   ; is_cpp_move_ctor: bool  (** true if the procedure is a move constructor *)
   ; is_static_ctor: bool  (** true if the procedure has the constructor attribute *)
+  ; definition_linkage: definition_linkage option
+        (** set by the clang frontend for a function it can tell the linkage of; [None] for any
+            other procedure (see [CMethodProperties.get_definition_linkage]) *)
   ; is_cpp_deleted: bool  (** true if the procedure is deleted *)
   ; is_cpp_implicit: bool
         (** returns false if the declaration exists in code and true if it was created implicitly by

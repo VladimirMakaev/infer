@@ -47,6 +47,7 @@ type t =
   ; cpp_constructor_is_nothrow: bool option
   ; is_cpp_move_ctor: bool
   ; is_static_ctor: bool
+  ; definition_linkage: ProcAttributes.definition_linkage option
   ; is_cpp_deleted: bool
   ; is_cpp_implicit: bool
   ; block_as_arg_attributes: ProcAttributes.block_as_arg_attributes option
@@ -97,6 +98,7 @@ let mk name class_param params ret_type ?(has_added_return_param = false) ?(is_r
   ; cpp_constructor_is_nothrow
   ; is_cpp_move_ctor
   ; is_static_ctor
+  ; definition_linkage= None
   ; is_cpp_deleted
   ; is_cpp_implicit
   ; block_as_arg_attributes

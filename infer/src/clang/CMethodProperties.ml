@@ -275,6 +275,27 @@ let is_static_ctor method_decl =
       false
 
 
+let get_definition_linkage method_decl : ProcAttributes.definition_linkage option =
+  match method_decl with
+  | Clang_ast_t.FunctionDecl (decl_info, _, _, fdi)
+    when ((not fdi.fdi_is_inline) || fdi.fdi_is_external_inline_definition)
+         && not
+              ( fdi.fdi_is_constexpr || fdi.fdi_is_static
+              || Option.is_some fdi.fdi_template_specialization
+              || List.exists decl_info.di_attributes ~f:(function
+                | `DLLImportAttr _ ->
+                    true
+                | _ ->
+                    false ) ) ->
+      (* clang also gives the attribute to a definition whose earlier declaration or
+         [#pragma weak] makes it weak *)
+      if List.exists decl_info.di_attributes ~f:(function `WeakAttr _ -> true | _ -> false) then
+        Some Weak
+      else Some Strong
+  | _ ->
+      None
+
+
 let is_cpp_deleted method_decl =
   let open Clang_ast_t in
   match method_decl with

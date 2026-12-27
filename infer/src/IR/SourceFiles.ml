@@ -8,23 +8,52 @@ open! IStd
 module F = Format
 module L = Logging
 
+(** the infer run that captures files now, recorded with each file it captures *)
+let capture_run () = Sqlite3.Data.TEXT (ResultsDir.RunState.current_run ())
+
 let select_existing_statement =
   Database.register_statement CaptureDatabase
     "SELECT type_environment, procedure_names FROM source_files WHERE source_file = :source AND \
-     freshly_captured = 1"
+     freshly_captured = 1 AND capture_run = :capture_run"
 
 
+(** the data of [source_file] if this run has already captured it *)
 let get_existing_data source_file =
   Database.with_registered_statement select_existing_statement ~f:(fun db stmt ->
       SourceFile.SQLite.serialize source_file
       |> Sqlite3.bind stmt 1
       (* :source *)
       |> SqliteUtils.check_result_code db ~log:"get_existing_data bind source file" ;
+      Sqlite3.bind stmt 2 (capture_run ())
+      (* :capture_run *)
+      |> SqliteUtils.check_result_code db ~log:"get_existing_data bind capture run" ;
       SqliteUtils.result_option ~finalize:false db ~log:"looking for pre-existing source file data"
         stmt ~read_row:(fun stmt ->
           let tenv = Sqlite3.column stmt 0 |> Tenv.SQLite.deserialize
           and proc_names = Sqlite3.column stmt 1 |> Procname.SQLiteList.deserialize in
           (tenv, proc_names) ) )
+
+
+let select_earlier_capture_statement =
+  Database.register_statement CaptureDatabase
+    "SELECT procedure_names FROM source_files WHERE source_file = :source AND capture_run IS NOT \
+     :capture_run"
+
+
+(** the procedures [source_file] defined when another run captured it, which this capture supersedes
+*)
+let get_superseded_proc_uids source_file =
+  Database.with_registered_statement select_earlier_capture_statement ~f:(fun db stmt ->
+      SourceFile.SQLite.serialize source_file
+      |> Sqlite3.bind stmt 1
+      (* :source *)
+      |> SqliteUtils.check_result_code db ~log:"get_superseded_proc_uids bind source file" ;
+      Sqlite3.bind stmt 2 (capture_run ())
+      (* :capture_run *)
+      |> SqliteUtils.check_result_code db ~log:"get_superseded_proc_uids bind capture run" ;
+      SqliteUtils.result_option ~finalize:false db ~log:"looking for an earlier capture" stmt
+        ~read_row:(fun stmt -> Sqlite3.column stmt 0 |> Procname.SQLiteList.deserialize ) )
+  |> Option.value_map ~default:[] ~f:(List.map ~f:Procname.to_unique_id)
 
 
 let proc_names_of_source =
@@ -109,7 +138,8 @@ let add ?textual ?target source_file cfg tenv integer_type_widths =
           column SourceFile.pp source_file size Config.sqlite_max_blob_size ;
         serialize (empty ())
   in
-  DBWriter.add_source_file
+  DBWriter.add_source_file ~capture_run:(capture_run ())
+    ~superseded_proc_uids:(get_superseded_proc_uids source_file)
     ~source_file:(SourceFile.SQLite.serialize source_file)
     ~tenv:
       (serialize_or_empty "type environment" Tenv.SQLite.serialize tenv ~empty:(fun () ->

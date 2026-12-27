@@ -11,7 +11,12 @@ module L = Logging
 
 let procedures_schema prefix =
   (* [proc_uid] is meant to only be used with [Procname.to_unique_id]
-     [Marshal]ed values must never be used as keys. *)
+     [Marshal]ed values must never be used as keys.
+     A row with a CFG holds a definition. Its [definition_unit] is the translation unit it was
+     captured from, and its [weak_definition] is 1 for a weak definition, 0 for a strong one and
+     NULL when unknown ([ProcAttributes.definition_linkage]); both are NULL for a declaration. The
+     linkage decides between two definitions of a procedure and the unit tells which definitions a
+     new capture of that unit replaces ([DBWriterCommand]), which only SQL reads. *)
   Printf.sprintf
     {|
       CREATE TABLE IF NOT EXISTS %sprocedures
@@ -19,6 +24,8 @@ let procedures_schema prefix =
         , proc_attributes BLOB NOT NULL
         , cfg BLOB
         , callees BLOB NOT NULL
+        , weak_definition INTEGER
+        , definition_unit TEXT
         )
     |}
     prefix
@@ -29,7 +36,9 @@ let source_files_schema prefix =
      [target_v2] holds a [Marshal]ed [TargetInfo.probe option]. It was [target], holding a
      [TargetInfo.t option]; renaming the column changes [schema_hum], so a results directory of
      an older build fails the format check (ResultsDir) instead of being read with the new type. A
-     column whose [Marshal]ed type changes gets a new name. *)
+     column whose [Marshal]ed type changes gets a new name.
+     [capture_run] names the infer run that captured the file ([ResultsDir.RunState.current_run]):
+     a file captured again by a later run replaces the definitions of its earlier capture. *)
   Printf.sprintf
     {|
       CREATE TABLE IF NOT EXISTS %ssource_files
@@ -39,7 +48,8 @@ let source_files_schema prefix =
         , procedure_names BLOB NOT NULL
         , freshly_captured INT NOT NULL
         , textual TEXT
-        , target_v2 BLOB )
+        , target_v2 BLOB
+        , capture_run TEXT )
     |}
     prefix
 
@@ -82,7 +92,36 @@ let issues_schema prefix =
     before is rejected by the run-state check instead of being misread. Every capture database also
     stores it as its [user_version], so that merging a capture made with another layout is refused:
     a cached capture keeps no run state. *)
-let cfg_format_version = 2
+let cfg_format_version = 3
+
+let check_attached_capture_format db ~db_name ~results_dir ~before =
+  let log = Printf.sprintf "reading the capture format of '%s'" results_dir in
+  let stmt = Sqlite3.prepare db (Printf.sprintf "PRAGMA %s.user_version" db_name) in
+  match SqliteUtils.result_single_column_option db ~log stmt with
+  | Some (Sqlite3.Data.INT n) when Int.equal (Int64.to_int_exn n) cfg_format_version ->
+      ()
+  | found ->
+      L.die UserError
+        "The capture in %s was written with procedure format %s, but this infer reads format %d; \
+         capture it again with this infer before %s.@\n"
+        results_dir
+        (Option.value_map found ~default:"unknown" ~f:Sqlite3.Data.to_string_debug)
+        cfg_format_version before
+
+
+let check_attached_procedures_layout db ~db_name ~results_dir ~before =
+  let columns db_name =
+    let log = Printf.sprintf "reading the procedures columns of '%s'" db_name in
+    let stmt = Sqlite3.prepare db (Printf.sprintf "PRAGMA %s.table_info(procedures)" db_name) in
+    SqliteUtils.result_fold_rows db ~log stmt ~init:[] ~f:(fun columns stmt ->
+        Sqlite3.column_text stmt 1 :: columns )
+  in
+  if not (List.equal String.equal (columns "main") (columns db_name)) then
+    L.die UserError
+      "The results in %s were written with another layout of procedures than this infer's; analyze \
+       them again with this infer before %s.@\n"
+      results_dir before
+
 
 let schema_hum =
   String.concat ~sep:";\n"

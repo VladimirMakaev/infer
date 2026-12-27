@@ -48,6 +48,14 @@ val cpp_constructor_is_nothrow : Clang_ast_t.decl -> bool option
 
 val is_static_ctor : Clang_ast_t.decl -> bool
 
+val get_definition_linkage : Clang_ast_t.decl -> ProcAttributes.definition_linkage option
+(** What a linker does with the definition of a non-member function written without [constexpr],
+    [static], template arguments or [dllimport], and without [inline] unless clang emits it as an
+    external symbol anyway (a C [extern inline] definition, one with a declaration that is not
+    inline, or a GNU89 one): clang emits a strong external symbol for it, or a weak one when it is
+    declared weak. [None] for every other function (inline only, C++ inline, templates, methods,
+    internal...), where the emitted symbol depends on more than the declaration shows. *)
+
 val is_cpp_deleted : Clang_ast_t.decl -> bool
 
 val is_constexpr : Clang_ast_t.decl -> bool

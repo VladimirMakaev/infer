@@ -90,6 +90,8 @@ let pp_block_as_arg_attributes fmt {passed_to; passed_as_noescape_block; in_oute
     passed_to passed_as_noescape_block in_outer_block
 
 
+type definition_linkage = Strong | Weak [@@deriving compare, equal]
+
 type t =
   { access: access  (** visibility access *)
   ; captured: CapturedVar.t list  (** name and type of variables captured in blocks *)
@@ -115,6 +117,8 @@ type t =
             declarations the translation unit need not have translated. *)
   ; is_cpp_move_ctor: bool  (** true if the procedure is a move constructor *)
   ; is_static_ctor: bool  (** true if the procedure has the constructor attribute *)
+  ; definition_linkage: definition_linkage option
+        (** what a linker does with the definition, when the clang frontend can tell *)
   ; is_cpp_deleted: bool  (** true if the procedure is deleted *)
   ; is_cpp_implicit: bool
         (** returns false if the declaration exists in code and true if it was created implicitly by
@@ -218,6 +222,7 @@ let default translation_unit proc_name =
   ; is_override= false
   ; is_cpp_move_ctor= false
   ; is_static_ctor= false
+  ; definition_linkage= None
   ; is_cpp_deleted= false
   ; is_cpp_implicit= false
   ; is_defined= false
@@ -280,6 +285,7 @@ let pp f
      ; is_override
      ; is_cpp_move_ctor
      ; is_static_ctor
+     ; definition_linkage
      ; is_cpp_deleted
      ; is_cpp_implicit
      ; is_defined
@@ -359,6 +365,9 @@ let pp f
   pp_bool_default ~default:default.is_override "is_override" is_override f () ;
   pp_bool_default ~default:default.is_cpp_move_ctor "is_cpp_move_ctor" is_cpp_move_ctor f () ;
   pp_bool_default ~default:default.is_static_ctor "is_static_ctor" is_static_ctor f () ;
+  Option.iter definition_linkage ~f:(fun linkage ->
+      F.fprintf f "; definition_linkage= %s@,"
+        (match linkage with Strong -> "strong" | Weak -> "weak") ) ;
   pp_bool_default ~default:default.is_cpp_deleted "is_deleted" is_cpp_deleted f () ;
   pp_bool_default ~default:default.is_cpp_implicit "is_cpp_implicit" is_cpp_implicit f () ;
   pp_bool_default ~default:default.is_defined "is_defined" is_defined f () ;

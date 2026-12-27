@@ -17,7 +17,9 @@ type t =
       ; integer_type_widths: Sqlite3.Data.t
       ; proc_names: Sqlite3.Data.t
       ; textual: Sqlite3.Data.t
-      ; target: Sqlite3.Data.t }
+      ; target: Sqlite3.Data.t
+      ; capture_run: Sqlite3.Data.t
+      ; superseded_proc_uids: string list }
   | Checkpoint
   | DeleteAllSpecs
   | DeleteAttributes of {proc_uid: string}
@@ -31,6 +33,8 @@ type t =
       ; proc_attributes: Sqlite3.Data.t
       ; cfg: Sqlite3.Data.t
       ; callees: Sqlite3.Data.t
+      ; weak_definition: Sqlite3.Data.t
+      ; definition_unit: Sqlite3.Data.t
       ; analysis: bool
       ; check_stored_definition: (Sqlite3.Data.t -> unit) option }
   | ShrinkAnalysisDB

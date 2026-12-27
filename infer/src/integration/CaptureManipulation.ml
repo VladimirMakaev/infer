@@ -17,7 +17,7 @@ let copy_undefined_procedures () =
   let stmt =
     {|
         INSERT INTO procedures
-        SELECT proc_uid, proc_attributes, cfg, callees
+        SELECT proc_uid, proc_attributes, cfg, callees, weak_definition, definition_unit
         FROM attached.procedures
         WHERE cfg is NULL
       |}
@@ -34,7 +34,7 @@ let copy_procedure_with_uid =
          (Database.get_database CaptureDatabase)
          {|
             INSERT INTO procedures
-            SELECT proc_uid, proc_attributes, cfg, callees
+            SELECT proc_uid, proc_attributes, cfg, callees, weak_definition, definition_unit
             FROM attached.procedures
             WHERE proc_uid = :k
               AND NOT EXISTS (SELECT 1 FROM procedures WHERE proc_uid = :k)
@@ -60,7 +60,7 @@ let copy_sourcefile =
          (Database.get_database CaptureDatabase)
          {|
             INSERT INTO source_files
-            SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target_v2
+            SELECT source_file, type_environment, integer_type_widths, procedure_names, 1, textual, target_v2, capture_run
             FROM attached.source_files
             WHERE source_file = :k
               AND NOT EXISTS (SELECT 1 FROM source_files WHERE source_file = :k)
@@ -127,6 +127,8 @@ let extract ~files ~input_capture_path =
   let db_file = ResultsDirEntryName.get_path ~results_dir:input_capture_path CaptureDB in
   let db = Database.get_database CaptureDatabase in
   SqliteUtils.with_attached_db db ~db_file ~db_name:"attached" ~immutable:true ~f:(fun () ->
+      Database.check_attached_capture_format db ~db_name:"attached" ~results_dir:input_capture_path
+        ~before:"extracting from it" ;
       if SourceFile.Set.is_empty files then L.die UserError "No files where found in the index." ;
       copy_undefined_procedures () ;
       let sources_to_copy = SourceFile.HashSet.create 1 in
@@ -144,6 +146,8 @@ let complete ~input_capture_path =
   let db = Database.get_database CaptureDatabase in
   let rows_changed =
     SqliteUtils.with_attached_db db ~db_file ~db_name:"attached" ~immutable:true ~f:(fun () ->
+        Database.check_attached_capture_format db ~db_name:"attached"
+          ~results_dir:input_capture_path ~before:"completing a capture from it" ;
         MissingDependencies.ProcUidSet.fold
           (fun proc_uid acc -> copy_procedure_and_callees missing_deps.sources ~proc_uid || acc)
           missing_deps.procedures false
