@@ -95,6 +95,37 @@ void zero_init_then_append_span_ok(const char* s) {
   free(b.data);
 }
 
+void growable_buffer_show_length(int length);
+
+// converting [n] elsewhere does not widen the [n] that is appended: it was
+// read as a [size_t], so the path that writes without growing stays infeasible
+void converted_elsewhere_then_append_ok(const char* s) {
+  struct growable_buffer b = {0};
+  size_t n = strlen(s);
+  int shown = (int)n;
+  growable_buffer_show_length(shown);
+  growable_buffer_append(&b, s, n);
+  free(b.data);
+}
+
+static void growable_buffer_append_shown(struct growable_buffer* b,
+                                         const char* s) {
+  size_t n = strlen(s);
+  int shown = (int)n;
+  growable_buffer_show_length(shown);
+  growable_buffer_append(b, s, n);
+}
+
+// the same with the conversion in the callee: applying its summary to the
+// empty buffer, this call sees the callee's [n] as a fresh value, not one
+// marked as converted, so the range of [n] still prunes the write. In neither
+// test is a contradicted range dropped on the path of the write.
+void converted_in_callee_then_append_ok(const char* s) {
+  struct growable_buffer b = {0};
+  growable_buffer_append_shown(&b, s);
+  free(b.data);
+}
+
 // writes only if the string fits, without growing the buffer
 static void growable_buffer_fill_if_room(struct growable_buffer* b,
                                          const char* s) {
