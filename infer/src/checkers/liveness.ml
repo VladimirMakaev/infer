@@ -765,18 +765,28 @@ let is_copy_or_move_constructor_call actuals =
 
 
 (** Names of the program variables that the bodies of the closures created in [proc_desc], or in
-    closures nested in them, read without binding them. A C++ lambda reads a constant of the
-    enclosing procedure without capturing it when the read is not an odr-use, so that read only
-    appears in the lambda's body. *)
-let names_read_by_closures proc_desc =
+    closures nested in them, read without binding them. A C++ lambda reads a variable of the
+    enclosing procedure without capturing it when the read is not an odr-use, as for a constant or
+    for a reference usable in constant expressions (bound directly to an object with static storage
+    duration), so that read only appears in the lambda's body. With [bind_created_captures], the
+    variables of the closures created in a closure's body are bound there too: an init-capture is
+    stored and loaded under its own name in the closure that creates the lambda. *)
+let names_read_by_closures ~bind_created_captures proc_desc =
   let fold_exps pdesc ~init ~f =
     Procdesc.fold_instrs pdesc ~init ~f:(fun acc _node instr ->
         List.fold (Sil.exps_of_instr instr) ~init:acc ~f )
   in
   let closures_of pdesc =
-    fold_exps pdesc ~init:Procname.Set.empty ~f:(fun acc exp ->
+    fold_exps pdesc ~init:(Procname.Set.empty, []) ~f:(fun acc exp ->
         Exp.closures exp
-        |> Sequence.fold ~init:acc ~f:(fun acc {Exp.name} -> Procname.Set.add name acc) )
+        |> Sequence.fold ~init:acc ~f:(fun (names, created) {Exp.name; captured_vars} ->
+            let created =
+              if bind_created_captures then
+                List.rev_map_append captured_vars created ~f:(fun (_, {CapturedVar.pvar}) ->
+                    Pvar.get_name pvar )
+              else created
+            in
+            (Procname.Set.add name names, created) ) )
   in
   let rec free_names ~ancestors closure_name =
     if Procname.Set.mem closure_name ancestors then Mangled.Set.empty
@@ -786,6 +796,7 @@ let names_read_by_closures proc_desc =
           Mangled.Set.empty
       | Some pdesc ->
           let ancestors = Procname.Set.add closure_name ancestors in
+          let nested, created = closures_of pdesc in
           let read =
             fold_exps pdesc ~init:Mangled.Set.empty ~f:(fun acc exp ->
                 Exp.program_vars exp
@@ -795,19 +806,21 @@ let names_read_by_closures proc_desc =
           let read =
             Procname.Set.fold
               (fun nested acc -> Mangled.Set.union acc (free_names ~ancestors nested))
-              (closures_of pdesc) read
+              nested read
           in
           let bound =
             List.map (Procdesc.get_formals pdesc) ~f:fst3
             @ List.map (Procdesc.get_locals pdesc) ~f:(fun {ProcAttributes.name} -> name)
             @ List.map (Procdesc.get_captured pdesc) ~f:(fun {CapturedVar.pvar} ->
                 Pvar.get_name pvar )
+            @ created
           in
           Mangled.Set.diff read (Mangled.Set.of_list bound)
   in
   Procname.Set.fold
     (fun closure acc -> Mangled.Set.union acc (free_names ~ancestors:Procname.Set.empty closure))
-    (closures_of proc_desc) Mangled.Set.empty
+    (fst (closures_of proc_desc))
+    Mangled.Set.empty
 
 
 let checker {IntraproceduralAnalysis.proc_desc; err_log} =
@@ -913,7 +926,12 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
        |> Option.exists ~f:(fun local ->
            local.ProcAttributes.is_constexpr || local.ProcAttributes.is_declared_unused )
   in
-  let names_read_by_closures = lazy (names_read_by_closures proc_desc) in
+  let names_read_by_closures_for_references =
+    lazy (names_read_by_closures ~bind_created_captures:true proc_desc)
+  in
+  let names_read_by_closures =
+    lazy (names_read_by_closures ~bind_created_captures:false proc_desc)
+  in
   let is_reference_only_empty_default_construction pvar pname actuals =
     match actuals with
     | [_] ->
@@ -924,10 +942,24 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
     | _ ->
         false
   in
-  let is_const_read_by_closure pvar =
-    find_local pvar
-    |> Option.exists ~f:(fun local -> Typ.is_const local.ProcAttributes.typ.Typ.quals)
-    && Mangled.Set.mem (Pvar.get_name pvar) (Lazy.force names_read_by_closures)
+  (* A const or reference local is stored to only by its initialisation (an assignment through a
+     reference writes the referent), so this exemption can only drop the report on that store. As
+     for a capture, the read counts even if the closure never runs. The frontend names a local by
+     its spelling and declaration line and column, so two declarations can share a name (through
+     #include or #line). A reference is exempted only when its name denotes one declaration: no
+     other local of the procedure has it, and no closure in the nest declares, captures or
+     init-captures it. *)
+  let is_const_or_reference_read_by_closure pvar =
+    let name = Pvar.get_name pvar in
+    match find_local pvar with
+    | Some {ProcAttributes.typ} when Typ.is_const typ.Typ.quals ->
+        Mangled.Set.mem name (Lazy.force names_read_by_closures)
+    | Some {ProcAttributes.typ} when Typ.is_reference typ ->
+        Int.equal 1
+          (List.count locals ~f:(fun {ProcAttributes.name= local} -> Mangled.equal name local))
+        && Mangled.Set.mem name (Lazy.force names_read_by_closures_for_references)
+    | _ ->
+        false
   in
   let is_block_listed pvar =
     match Config.liveness_block_list_var_regex with
@@ -946,7 +978,8 @@ let checker {IntraproceduralAnalysis.proc_desc; err_log} =
          || is_scope_guard typ
          || Procdesc.has_modify_in_block_attr proc_desc pvar
          || Mangled.is_underscore (Pvar.get_name pvar)
-         || is_block_listed pvar || is_const_read_by_closure pvar )
+         || is_block_listed pvar
+         || is_const_or_reference_read_by_closure pvar )
   in
   let is_volatile_store pvar typ =
     let is_volatile typ = Typ.is_volatile typ.Typ.quals in
