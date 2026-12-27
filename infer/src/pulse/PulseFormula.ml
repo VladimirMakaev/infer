@@ -567,7 +567,9 @@ let caller_range_check ~caller:(caller_phi, subst, is_converted_caller) phi_call
     | _ -> (
       match Lazy.force projection with
       | None ->
-          (* cannot tell, keep the path *)
+          (* the callee's equalities alone contradict the caller: the pass over the callee's [phi]
+             adds them before its atoms and makes the call [Unsat] anyway, so this answer keeps no
+             path *)
           true
       | Some phi_new_eqs -> (
           let (), atom =
