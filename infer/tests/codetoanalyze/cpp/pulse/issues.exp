@@ -1,3 +1,4 @@
+codetoanalyze/cpp/pulse/addr_relation_writes.cpp, addr_relation_writes::reconstruct_bad, 9, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/cpp/pulse/aggregate_bases.cpp, aggregate_bases::second_base_null_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/cpp/pulse/aggregate_bases.cpp, aggregate_bases::first_base_null_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
 codetoanalyze/cpp/pulse/aggregate_bases.cpp, aggregate_bases::empty_base_null_bad, 3, NULLPTR_DEREFERENCE, no_bucket, ERROR, [is assigned to the null pointer,assigned,invalid access occurs here]
