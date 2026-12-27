@@ -272,8 +272,10 @@ let test_implies_conditions phi1 phi2 =
 
 (** apply each of [callees] in turn to [caller] as at call sites where the callee's [y] and [w] are
     the caller's [x] and [z], then add [after]; each callee formula is first simplified like the
-    summary of a function with parameters [y] and [w] *)
-let test_and_callees ?(caller = fun phi -> Sat phi) ?(after = fun phi -> Sat phi) callees =
+    summary of a function with parameters [y] and [w]; [is_converted] holds of the caller's values
+    passed through a conversion *)
+let test_and_callees ?(caller = fun phi -> Sat phi) ?(after = fun phi -> Sat phi)
+    ?(is_converted = fun _ -> false) callees =
   AnalysisGlobalState.restore global_state ;
   let y_w = AbstractValue.Set.of_list [y_var; w_var] in
   let subst = Var.Map.add y_var (x_var, ()) @@ Var.Map.singleton w_var (z_var, ()) in
@@ -286,7 +288,7 @@ let test_and_callees ?(caller = fun phi -> Sat phi) ?(after = fun phi -> Sat phi
           >>= PulseFormula.simplify ~precondition_vocabulary:y_w ~keep:y_w
           >>| fst3 |> assert_sat
         in
-        and_callee_formula ~default:() ~subst ~is_converted:(fun _ -> false) phi ~callee >>| snd3 )
+        and_callee_formula ~default:() ~subst ~is_converted phi ~callee >>| snd3 )
     >>= after
   in
   F.printf "@[%a@]" (SatUnsat.pp (pp_with_pp_var pp_var)) phi
@@ -711,6 +713,35 @@ let%test_module "callee formulas" =
     let%expect_test "negative interval on a restricted variable" =
       test_and_callees ~caller:(z < i (-2)) [y >= i 0; y <= i 1] ~after:(x < z) ;
       [%expect {| UNSAT: restricted a3 in ≤-4 |}]
+
+
+    (* a range of the callee that the call contradicts: [y + 1 <= w] needs [x <= -1] when [z = 0] *)
+    let%expect_test "contradicted callee range of a converted value is dropped" =
+      test_and_callees
+        ~caller:(z = i 0)
+        ~is_converted:(fun v -> AbstractValue.equal v x_var)
+        [is_int y_var Typ.IUInt && y + i 1 <= w] ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = -a2-1 ∧ z = 0 ∧ v7 = -a2
+             && term_eqs: 0=z∧[-a2-1]=x∧[v7+a2]=z∧[-a2]=v7
+             && intervals: z=0
+        |}]
+
+
+    let%expect_test "contradicted callee range through a callee inequality prunes the call" =
+      test_and_callees ~caller:(z = i 0) [is_int y_var Typ.IUInt && y + i 1 <= w] ;
+      [%expect {| UNSAT: out of bound integer of type unsigned int: upper bound -1 < 0 |}]
+
+
+    let%expect_test "contradicted callee range through callee equalities is dropped" =
+      test_and_callees ~caller:(x < i 0) [v = i 2 * y && is_int v_var Typ.IUInt] ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = -a1-1 ∧ v7 = -2·a1-2 && term_eqs: [-2·a1-2]=v7∧[-a1-1]=x && intervals: x≤-1
+        |}]
   end )
 
 
