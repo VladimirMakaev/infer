@@ -417,6 +417,7 @@ void reference_returned_through_comma_bad() {
   }
 }
 
+// Guard: this by-value pair also passed when the left operand was stored.
 int value_returned_through_comma(bool b, int v) { return (b && v > 0, v); }
 
 void value_returned_through_comma_ok() {
@@ -443,6 +444,21 @@ void initializer_through_comma_ok(bool b) {
 
 void conditional_operator_in_comma_ok(bool b) {
   int v = (b ? 1 : 2, 7);
+  if (v != 7) {
+    int* p = nullptr;
+    *p = 42;
+  }
+}
+
+// A discarded left operand of class type is built in a temporary that is
+// destroyed, and the value is still the right operand.
+void class_left_operand_in_comma_ok() {
+  struct Owner {
+    int* p;
+    Owner() : p(new int(0)) {}
+    ~Owner() { delete p; }
+  };
+  int v = (Owner(), 7);
   if (v != 7) {
     int* p = nullptr;
     *p = 42;
