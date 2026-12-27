@@ -128,4 +128,75 @@ class Sharer {
   std::vector<int> buffer_;
 };
 
+// A static member function has no receiver, so every formal belongs to the
+// caller: an out-parameter filled under the lock and read after it races only
+// through a caller that shares it.
+class StaticStore {
+ public:
+  static void snapshot_ok(std::vector<int>& out) {
+    out.clear();
+    std::unique_lock<std::mutex> l(mu_);
+    for (int v : values_) {
+      out.push_back(v);
+    }
+    l.unlock();
+    last_ = out.empty() ? 0 : out.front();
+  }
+
+  static void snapshot_ptr_ok(std::vector<int>* out, int* count) {
+    {
+      std::lock_guard<std::mutex> g(mu_);
+      *out = values_;
+      *count = static_cast<int>(values_.size());
+    }
+    if (*count > 0 && !out->empty()) {
+      last_ = out->front();
+    }
+  }
+
+  static void add(int v) {
+    std::lock_guard<std::mutex> g(mu_);
+    values_.push_back(v);
+    count_ = static_cast<int>(values_.size());
+  }
+
+  // CONTROL: a static data member is shared by every caller and is still
+  // reported.
+  static int count_bad() { return count_; }
+
+ private:
+  static inline std::mutex mu_;
+  static inline std::vector<int> values_;
+  static inline int last_ = 0;
+  static inline int count_ = 0;
+};
+
+// CONTROL: instance methods that pass one member buffer to static helpers, one
+// under the lock and one not. The helpers stay silent; the race is resolved and
+// reported at the call sites.
+class StaticSharer {
+ public:
+  static void refill(std::vector<int>& out, int v) {
+    out.clear();
+    out.push_back(v);
+  }
+
+  static int first(const std::vector<int>& in) {
+    return in.empty() ? 0 : in.front();
+  }
+
+  void refresh(int v) {
+    std::lock_guard<std::mutex> g(mu_);
+    refill(buffer_, v);
+  }
+
+  int peek_bad() { return first(buffer_); }
+
+  void take_snapshot_bad() { StaticStore::snapshot_ok(buffer_); }
+
+ private:
+  std::mutex mu_;
+  std::vector<int> buffer_;
+};
+
 } // namespace ownership_formals

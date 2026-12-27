@@ -632,14 +632,19 @@ let report_unsafe_access_java_csharp accesses acc
 (** main reporting hook for C langs *)
 let report_unsafe_access_objc_cpp accesses acc ({snapshot; procname} as reported_access) =
   let open RacerDDomain in
-  let receiver_index =
-    (* the clang frontend names a C++ instance method's receiver [this] and passes it first *)
-    Attributes.load procname
-    |> Option.bind ~f:(fun {ProcAttributes.formals} -> List.hd formals)
-    |> Option.bind ~f:(fun (name, _, _) ->
-        if String.equal (Mangled.to_string name) "this" then Some 0 else None )
+  let is_deferred_to_caller =
+    match Attributes.load procname with
+    | Some {ProcAttributes.clang_method_kind= CPP_CLASS} ->
+        (* a static member function has no receiver: every formal belongs to the caller *)
+        AccessSnapshot.is_conditionally_owned_excluding ~receiver_index:None snapshot
+    | Some {ProcAttributes.formals= (name, _, _) :: _}
+      when String.equal (Mangled.to_string name) "this" ->
+        (* the clang frontend names a C++ instance method's receiver [this] and passes it first *)
+        AccessSnapshot.is_conditionally_owned_excluding ~receiver_index:(Some 0) snapshot
+    | _ ->
+        false
   in
-  if AccessSnapshot.is_conditionally_owned_excluding ~receiver_index snapshot then
+  if is_deferred_to_caller then
     (* the access is to a formal the caller owns unless it shares it: in C++ this covers both a
        by-value class parameter, which the frontend passes by reference so it is indistinguishable
        here from a real reference, and a genuine out-parameter. Either way the callee holds the

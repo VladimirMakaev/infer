@@ -27,3 +27,26 @@
   _mutex.unlock();
 }
 @end
+
+// The receiver of an Objective-C method is `self`: a field of self read without
+// the lock is still reported, also in a method that fills an out-parameter.
+@interface OutParam : NSObject
+- (void)copyCount_bad:(int*)out;
+- (void)setCount:(int)count;
+@end
+
+@implementation OutParam {
+  std::mutex _mutex;
+  int _count;
+}
+
+- (void)copyCount_bad:(int*)out {
+  *out = _count;
+}
+
+- (void)setCount:(int)count {
+  _mutex.lock();
+  _count = count;
+  _mutex.unlock();
+}
+@end
