@@ -69,13 +69,23 @@ let check_timeout () =
   Option.iter ~f:check_timeout Config.timeout
 
 
+(** whether a computation under {!time} or {!with_total_budget} timed out since the last
+    {!reclaim_after_timeout} *)
+let timed_out = DLS.new_key (fun () -> false)
+
+let reclaim_pending () = DLS.get timed_out
+
 let with_total_budget ~on_timeout ~f =
   if Option.is_none Config.timeout_total then f ()
   else
     let previous = DLS.get total_start in
     DLS.set total_start (Some (now ())) ;
     Exn.protect
-      ~f:(fun () -> try f () with TotalTimeout span -> on_timeout span)
+      ~f:(fun () ->
+        try f ()
+        with TotalTimeout span ->
+          DLS.set timed_out true ;
+          on_timeout span )
       ~finally:(fun () -> DLS.set total_start previous)
 
 
@@ -84,9 +94,22 @@ let time timeable ~on_timeout ~f =
   start () ;
   let result =
     Exn.protect
-      ~f:(fun () -> try f () with Timeout span -> on_timeout span)
+      ~f:(fun () ->
+        try f ()
+        with Timeout span ->
+          DLS.set timed_out true ;
+          on_timeout span )
       ~finally:(fun () ->
         Stats.add_timing timeable (get ()) ;
         resume timer )
   in
   result
+
+
+let reclaim_after_timeout () =
+  if DLS.get timed_out then (
+    DLS.set timed_out false ;
+    (* Whatever the timed-out computations built is garbage now. The incremental major GC would
+       only free it as the next tasks allocate, so their memory would add up with it. Under
+       multicore a full major collection stops every domain, so the incremental GC keeps it there. *)
+    if not Config.multicore then Gc.full_major () )

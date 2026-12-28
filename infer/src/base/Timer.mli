@@ -23,6 +23,14 @@ val check_timeout : unit -> unit
 
 val time : Timeable.t -> on_timeout:(float -> 'a) -> f:(unit -> 'a) -> 'a
 
+val reclaim_pending : unit -> bool
+(** whether a computation under {!time} or {!with_total_budget} timed out since the last
+    {!reclaim_after_timeout} *)
+
+val reclaim_after_timeout : unit -> unit
+(** if {!reclaim_pending}, collect what the timed-out computations left behind; to be called between
+    tasks, once their timers and locks are released *)
+
 val with_total_budget : on_timeout:(float -> 'a) -> f:(unit -> 'a) -> 'a
 (** run [f] under a {!Config.timeout_total} budget which, unlike the one of {!time}, the nested
     calls to {!time} underneath it do not restart. A no-op when {!Config.timeout_total} is unset. *)

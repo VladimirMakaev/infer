@@ -154,6 +154,22 @@ let tests_wrapper _test_ctxt =
   assert_bool "Reservations looked up by a job that has not entered a reserved procedure."
     (is_reserved q) ;
   ProcLocker.unlock_all [Procname.to_filename q] ;
+  (* A job retried with a reservation times out, then races on another procedure: the interrupted
+     analysis keeps the reservation. The job collects what the timeout left only after giving its
+     reservations back, so that a job waiting for one of them does not wait for the collection. *)
+  reserve [p] ;
+  (try with_lock p ~f:(fun () -> raise Interrupted) with Interrupted -> ()) ;
+  Timer.time Preanalysis ~on_timeout:(fun _span -> ()) ~f:(fun () -> raise (Timer.Timeout 1.)) ;
+  let free_while_collecting = ref false in
+  WorkerPoolState.set_in_child (Some 1) ;
+  RestartScheduler.finish_job ~reclaim:(fun () ->
+      free_while_collecting := is_lockable_by 6 (Procname.to_filename p) ;
+      Timer.reclaim_after_timeout () ) ;
+  WorkerPoolState.set_in_child None ;
+  assert_bool "Reserved procedure still locked while the job collects after a timeout."
+    !free_while_collecting ;
+  assert_bool "Reservation kept after the job." (not (is_reserved p)) ;
+  assert_bool "Collection still pending after the job." (not (Timer.reclaim_pending ())) ;
   (* With --multicore, the workers lock procedures under the names the scheduler reserves them by. *)
   let module DomainLocks = ProcLocker.DomainLocks in
   let as_domain id ~f =
@@ -179,7 +195,50 @@ let tests_wrapper _test_ctxt =
   as_domain 2 ~f:(fun () ->
       assert_equal ~msg:"Lock not released by its owner." (DomainLocks.try_lock p) `LockAcquired ) ;
   WorkerPoolState.set_in_child None ;
-  assert_bool "Lock owned outside of the workers." (not (DomainLocks.is_locked_by_us p))
+  assert_bool "Lock owned outside of the workers." (not (DomainLocks.is_locked_by_us p)) ;
+  (* The globals initializers can be scheduled before the other procedures, which may read their
+     globals and would otherwise analyze them nested; either way the procedures keep their shuffled
+     order and the files come last. *)
+  let initializer_job global =
+    job (Procname.from_string_c_fun (Config.clang_initializer_prefix ^ global))
+  in
+  let initializers = [initializer_job "kFirst"; initializer_job "kSecond"] in
+  let readers =
+    List.init 16 ~f:(fun i -> job (Procname.from_string_c_fun (Printf.sprintf "reader%d" i)))
+  in
+  let procedures = readers @ initializers in
+  let files =
+    [ TaskSchedulerTypes.File (SourceFile.invalid __FILE__)
+    ; TaskSchedulerTypes.File (SourceFile.invalid "second file") ]
+  in
+  let shuffled targets =
+    List.permute targets ~random_state:(Random.State.make (Array.create ~len:1 0))
+  in
+  let is_initializer target = List.mem initializers target ~equal:TaskSchedulerTypes.equal_target in
+  let queue ~initializers_first =
+    RestartScheduler.queue_of_targets ~initializers_first ~procedures ~files |> Queue.to_list
+  in
+  let pp_queue targets =
+    List.map targets ~f:(function
+      | TaskSchedulerTypes.Procname {proc_name} ->
+          Procname.to_string proc_name
+      | TaskSchedulerTypes.File file ->
+          SourceFile.to_string file )
+    |> String.concat ~sep:", "
+  in
+  let shuffled_order = shuffled procedures @ shuffled files in
+  assert_bool "The shuffled order already starts with the initializers."
+    (not (List.for_all (List.take shuffled_order (List.length initializers)) ~f:is_initializer)) ;
+  assert_equal ~msg:"The queue is not the shuffled order."
+    ~cmp:(List.equal TaskSchedulerTypes.equal_target)
+    ~printer:pp_queue shuffled_order (queue ~initializers_first:false) ;
+  let initializers_first_order =
+    let initializers, others = List.partition_tf (shuffled procedures) ~f:is_initializer in
+    initializers @ others @ shuffled files
+  in
+  assert_equal ~msg:"The queue is not the shuffled order with the initializers moved first."
+    ~cmp:(List.equal TaskSchedulerTypes.equal_target)
+    ~printer:pp_queue initializers_first_order (queue ~initializers_first:true)
 
 
 let tests = "restart_scheduler_suite" >:: tests_wrapper

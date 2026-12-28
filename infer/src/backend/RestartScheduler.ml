@@ -119,10 +119,45 @@ let of_queue ready :
   {remaining_tasks; is_empty; finished; next}
 
 
+let queue_of_targets ~initializers_first ~procedures ~files =
+  let queue = Queue.create ~capacity:(List.length procedures + List.length files) () in
+  let permute targets =
+    List.permute targets ~random_state:(Random.State.make (Array.create ~len:1 0))
+  in
+  let enqueue targets = List.iter targets ~f:(fun target -> Queue.enqueue queue target) in
+  if initializers_first then (
+    (* Only the initializers move: the partition keeps the other procedures in their shuffled
+         order. *)
+    let initializers, other_procedures =
+      List.partition_tf (permute procedures) ~f:(function
+        | Procname {proc_name} ->
+            Option.is_some (Procname.get_global_name_of_initializer proc_name)
+        | File _ ->
+            false )
+    in
+    enqueue initializers ;
+    enqueue other_procedures )
+  else enqueue (permute procedures) ;
+  enqueue (permute files) ;
+  queue
+
+
+(** Pulse calls the initializer of a global when a procedure reads that global, a dependency the
+    call graph does not show. A reader dequeued before the initializer's own job would analyze it
+    nested, making the reader's callers wait however long it takes. Started first, an initializer is
+    either done when a reader needs it or locked, in which case the reader restarts later. The order
+    stays as it was where the on-demand analysis cuts a call chain wherever it first meets it, as
+    the cut would then depend on which job came first: under a callchain limit, and when cycles of
+    mutual recursion are not restarted from a fixed procedure. A chain that runs out of restarts is
+    also cut where it is, but that cut depends on what the other workers have finished anyway. *)
+let initializers_first () =
+  Config.is_checker_enabled Pulse
+  && Option.is_none Config.ondemand_callchain_limit
+  && Config.ondemand_recursion_restart_limit > 0
+
+
 let make sources =
-  let target_count = ref 0 in
   let cons_procname_work acc ~specialization proc_name =
-    incr target_count ;
     Procname {proc_name; specialization} :: acc
   in
   let procs_to_analyze_targets =
@@ -142,19 +177,10 @@ let make sources =
               Procname.HashSet.add proc_name seen ;
               cons_procname_work acc ~specialization:None proc_name ) ) )
   in
-  let make_file_work file =
-    incr target_count ;
-    TaskSchedulerTypes.File file
-  in
-  let file_targets = List.rev_map sources ~f:make_file_work in
-  let queue = Queue.create ~capacity:!target_count () in
-  let permute_and_enqueue targets =
-    List.permute targets ~random_state:(Random.State.make (Array.create ~len:1 0))
-    |> List.iter ~f:(fun target -> Queue.enqueue queue target)
-  in
-  permute_and_enqueue pname_targets ;
-  permute_and_enqueue file_targets ;
-  of_queue queue
+  let file_targets = List.rev_map sources ~f:(fun file -> TaskSchedulerTypes.File file) in
+  of_queue
+    (queue_of_targets ~initializers_first:(initializers_first ()) ~procedures:pname_targets
+       ~files:file_targets )
 
 
 let setup () = match Config.scheduler with Restart -> ProcLocker.setup () | _ -> ()
@@ -201,6 +227,21 @@ let release_reservations pname =
       DLS.set has_reservations false
   | _ ->
       ()
+
+
+let finish_job ~reclaim =
+  if Timer.reclaim_pending () then (
+    ( match Config.scheduler with
+    | Restart when Option.is_some (WorkerPoolState.get_in_child ()) ->
+        (* The collection can take seconds, and the scheduler gives back the procedures that it
+           reserved for the job only once it reads the job's result: give them back now so that the
+           jobs waiting for them do not wait for the collection. At the end of a job they are the
+           only locks left. Outside of the workers, eg with --jobs 1, nothing is reserved. *)
+        ProcLocker.unlock_all_locked_by_us ~except:[] ;
+        DLS.set has_reservations false
+    | _ ->
+        () ) ;
+    reclaim () )
 
 
 let unlock ~after_exn pname =

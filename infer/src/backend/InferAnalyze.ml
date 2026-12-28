@@ -64,6 +64,7 @@ let analyze_target :
     (* clear cache for each source file to avoid it growing unboundedly; we do it here to
        release memory before potentially going idle *)
     clear_caches () ;
+    RestartScheduler.finish_job ~reclaim:Timer.reclaim_after_timeout ;
     Utils.with_dls useful_time ~f:(fun useful_time ->
         ExecutionDuration.add_duration_since useful_time start ) ;
     result
