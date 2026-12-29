@@ -939,18 +939,6 @@ module SharedPtr = struct
     (astates, non_disj)
 
 
-  (** The constructor [make_shared] forwards its arguments to, found the same way
-      [Basic.call_constructor] finds it a moment later. Resolving it twice is deliberate: deciding
-      which parameters to copy needs the constructor's own formals, and the alternative is to make
-      every caller of [Basic.call_constructor] return them, which would reach [std::optional] too.
-      The second resolution is a type-environment lookup over one class's constructors. *)
-  let resolve_constructor tenv class_name actuals =
-    let candidates = Tenv.find_cpp_constructor tenv class_name in
-    List.find_map Typ.overloading_resolution ~f:(fun comparator ->
-        List.find candidates ~f:(fun proc ->
-            List.equal comparator (IRAttributes.load_formal_types proc) actuals ) )
-
-
   (** A constructor parameter taken BY VALUE is copy-constructed from the lvalue [make_shared]
       forwards, so a [std::move] of that parameter inside the constructor empties the copy, not the
       caller's object. Give each such parameter an object of its own. Only the constructor's own
@@ -959,9 +947,10 @@ module SharedPtr = struct
       rvalue references included, keep binding the caller's object, so a caller that really does
       write [std::move] still loses it. If the constructor cannot be resolved, nothing is copied and
       the behaviour is what it was. *)
-  let copy_by_value_parameters {analysis_data; callee_procname; path; location} class_name actuals
-      args astate =
-    match resolve_constructor analysis_data.tenv class_name actuals with
+  let copy_by_value_parameters {callee_procname; path; location} constructor args astate =
+    (* [constructor] is the one [Basic.call_constructor] runs a moment later: deciding which
+       parameters to copy needs its own formals *)
+    match constructor with
     | None ->
         Ok (astate, args)
     | Some constructor -> (
@@ -1080,10 +1069,12 @@ module SharedPtr = struct
               (* create the list of types of the actual arguments of the constructor. Note that
                  these types are the formal arguments of make_shared *)
               let actuals = typ :: actuals in
-              let<*> astate, args =
-                copy_by_value_parameters model_data class_name actuals args astate
+              let resolved =
+                Basic.resolve_constructor model_data.analysis_data.tenv class_name actuals
               in
-              Basic.call_constructor class_name actuals args fake_exp model_data astate non_disj
+              let<*> astate, args = copy_by_value_parameters model_data resolved args astate in
+              Basic.call_constructor ~resolved class_name actuals args fake_exp model_data astate
+                non_disj
           | _ -> (
               L.d_printfln "std::make_shared called on non-class type, assuming primitive type" ;
               match args_without_this with

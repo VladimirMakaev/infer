@@ -450,6 +450,338 @@ let overloading_resolution = [strict_compatible_match; compatible_match]
     It is ordered by priority, from the highest to the lowest one. The current implementation prioritise
     const T&& / T&& in binding a type const T&&/T&&, as done in the standard (13.3.3.2.3) *)
 
+type overload_formal = {formal: t; by_reference: bool}
+
+(* the cv-qualifiers of [q2] are among those of [q1] *)
+let cv_included q1 q2 =
+  ((not q2.is_const) || q1.is_const) && ((not q2.is_volatile) || q1.is_volatile)
+
+
+let equal_cv q1 q2 = cv_included q1 q2 && cv_included q2 q1
+
+(* Whether [t] stands for one C++ type only. The clang frontend gives an enum, [wchar_t] and
+   [std::nullptr_t] the kind of [int], [char8_t], [char16_t] and [char32_t] those of unsigned
+   integers, a plain [char] that is unsigned the kind of [unsigned char], and [__fp16] that of
+   [short]; it types an untranslated type as [void], and a function type or an array type loses
+   what tells two of them apart. *)
+let rec is_unambiguous t =
+  match t.desc with
+  | Tint (IBool | IChar | ISChar | ILong | IULong | ILongLong | IULongLong | I128 | IU128)
+  | Tfloat _
+  | Tstruct (CStruct _ | CUnion _ | CppClass _) ->
+      true
+  | Tptr (t, (Pk_pointer | Pk_lvalue_reference | Pk_rvalue_reference)) ->
+      is_unambiguous t
+  | Tint (IInt | IUInt | IShort | IUShort | IUChar)
+  | Tstruct _
+  | Tptr _
+  | Tvoid
+  | Tfun _
+  | TVar _
+  | Tarray _ ->
+      false
+
+
+(* the cv-qualifiers of a type and of each type its pointers point to, outermost first, and the
+   type that is not a pointer *)
+let rec qualification_levels t =
+  match t.desc with
+  | Tptr (pointee, Pk_pointer) ->
+      let levels, base = qualification_levels pointee in
+      (t.quals :: levels, base)
+  | _ ->
+      ([t.quals], t)
+
+
+(* the qualification levels of [t1] and [t2] when the two types are similar: pointers to the same
+   type with the same number of pointers *)
+let similar t1 t2 =
+  let levels1, base1 = qualification_levels t1 in
+  let levels2, base2 = qualification_levels t2 in
+  let same_base =
+    match (base1.desc, base2.desc) with
+    | Tint ikind1, Tint ikind2 ->
+        equal_ikind ikind1 ikind2
+    | Tfloat fkind1, Tfloat fkind2 ->
+        equal_fkind fkind1 fkind2
+    | Tstruct name1, Tstruct name2 ->
+        equal_name name1 name2
+    | _ ->
+        false
+  in
+  Option.some_if
+    (same_base && Int.equal (List.length levels1) (List.length levels2))
+    (levels1, levels2)
+
+
+(* each level of [from] has its cv-qualifiers among those of the same level of [to_], and a level
+   that gains some has [const] at every level of [to_] above it *)
+let rec qualification_levels_convert ~const_above from to_ =
+  match (from, to_) with
+  | [], [] ->
+      true
+  | q1 :: from, q2 :: to_ ->
+      cv_included q2 q1
+      && (const_above || equal_cv q1 q2)
+      && qualification_levels_convert ~const_above:(const_above && q2.is_const) from to_
+  | _ ->
+      false
+
+
+(* A qualification conversion converts a value with qualification levels [from] to one with
+   levels [to_]: the outermost level is the value's own and does not matter. *)
+let qualification_converts ~from ~to_ =
+  match (from, to_) with
+  | _ :: from, _ :: to_ ->
+      qualification_levels_convert ~const_above:true from to_
+  | _ ->
+      false
+
+
+(* A reference to an object with qualification levels [to_] is reference-compatible with one with
+   levels [from] when a pointer to the latter converts to a pointer to the former. *)
+let reference_compatible ~from ~to_ = qualification_levels_convert ~const_above:true from to_
+
+let same_below_outermost levels1 levels2 =
+  List.equal equal_cv (List.tl_exn levels1) (List.tl_exn levels2)
+
+
+(** How an argument is converted to initialize a parameter *)
+type conversion =
+  | Identity  (** none, which includes binding a reference to an object of its type *)
+  | Qualification of type_quals list
+      (** to the type with these qualification levels, eg [const int*] from [int*] *)
+  | Closure  (** a closure converted to [std::function] *)
+
+type reference_kind = Lvalue_reference | Rvalue_reference [@@deriving equal]
+
+(** How an argument initializes a parameter, which is what overload resolution ranks *)
+type binding =
+  { proven: bool  (** the argument is known to initialize the parameter *)
+  ; conversion: conversion
+  ; reference: reference_kind option  (** [None] for a parameter taken by value *)
+  ; referent: type_quals  (** the qualifiers of the object a reference parameter refers to *) }
+
+type argument_binding =
+  | Viable of binding
+  | Not_viable  (** the argument cannot initialize the parameter *)
+  | Unknown  (** the argument may initialize the parameter, in a way that is not known *)
+
+(* whether a reference of kind [kind] to an object with qualifiers [referent] binds an rvalue or a
+   temporary: an lvalue reference only to a const, non-volatile object *)
+let binds_temporary kind referent =
+  match kind with
+  | Rvalue_reference ->
+      true
+  | Lvalue_reference ->
+      referent.is_const && not referent.is_volatile
+
+
+(* a reference of kind [kind] to [referent] initialized by an argument of type [source], an rvalue
+   if [rvalue] *)
+let bind_reference kind ~referent ~source ~rvalue =
+  let viable conversion =
+    Viable {proven= true; conversion; reference= Some kind; referent= referent.quals}
+  in
+  let rvalue_reference_to_lvalue = (not rvalue) && equal_reference_kind kind Rvalue_reference in
+  match similar source referent with
+  | None ->
+      (* a class derived from the referent's, or a conversion from another type *)
+      Unknown
+  | Some (from, to_) ->
+      if same_below_outermost from to_ then
+        (* the type of the argument, maybe with more cv-qualifiers: the reference binds the
+           argument itself, or nothing *)
+        if
+          cv_included referent.quals source.quals
+          && ((not rvalue) || binds_temporary kind referent.quals)
+          && not rvalue_reference_to_lvalue
+        then viable Identity
+        else Not_viable
+      else if reference_compatible ~from ~to_ || not (cv_included referent.quals source.quals) then
+        (* C++20 binds the reference to the argument itself where earlier standards bind it to a
+           converted temporary, or rejects a binding they accept *)
+        Unknown
+      else if (not (qualification_converts ~from ~to_)) || not (binds_temporary kind referent.quals)
+      then Not_viable
+      else if rvalue_reference_to_lvalue then
+        (* to a temporary before C++20, rejected since *)
+        Unknown
+      else viable (Qualification to_)
+
+
+(* a parameter of type [typ] taken by value initialized by an argument of type [source] *)
+let bind_value typ ~source =
+  let viable conversion = Viable {proven= true; conversion; reference= None; referent= typ.quals} in
+  match (typ.desc, source.desc) with
+  | Tstruct name1, Tstruct name2 ->
+      (* an object of the parameter's class initializes it with the identity conversion, whatever
+         its cv-qualifiers and the constructors that copy it *)
+      if equal_name name1 name2 then viable Identity else Unknown
+  | _ -> (
+    match similar source typ with
+    | None ->
+        Unknown
+    | Some (from, to_) ->
+        if same_below_outermost from to_ then viable Identity
+        else if qualification_converts ~from ~to_ then viable (Qualification to_)
+        else Not_viable )
+
+
+let bind_argument {formal; by_reference} actual =
+  let source, rvalue =
+    match actual.desc with
+    | Tptr (source, Pk_lvalue_reference) ->
+        (source, false)
+    | Tptr (source, Pk_rvalue_reference) ->
+        (source, true)
+    | _ ->
+        (actual, true)
+  in
+  let parameter =
+    match (formal.desc, by_reference) with
+    | Tptr (referent, Pk_lvalue_reference), true ->
+        Some (Some Lvalue_reference, referent)
+    | Tptr (referent, Pk_rvalue_reference), true ->
+        Some (Some Rvalue_reference, referent)
+    | Tptr (({desc= Tstruct _} as typ), Pk_lvalue_reference), false ->
+        (* the frontend types a class parameter taken by value as an lvalue reference *)
+        Some (None, typ)
+    | (Tptr (_, (Pk_lvalue_reference | Pk_rvalue_reference)) | Tstruct _), _ | _, true ->
+        None
+    | _, false ->
+        Some (None, formal)
+  in
+  match parameter with
+  | None ->
+      Unknown
+  | Some (reference, referent) -> (
+      if is_std_function referent && is_cpp_lambda source then
+        (* the type of a [std::function] does not say how it is called, so whether the closure
+           converts is not known *)
+        if Option.exists reference ~f:(fun kind -> not (binds_temporary kind referent.quals)) then
+          Not_viable
+        else Viable {proven= false; conversion= Closure; reference; referent= referent.quals}
+      else if not (is_unambiguous referent && is_unambiguous source) then Unknown
+      else
+        match reference with
+        | None ->
+            bind_value referent ~source
+        | Some kind ->
+            bind_reference kind ~referent ~source ~rvalue )
+
+
+type order = Better | Same | Worse | Unordered
+
+(* how [b1] and [b2], two bindings of the same argument, rank; [Same] only when C++ ranks them
+   alike *)
+let compare_binding b1 b2 =
+  match (b1.conversion, b2.conversion) with
+  | Closure, Closure ->
+      Unordered
+  | Closure, _ ->
+      Worse
+  | _, Closure ->
+      Better
+  | Identity, Qualification _ ->
+      Better
+  | Qualification _, Identity ->
+      Worse
+  | Identity, Identity | Qualification _, Qualification _ -> (
+    match (b1.reference, b2.reference, b1.conversion, b2.conversion) with
+    | Some Rvalue_reference, Some Lvalue_reference, _, _ ->
+        (* an rvalue reference binding an rvalue beats an lvalue reference *)
+        Better
+    | Some Lvalue_reference, Some Rvalue_reference, _, _ ->
+        Worse
+    | Some _, Some _, Identity, Identity ->
+        (* the reference to the object with fewer cv-qualifiers *)
+        if equal_cv b1.referent b2.referent then Same
+        else if cv_included b2.referent b1.referent then Better
+        else if cv_included b1.referent b2.referent then Worse
+        else Same
+    | _, _, Identity, Identity ->
+        Same
+    | None, None, Qualification to1, Qualification to2 ->
+        (* the conversion to the type with fewer cv-qualifiers *)
+        if same_below_outermost to1 to2 then Same
+        else if qualification_converts ~from:to1 ~to_:to2 then Better
+        else if qualification_converts ~from:to2 ~to_:to1 then Worse
+        else Same
+    | Some _, Some _, Qualification to1, Qualification to2 ->
+        if same_below_outermost to1 to2 then
+          if equal_cv b1.referent b2.referent then Same else Unordered
+        else if qualification_converts ~from:to1 ~to_:to2 then Better
+        else if qualification_converts ~from:to2 ~to_:to1 then Worse
+        else Unordered
+    | _ ->
+        Unordered )
+
+
+(* better for one argument and worse for none *)
+let beats bindings1 bindings2 =
+  List.fold2_exn bindings1 bindings2 ~init:(Some false) ~f:(fun strictly binding1 binding2 ->
+      match (strictly, binding1, binding2) with
+      | Some strictly, Viable b1, Viable b2 -> (
+        match compare_binding b1 b2 with
+        | Better ->
+            Some true
+        | Same ->
+            Some strictly
+        | Worse | Unordered ->
+            None )
+      | _ ->
+          None )
+  |> Option.value ~default:false
+
+
+let select_overload ?(fallback = overloading_resolution) candidates actuals =
+  let binds matches formals =
+    match List.for_all2 formals actuals ~f:(fun {formal} actual -> matches formal actual) with
+    | Ok binds ->
+        binds
+    | Unequal_lengths ->
+        false
+  in
+  let first_match candidates =
+    List.find_map fallback ~f:(fun matches ->
+        List.find_map candidates ~f:(fun (candidate, formals) ->
+            Option.some_if (binds matches formals) candidate ) )
+  in
+  (* the candidates [fallback] may match, but for those an argument cannot initialize: as the
+     predicates of [fallback] imply [strict_compatible_match], C++ selects one of them whenever it
+     selects one that [fallback] matches *)
+  let viable =
+    List.filter_map candidates ~f:(fun (candidate, formals) ->
+        if not (binds strict_compatible_match formals) then None
+        else
+          let bindings = List.map2_exn formals actuals ~f:bind_argument in
+          if List.exists bindings ~f:(function Not_viable -> true | Viable _ | Unknown -> false)
+          then None
+          else Some ((candidate, formals), bindings) )
+  in
+  let proven bindings =
+    List.for_all bindings ~f:(function Viable {proven} -> proven | Not_viable | Unknown -> false)
+  in
+  let best =
+    List.find_mapi viable ~f:(fun i ((candidate, _), bindings) ->
+        Option.some_if
+          ( proven bindings
+          && List.for_alli viable ~f:(fun j (_, others) -> Int.equal i j || beats bindings others)
+          )
+          candidate )
+  in
+  match best with
+  | Some _ ->
+      best
+  | None -> (
+    match first_match (List.map viable ~f:fst) with
+    | Some _ as candidate ->
+        candidate
+    | None ->
+        first_match candidates )
+
+
 let mk_type_quals ?default ?is_const ?is_reference ?is_restrict ?is_volatile () =
   let default_ =
     {is_const= false; is_reference= false; is_restrict= false; is_volatile= false; is_atomic= false}
