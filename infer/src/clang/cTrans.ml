@@ -617,6 +617,24 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     mk_trans_result (zero, typ) empty_control
 
 
+  (** Record in the flags of a call to [std::numeric_limits<T>::max()] and the like for a builtin
+      integer type [T] the value it returns: the library body is not translated by default, and the
+      template argument [T] of the call is no longer known from its procedure name once translated,
+      since an enumeration is translated like [int]. The call is kept, so its result is still a call
+      result and not a literal. *)
+  let add_numeric_limits_value trans_state callee_stmt params_stmt call_flags =
+    match params_stmt with
+    | [] ->
+        let widths =
+          trans_state.context.CContext.translation_unit_context.CFrontend_config.integer_type_widths
+        in
+        CTrans_models.numeric_limits_value widths callee_stmt
+        |> Option.value_map ~default:call_flags ~f:(fun value ->
+            CallFlags.with_returned_value value call_flags )
+    | _ ->
+        call_flags
+
+
   let no_op_trans succ_nodes =
     mk_trans_result (mk_fresh_void_exp_typ ()) {empty_control with root_nodes= succ_nodes}
 
@@ -2177,10 +2195,13 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           let params_type = List.map params ~f:(CType_decl.qual_type_to_sil_type context.tenv) in
           Typ.mk (Tfun (Some {params_type; return_type= ret_type}))
         in
+        let call_flags =
+          {CallFlags.default with cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt}
+          |> add_numeric_limits_value trans_state fun_exp_stmt params_stmt
+        in
         let res_trans_call =
           create_call_instr ?callee_typ trans_state ret_type sil_fe act_params sil_loc
-            ~is_inherited_ctor:false
-            {CallFlags.default with cf_is_objc_block= objc_exp_of_type_block fun_exp_stmt}
+            ~is_inherited_ctor:false call_flags
         in
         let node_name = Procdesc.Node.Call (Exp.to_string sil_fe) in
         let all_res_trans = res_trans_callee :: (result_trans_params @ [res_trans_call]) in

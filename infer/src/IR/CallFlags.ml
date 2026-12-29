@@ -39,7 +39,9 @@ type t =
             independent of any annotations on the callee's procdesc. Populated by frontends that
             recover information about how the caller treats the result (e.g. the Swift frontend
             recognising that the caller sees an ObjC-method result as [Optional<T>]). Combined with
-            the callee's [ret_annots] when checkers consult nullability. *) }
+            the callee's [ret_annots] when checkers consult nullability. Also holds the integer that
+            the call is known to return, as the [__infer_returned_value] annotation that Pulse
+            assumes (see [with_returned_value]); that one is not a nullability annotation. *) }
 [@@deriving compare, equal, hash, normalize]
 
 let pp f
@@ -79,3 +81,23 @@ let default =
   ; cf_optional_value_caught= false
   ; cf_constant_evaluated= false
   ; cf_caller_ret_annots= Annot.Item.empty }
+
+
+let returned_value_annotation = "__infer_returned_value"
+
+let with_returned_value value flags =
+  let annot =
+    { Annot.class_name= returned_value_annotation
+    ; parameters= [{Annot.name= None; value= Annot.Str (Z.to_string (IntLit.to_big_int value))}] }
+  in
+  {flags with cf_caller_ret_annots= annot :: flags.cf_caller_ret_annots}
+
+
+let returned_value {cf_caller_ret_annots} =
+  List.find_map cf_caller_ret_annots ~f:(fun {Annot.class_name; parameters} ->
+      match parameters with
+      | [{Annot.name= None; value= Annot.Str value}]
+        when String.equal class_name returned_value_annotation ->
+          Option.try_with (fun () -> IntLit.of_big_int (Z.of_string value))
+      | _ ->
+          None )

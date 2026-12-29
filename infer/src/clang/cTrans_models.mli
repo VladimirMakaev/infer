@@ -23,6 +23,11 @@ val is_assert_log : Procname.t -> bool
 
 val is_handleFailureInMethod : string -> bool
 
+val numeric_limits_value : IntegerWidths.t -> Clang_ast_t.stmt -> IntLit.t option
+(** The value returned by a call to [std::numeric_limits<T>::min()], [max()] or [lowest()] through
+    [callee_stmt] when [T] is [bool], a standard integer type or a narrow character type, with the
+    integer widths of the translation unit *)
+
 val is_modeled_builtin : string -> bool
 
 val is_modeled_attribute : string -> bool

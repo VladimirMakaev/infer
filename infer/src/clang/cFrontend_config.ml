@@ -117,6 +117,8 @@ let polymorphic_records = ref ClangPointers.Map.empty
 
 let global_translation_unit_decls : Clang_ast_t.decl list ref = ref []
 
+let std_namespace_pointers : IInt.Set.t option ref = ref None
+
 let log_out = ref Format.std_formatter
 
 let sil_types_map = ref Clang_ast_extend.TypePointerMap.empty
@@ -129,6 +131,7 @@ let reset_global_state () =
   enum_map := ClangPointers.Map.empty ;
   polymorphic_records := ClangPointers.Map.empty ;
   global_translation_unit_decls := [] ;
+  std_namespace_pointers := None ;
   log_out := Format.std_formatter ;
   sil_types_map := Clang_ast_extend.TypePointerMap.empty ;
   procedures_attempted := 0 ;

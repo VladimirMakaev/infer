@@ -46,3 +46,10 @@ val pp : F.formatter -> t -> unit
 
 val default : t
 (** Default value where all fields are set to false / empty *)
+
+val with_returned_value : IntLit.t -> t -> t
+(** record in [cf_caller_ret_annots] the integer that the call is known to return, as found by a
+    frontend; the call itself still happens *)
+
+val returned_value : t -> IntLit.t option
+(** the integer recorded by [with_returned_value], if any *)

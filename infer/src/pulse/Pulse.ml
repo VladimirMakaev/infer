@@ -2245,6 +2245,30 @@ module PulseTransferFunctions = struct
         astates
 
 
+  (** the frontend can record in the flags of a call the value that the call returns; it only adds
+      to what the callee gives: a callee whose translated body gives another value, as Pulse can
+      compute for library code, keeps its result and the path *)
+  let and_returned_value (ret_id, _) call_flags astates =
+    match CallFlags.returned_value call_flags with
+    | None ->
+        astates
+    | Some value ->
+        List.map astates ~f:(fun (exec_state : ExecutionDomain.t) ->
+            match exec_state with
+            | ContinueProgram astate -> (
+              match PulseOperations.read_id ret_id astate with
+              | None ->
+                  exec_state
+              | Some (ret_value, _) -> (
+                match PulseArithmetic.and_eq_int ret_value value astate with
+                | Sat (Ok astate) ->
+                    ContinueProgram astate
+                | Unsat _ | Sat (Recoverable _ | FatalError _) ->
+                    exec_state ) )
+            | ExceptionRaised _ | Stopped _ ->
+                exec_state )
+
+
   let check_modified_before_destructor args call_exp astate astate_n =
     match ((call_exp : Exp.t), args) with
     | (Const (Cfun proc_name) | Closure {name= proc_name}), _ :: (Exp.Lvar pvar, _) :: _
@@ -2792,6 +2816,7 @@ module PulseTransferFunctions = struct
             if Config.log_pulse_coverage then add_verbose_never_return_info proc_desc instr loc ;
             CallGlobalForStats.one_call_is_stuck () ) ;
           let astates = and_is_int_ret ret astates in
+          let astates = and_returned_value ret call_flags astates in
           let astate_n, astates =
             let pname = Procdesc.get_proc_name proc_desc in
             let integer_type_widths = Exe_env.get_integer_type_widths pname in

@@ -116,6 +116,10 @@ val polymorphic_records : bool option ClangPointers.Map.t ref
 
 val global_translation_unit_decls : Clang_ast_t.decl list ref
 
+val std_namespace_pointers : IInt.Set.t option ref
+(** The pointers of the declarations of the top-level namespace [std] and of the inline namespaces
+    in it, computed from [global_translation_unit_decls] when first needed in a translation unit *)
+
 val sil_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref
 (** Map from type pointers (clang pointers and types created later by frontend) to sil types
     Populated during frontend execution when new type is found *)
