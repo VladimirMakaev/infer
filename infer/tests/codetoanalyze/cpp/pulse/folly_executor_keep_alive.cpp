@@ -373,3 +373,81 @@ void FP_copy_of_tested_token_in_unknown_holder_ok(
   }
   copy->run();
 }
+
+// A helper hands out the executor of a temporary token as a reference, and its
+// result starts out null, as in a helper that traps the getter's exception. The
+// token's destructor tests get() after the read, and that branch is reported:
+// the null takes the attribute of the helper's own null constant, and the
+// access trace holds a null constant only because the static initializer of
+// the flag mask shifts by the literal 0. The getter, seen or not, never returns
+// an empty token here.
+// Revisit: when a null constant that only reached the value as an operand of
+// arithmetic with a non-zero result no longer counts for showing the access.
+
+KeepAlive keep_alive_by_value_from_elsewhere();
+
+Executor& executor_of_temporary_token_null_initialized() {
+  Executor* executor = nullptr;
+  executor = keep_alive_by_value_from_elsewhere().get();
+  return *executor;
+}
+
+void FP_run_executor_of_temporary_token_null_initialized_ok() {
+  executor_of_temporary_token_null_initialized().run();
+}
+
+// without the null constant, the same read is not reported
+Executor& executor_of_temporary_token() {
+  return *keep_alive_by_value_from_elsewhere().get();
+}
+
+void run_executor_of_temporary_token_ok() { executor_of_temporary_token().run(); }
+
+// nor when the token is kept while its executor is used
+void run_executor_of_kept_token_null_initialized_ok() {
+  Executor* executor = nullptr;
+  KeepAlive ka = keep_alive_by_value_from_elsewhere();
+  executor = ka.get();
+  executor->run();
+}
+
+[[noreturn]] void fail_without_executor();
+
+// a temporary token made from a checked executor: its get() is that executor
+Executor& executor_of_temporary_token_from_checked_executor() {
+  Executor* executor = nullptr;
+  Executor* checked = executor_for_keep_alive();
+  if (checked == nullptr) {
+    fail_without_executor();
+  }
+  executor = Executor::getKeepAliveToken(checked).get();
+  return *executor;
+}
+
+void run_executor_of_temporary_token_from_checked_executor_ok() {
+  executor_of_temporary_token_from_checked_executor().run();
+}
+
+// still reported: a null executor reference, and a weak token that is empty
+// when no executor is ready
+
+Executor& null_executor_ref() {
+  Executor* executor = nullptr;
+  return *executor;
+}
+
+void run_null_executor_ref_bad() { null_executor_ref().run(); }
+
+bool executor_ready();
+
+KeepAlive weak_keep_alive() {
+  if (executor_ready()) {
+    return keep_alive_by_value_from_elsewhere();
+  }
+  return {};
+}
+
+void run_executor_of_weak_token_bad() {
+  Executor* executor = weak_keep_alive().get();
+  executor->run();
+}
