@@ -1544,6 +1544,92 @@ include struct
         else
           let* arg = eval_var (PulseOperations.va_args_global n) in
           assign_ret @= load arg
+
+
+  (* the count of the bits set in a value known to be in the range of the operand type *)
+  let popcount_of_value = Procname.from_string_c_fun "__builtin_popcountg"
+
+  (* Each call is first the call to a function without a summary that it was without a model, whose
+     result is the same for the same operand. The operand is converted to [operand_ikind], unknown
+     for a type that capture does not keep, such as [unsigned _BitInt(N)], which arrives as [void].
+     Pulse evaluates conversions as the identity, so the operand value is that of the expression
+     before the conversion: [v mod 2^width] is counted. When [v] is known to be in the range of the
+     operand type, that is [v] itself, and the result is also [popcount_of_value v], shared by all
+     the counts of [v] whatever their types: those of [x] and of its zero extension stay equal, while
+     a narrowing of [x] that may change it does not join them. The result is between 0 and the
+     width; these are facts, not path conditions: the program tested nothing, and conditions carried
+     into the callers by the summary would make every issue of theirs latent. *)
+  let bound_popcount_ret ({FuncArg.arg_payload} : ValueOrigin.t FuncArg.t) operand_ikind :
+      unit DSL.model_monad =
+    let and_nonnegative (v, _) = PulseArithmetic.and_nonnegative v |> exec_partial_command in
+    let* {ret= ret_id, _} = get_data in
+    let* ((res_v, _) as res) = read (Exp.Var ret_id) in
+    let* () = and_nonnegative res in
+    match (PulseContext.integer_widths (), operand_ikind) with
+    | Some widths, Some ikind ->
+        let width = IntegerWidths.width_of_ikind widths ikind in
+        let operand = ValueOrigin.value arg_payload in
+        let* in_range =
+          exec_pure_operation (fun astate ->
+              let refuted (binop : Binop.t) bound =
+                match
+                  PulseArithmetic.prune_binop ~negated:false binop (AbstractValueOperand operand)
+                    (ConstOperand (Const.Cint bound)) astate
+                with
+                | Unsat _ ->
+                    true
+                | Sat _ ->
+                    false
+              in
+              refuted Binop.Lt IntLit.zero
+              && refuted Binop.Ge (IntLit.of_big_int Z.(shift_left one width)) )
+        in
+        let* () =
+          if in_range then
+            PulseArithmetic.and_equal (AbstractValueOperand res_v)
+              (FunctionApplicationOperand
+                 {f= PulseFormula.Procname popcount_of_value; actuals= [operand]} )
+            |> exec_partial_command
+          else ret ()
+        in
+        let* width = int width in
+        let* slack = binop (MinusA None) width res in
+        and_nonnegative slack
+    | _ ->
+        ret ()
+
+
+  let unsigned_ikind (typ : Typ.t) =
+    match typ.desc with Tint ikind when Typ.ikind_is_unsigned ikind -> Some ikind | _ -> None
+
+
+  (* [__builtin_popcount] and its [l] and [ll] variants convert their operand to [converted_to] *)
+  let popcount ~converted_to arg : model =
+    start_model @@ fun () -> unknown_call [arg] @@> bound_popcount_ret arg (Some converted_to)
+
+
+  (* [__builtin_popcountg] takes an operand of any unsigned integer type as it is, and has the same
+     name for all of them: its own result is keyed by the operand type too, or counts of [v mod 2^8]
+     and of [v mod 2^32] would be one value. *)
+  let popcountg ({FuncArg.typ} as arg) : model =
+    start_model
+    @@ fun () ->
+    let* {callee_procname} = get_data in
+    let keyed_procname =
+      Printf.sprintf "%s<%s>" (Procname.to_string callee_procname) (Typ.desc_to_string typ.desc)
+      |> Procname.from_string_c_fun
+    in
+    let unknown_call_keyed model_data =
+      lift_model
+        (PulseModelsImport.Basic.skipped_known_call (ValueOrigin.addr_hist_args [arg]))
+        {model_data with callee_procname= keyed_procname}
+    in
+    lift_to_monad unknown_call_keyed @@> bound_popcount_ret arg (unsigned_ikind typ)
+
+
+  (* the instances of [std::popcount] are already named after the operand type *)
+  let std_popcount ({FuncArg.typ} as arg) : model =
+    start_model @@ fun () -> unknown_call [arg] @@> bound_popcount_ret arg (unsigned_ikind typ)
 end
 
 (** Reference: https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html
@@ -1787,6 +1873,18 @@ let matchers : matcher list =
   ; -"__atomic_test_and_set" <>$ capt_arg_payload $+ any_arg $--> Atomic.atomic_test_and_set
   ; -"__atomic_clear" <>$ capt_arg_payload $+ any_arg $--> Atomic.atomic_clear
   ; -"__builtin_memset" <>$ capt_arg_payload $+ capt_arg_payload $+ capt_exp $--> memset
+  ; -"__builtin_popcount" <>$ capt_arg $--> popcount ~converted_to:Typ.IUInt
+  ; -"__builtin_popcountl" <>$ capt_arg $--> popcount ~converted_to:Typ.IULong
+  ; -"__builtin_popcountll" <>$ capt_arg $--> popcount ~converted_to:Typ.IULongLong
+  ; -"__builtin_popcountg" <>$ capt_arg $--> popcountg
+  ; (* the free function, not a member or a method in another language of the same name, and only
+       when its body is not translated, as by default: otherwise the call is analysed as usual *)
+    +(fun (_, proc_name) name ->
+       String.equal name "std" && Procname.is_c proc_name
+       && not
+            (Option.exists (IRAttributes.load proc_name) ~f:(fun attrs ->
+                 attrs.ProcAttributes.is_defined ) ) )
+    &:: "popcount" $ capt_arg $--> std_popcount
   ; -"bzero" <>$ capt_arg_payload $+ capt_exp $--> bzero
   ; -"clearerr" <>$ capt_arg_payload $--> valid_arg
   ; -"close" <>$ capt_arg_payload_of_prim_typ StdTyp.int $--> close
