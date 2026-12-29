@@ -330,6 +330,22 @@ val overloading_resolution : (t -> t -> bool) list
 (** [overloading_resolution] is a list of predicates that compare whether a type T1 binds a type T2.
 *)
 
+(** A formal of an overload candidate. [by_reference] is false for a parameter taken by value, also
+    for one of class type, which the frontend types as an lvalue reference. *)
+type overload_formal = {formal: t; by_reference: bool}
+
+val select_overload :
+  ?fallback:(t -> t -> bool) list -> ('a * overload_formal list) list -> t list -> 'a option
+(** [select_overload candidates actuals] is the candidate C++ overload resolution selects for
+    arguments of types [actuals] when the types prove it: that candidate certainly accepts each
+    argument, and binds each at least as well as any other candidate that may accept them, and one
+    better. Only the identity conversion, a pointer qualification conversion and a closure converted
+    to [std::function] are known: a candidate that needs another conversion is not considered, and
+    one that needs the last one is never selected this way. Otherwise, it is the first candidate
+    whose formals all match [actuals] with the first predicate of [fallback] (default
+    [overloading_resolution]) that some candidate matches, leaving out those that certainly do not
+    accept an argument when another one matches. *)
+
 val pp_full : Pp.env -> F.formatter -> t -> unit
 (** Pretty print a type with all the details. *)
 
