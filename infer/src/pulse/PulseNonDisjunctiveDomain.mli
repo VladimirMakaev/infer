@@ -58,6 +58,20 @@ val has_dropped_disjuncts : t -> bool
 (** the analysis abandoned states in this procedure, so what it did not see is not evidence of
     absence *)
 
+val changes_keys : t -> bool
+(** some path of this procedure, kept or dropped, may change the keys of a standard associative
+    container that its callers can reach (see [PulseKeysEpoch]) *)
+
+val set_changes_keys : t -> t
+
+val set_changes_hidden_keys : t -> t
+(** some path of this procedure may change the keys of a container that a global reaches, which a
+    caller can see under another name without having seen the global *)
+
+val set_holds_key_epochs : t -> t
+(** a state of this procedure may hold the epoch of the keys of a container (see [PulseKeysEpoch])
+*)
+
 val pp_with_kind : Pp.print_kind -> F.formatter -> t -> unit
 
 type summary
@@ -76,6 +90,12 @@ module Summary : sig
   val get_transitive_info_if_not_top : t -> TransitiveInfo.t option
 
   val has_dropped_disjuncts : t -> bool
+
+  val changes_keys : t -> bool
+
+  val changes_hidden_keys : t -> bool
+
+  val holds_key_epochs : t -> bool
 
   val get_pre_post : t -> AbductiveDomain.Summary.t AbstractDomain.Types.bottom_lifted
 

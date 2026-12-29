@@ -247,6 +247,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CppDeleteMayKeepStorage
   (* the value may be outside its range if it was converted on one of the two paths *)
   | ConvertedInteger
+  (* opaque code may have kept it if one of the two paths gave it away *)
+  | EscapedToOpaque
   | DerivedFrom _
   | InReportedRetainCycle
   | LastLookup _

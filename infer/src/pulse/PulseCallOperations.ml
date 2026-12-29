@@ -378,6 +378,18 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     ValueHistory.unknown_call reason actuals_hists call_loc timestamp
   in
   let ret_val = AbstractValue.mk_fresh () in
+  (* an opaque callee can change the keys of any container that its arguments or the globals reach,
+     through const references too, as it may cast the const away, and keep its arguments; what it
+     may keep is computed before the havoc below replaces what they reach *)
+  let astate0, escaped =
+    if (not force_pure) && PulseKeysEpoch.in_cpp () then (
+      let astate0, escaped, hidden =
+        PulseKeysEpoch.opaque_call tenv path call_loc hist actuals astate0
+      in
+      PulseKeysEpoch.note_keys_changed ~hidden () ;
+      (astate0, escaped) )
+    else (astate0, AbstractValue.Set.empty)
+  in
   (* record the [ReturnedFromUnknown] attribute from ret_v -> actuals for checking for modifications to copies *)
   let astate = add_returned_from_unknown callee_pname_opt ret_val actuals astate0 in
   let astate = PulseOperations.write_id (fst ret) (ret_val, hist) astate in
@@ -659,6 +671,9 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                   Option.some_if (owns_fd formal) (value, typ) ) )
           |> fun args -> PulseOperations.forget_file_descriptors_passed_by_value args astate )
   in
+  (* the callee may keep what its arguments reach, const or not, and change the containers there in
+     a later call that is not given them *)
+  let mark_escaped astate = PulseKeysEpoch.mark_escaped escaped astate in
   L.d_printfln ~color:Orange "skipping unknown procedure %a" (Pp.option Procname.pp)
     callee_pname_opt ;
   let++ astate =
@@ -683,7 +698,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
           | Ok (_, result) ->
               result ) )
     |> forget_file_descriptors_owned_by_result |> forget_file_descriptors_owned_by_constructor
-    |> forget_file_descriptors_owned_by_callee |> add_skipped_proc
+    |> forget_file_descriptors_owned_by_callee |> mark_escaped |> add_skipped_proc
   in
   ( match reason with
   | SkippedUnknownCall _ ->
@@ -1877,6 +1892,28 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       in
       (res, non_disj, contradiction, `UnknownCall)
   | Ok summary ->
+      let keys_tracked = PulseKeysEpoch.in_cpp () in
+      if keys_tracked && NonDisjDomain.Summary.holds_key_epochs summary.PulseSummary.main.non_disj
+      then PulseKeysEpoch.note_epochs_seen () ;
+      (* a callee that may change keys, on any of its paths, kept or dropped, ends the epochs of the
+         containers it can reach before its summary applies, so that its posts apply to the new
+         epochs and its paths that change nothing are not pruned by what the caller knew *)
+      let astate =
+        let callee_non_disj = summary.PulseSummary.main.non_disj in
+        let roots = List.map actuals ~f:(fun ((value, _), _) -> value) in
+        if not keys_tracked then astate
+        else if NonDisjDomain.Summary.changes_hidden_keys callee_non_disj then (
+          (* a container that a global or an opaque getter gives may be any container that is not
+             local here *)
+          PulseKeysEpoch.note_keys_changed ~hidden:true () ;
+          PulseKeysEpoch.renew_non_local path call_loc ValueHistory.epoch astate
+          |> PulseKeysEpoch.renew_reachable path call_loc ValueHistory.epoch ~roots )
+        else if NonDisjDomain.Summary.changes_keys callee_non_disj then (
+          PulseKeysEpoch.note_callee_change analysis_data.InterproceduralAnalysis.tenv astate
+            ~actuals ;
+          PulseKeysEpoch.renew_reachable path call_loc ValueHistory.epoch ~roots astate )
+        else astate
+      in
       let is_pulse_specialization_limit_reached =
         Specialization.Pulse.is_pulse_specialization_limit_reached summary.PulseSummary.specialized
       in

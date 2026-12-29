@@ -272,6 +272,11 @@ type t =
           Pulse evaluates as the identity: it may be outside the range of the type it is then read
           with, so a callee's range fact about it that contradicts a call does not make the call
           infeasible. Post-only, payload-free. Appended to preserve existing ranks. *)
+  | EscapedToOpaque
+      (** given to opaque code, which may keep it and change the containers it reaches in a later
+          call that is not given it (see [PulseKeysEpoch]). Unlike an edge, it does not make the
+          value an allocated address. Post-only, payload-free. Appended to preserve existing ranks.
+      *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -309,6 +314,8 @@ module Attributes : sig
   val is_cpp_delete_may_keep_storage : t -> bool
 
   val is_converted_integer : t -> bool
+
+  val is_escaped_to_opaque : t -> bool
 
   val remove_allocation : t -> t
 

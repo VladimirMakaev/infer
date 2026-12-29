@@ -96,6 +96,17 @@ module ModeledField : sig
   val weak_ptr_count : Fieldname.t
   (** Pointer to the reference count of the object observed by a [std::weak_ptr], shared with the
       [std::shared_ptr]s owning the object *)
+
+  val backing_array : Fieldname.t
+  (** The backing array of the models of the standard containers *)
+
+  val container_keys_epoch : Fieldname.t
+  (** The epoch of the keys of a standard associative container, a field of its backing array that
+      the models replace whenever the keys may change *)
+
+  val is_ghost : Fieldname.t -> bool
+  (** whether the field is bookkeeping of the models that no program can read, so that writing it is
+      no effect of the program *)
 end
 
 val conservatively_initialize_args : AbstractValue.t list -> t -> t

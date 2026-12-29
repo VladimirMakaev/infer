@@ -280,6 +280,12 @@ module ModeledField = struct
   let weak_ptr_pointer = Fieldname.make pulse_model_type "__infer_weak_backing_pointer"
 
   let weak_ptr_count = Fieldname.make pulse_model_type "__infer_weak_backing_count"
+
+  let backing_array = Fieldname.make pulse_model_type "__infer_backing_array"
+
+  let container_keys_epoch = Fieldname.make pulse_model_type "__infer_keys_epoch"
+
+  let is_ghost field = Fieldname.equal field container_keys_epoch
 end
 
 let invalidate_string_contents_proofs astate =

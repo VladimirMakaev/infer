@@ -1493,7 +1493,7 @@ module PulseTransferFunctions = struct
     match get_receiver callee_pname func_args with
     | None ->
         L.internal_error "No receiver on virtual call@\n" ;
-        (None, default_info, astate, false)
+        (None, default_info, astate, false, false)
     | Some {FuncArg.arg_payload= receiver; exp= receiver_exp; typ= receiver_typ} -> (
       match
         improve_receiver_static_type astate (ValueOrigin.value receiver) callee_pname
@@ -1514,7 +1514,7 @@ module PulseTransferFunctions = struct
           log_resolution astate (ValueOrigin.value receiver) receiver_exp "hack_function_reference"
             (Some (Tenv.MethodInfo.get_proc_name info))
             ~call_as_unknown:false ~specialization_requested:false ;
-          (Option.first_some unresolved_reason1 unresolved_reason2, Some info, astate, false)
+          (Option.first_some unresolved_reason1 unresolved_reason2, Some info, astate, false, false)
       | Some (info, ExactDevirtualization, {missed_captures; unresolved_reason}) ->
           L.d_printfln "virtual call is fully resolved" ;
           let astate =
@@ -1524,7 +1524,7 @@ module PulseTransferFunctions = struct
           log_resolution astate (ValueOrigin.value receiver) receiver_exp "exact"
             (Some (Tenv.MethodInfo.get_proc_name info))
             ~call_as_unknown:false ~specialization_requested:false ;
-          (unresolved_reason, Some info, astate, false)
+          (unresolved_reason, Some info, astate, false, false)
       | Some (info, ApproxDevirtualization, {missed_captures; unresolved_reason}) ->
           L.d_printfln "virtual call is approximately resolved" ;
           let astate =
@@ -1532,12 +1532,25 @@ module PulseTransferFunctions = struct
             |> AbductiveDomain.add_missed_captures missed_captures
           in
           let proc_name = Tenv.MethodInfo.get_proc_name info in
+          let inexact_receiver =
+            not
+              (receiver_has_exact_static_type proc_desc astate receiver_exp
+                 (ValueOrigin.value receiver) )
+          in
           let call_as_unknown =
             is_overridden_cpp_method tenv (Procdesc.get_attributes proc_desc).translation_unit
               ~receiver_typ proc_name
+            && inexact_receiver
+          in
+          (* an override that this file does not see may run instead: the summary of [proc_name]
+             still applies, but the call may change keys as an unknown call would (see
+             [PulseKeysEpoch]), unless the class is known to be final *)
+          let may_run_unseen_override =
+            Procname.is_cpp_method proc_name && inexact_receiver && (not call_as_unknown)
             && not
-                 (receiver_has_exact_static_type proc_desc astate receiver_exp
-                    (ValueOrigin.value receiver) )
+                 (Option.exists (Procname.get_class_type_name proc_name) ~f:(fun class_name ->
+                      Tenv.lookup tenv class_name
+                      |> Option.exists ~f:(fun {Struct.annots} -> Annot.Item.is_final annots) ) )
           in
           if call_as_unknown then
             L.d_printfln "the method is overridden, treating the call as unknown" ;
@@ -1551,13 +1564,13 @@ module PulseTransferFunctions = struct
             (Some proc_name) ~call_as_unknown
             ~specialization_requested:
               (not (Procname.is_cpp_method proc_name && not call_as_unknown)) ;
-          (unresolved_reason, Some info, astate, call_as_unknown)
+          (unresolved_reason, Some info, astate, call_as_unknown, may_run_unseen_override)
       | None ->
           L.d_printfln "virtual call is unresolved" ;
           let astate = record_call_resolution_if_closure Unresolved astate in
           log_resolution astate (ValueOrigin.value receiver) receiver_exp "unresolved" None
             ~call_as_unknown:false ~specialization_requested:false ;
-          (None, None, astate, false) )
+          (None, None, astate, false, false) )
 
 
   let rec load_is_hack_variadic_attribute callee_procname =
@@ -1669,12 +1682,28 @@ module PulseTransferFunctions = struct
     let astate =
       record_dynamic_type_of_constructed_local tenv proc_desc callee_pname func_args call_loc astate
     in
+    (* whether the call may run an override that the analysis does not see, and if so whether the
+       change of keys it may make is hidden from the callers *)
+    let unseen_override_change = ref None in
     let unresolved_reason, method_info, ret, actuals, func_args, astate, call_as_unknown =
       let default_info = Option.map ~f:Tenv.MethodInfo.mk_class callee_pname in
       if call_flags.CallFlags.cf_virtual then
-        let unresolved_reason, method_info, astate, call_as_unknown =
+        let unresolved_reason, method_info, astate, call_as_unknown, may_run_unseen_override =
           lookup_virtual_method_info analysis_data path func_args call_loc astate callee_pname
             default_info
+        in
+        let astate =
+          if may_run_unseen_override && PulseKeysEpoch.in_cpp () then (
+            let typed_actuals =
+              List.map func_args ~f:(fun {FuncArg.arg_payload; typ} ->
+                  (ValueOrigin.addr_hist arg_payload, typ) )
+            in
+            let astate, escaped, hidden =
+              PulseKeysEpoch.opaque_call tenv path call_loc ValueHistory.epoch typed_actuals astate
+            in
+            unseen_override_change := Some hidden ;
+            PulseKeysEpoch.mark_escaped escaped astate )
+          else astate
         in
         (unresolved_reason, method_info, ret, actuals, func_args, astate, call_as_unknown)
       else if Language.curr_language_is Hack then
@@ -1792,7 +1821,7 @@ module PulseTransferFunctions = struct
             false )
     in
     (* do interprocedural call then destroy objects going out of scope *)
-    let exec_states_res, non_disj, call_was_unknown =
+    let call () =
       match model_search_result with
       | OCamlModel (model, callee_procname) ->
           L.d_printfln "Found ocaml model for call@\n" ;
@@ -1841,6 +1870,21 @@ module PulseTransferFunctions = struct
           in
           PerfEvent.(log (fun logger -> log_end_event logger ())) ;
           r
+    in
+    let (exec_states_res, non_disj, call_was_unknown), keys_changed, hidden_keys_changed =
+      PulseKeysEpoch.collect_keys_changed call
+    in
+    let keys_changed = keys_changed || Option.is_some !unseen_override_change in
+    let hidden_keys_changed =
+      hidden_keys_changed || Option.value ~default:false !unseen_override_change
+    in
+    let non_disj = if keys_changed then NonDisjDomain.set_changes_keys non_disj else non_disj in
+    let non_disj =
+      if hidden_keys_changed then NonDisjDomain.set_changes_hidden_keys non_disj else non_disj
+    in
+    let non_disj =
+      if PulseKeysEpoch.has_seen_epochs () then NonDisjDomain.set_holds_key_epochs non_disj
+      else non_disj
     in
     ( if Config.pulse_test_observability then
         let route, reason =
@@ -2486,6 +2530,14 @@ module PulseTransferFunctions = struct
   let exec_instr_aux limit ({PathContext.timestamp} as path) (astate : ExecutionDomain.t)
       (astate_n : NonDisjDomain.t) ({InterproceduralAnalysis.tenv; proc_desc} as analysis_data)
       cfg_node (instr : Sil.instr) : ExecutionDomain.t list * PathContext.t * NonDisjDomain.t =
+    let astate : ExecutionDomain.t =
+      match astate with
+      | ContinueProgram astate ->
+          ContinueProgram
+            (PulseKeysEpoch.renew_at_join_point analysis_data path proc_desc cfg_node instr astate)
+      | _ ->
+          astate
+    in
     match astate with
     | Stopped _
     (* an exception has been raised, we skip the other instructions until we enter in

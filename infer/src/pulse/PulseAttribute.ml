@@ -362,6 +362,9 @@ module Attribute = struct
       (* Stored or passed through an integer conversion that Pulse evaluates as the identity, so
          the value may be outside the range of the type it is read with. Post-only, payload-free;
          appended to preserve existing ranks. *)
+    | EscapedToOpaque
+      (* Given to opaque code, which may keep it and change what it reaches in a later call that
+         is not given it. Post-only, payload-free; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -483,6 +486,8 @@ module Attribute = struct
         F.pp_print_string f "CppDeleteMayKeepStorage"
     | ConvertedInteger ->
         F.pp_print_string f "ConvertedInteger"
+    | EscapedToOpaque ->
+        F.pp_print_string f "EscapedToOpaque"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -625,6 +630,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | EscapedToOpaque
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -688,6 +694,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | EscapedToOpaque
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -746,6 +753,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | EscapedToOpaque
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -891,6 +899,7 @@ module Attribute = struct
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
       | ConvertedInteger
+      | EscapedToOpaque
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -1018,6 +1027,7 @@ module Attribute = struct
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
       | ConvertedInteger
+      | EscapedToOpaque
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1394,6 +1404,10 @@ module Attributes = struct
 
   let is_converted_integer attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.convertedinteger.rank)
+
+
+  let is_escaped_to_opaque attrs =
+    Option.is_some (Set.find_rank attrs Attribute.Variants.escapedtoopaque.rank)
 
 
   let get_allocation =

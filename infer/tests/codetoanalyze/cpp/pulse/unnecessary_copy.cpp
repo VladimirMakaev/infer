@@ -2263,3 +2263,12 @@ class MovedIntoField_Bad {
   MovedIntoField_Bad(Value v) : field(v) {}
 };
 } // namespace reference_autofix_dropped
+
+// iterating a map through iterators that could change it does not change it
+int iterate_map_by_value_bad(std::map<int, int> map) {
+  int sum = 0;
+  for (auto& entry : map) {
+    sum += entry.second;
+  }
+  return sum;
+}
