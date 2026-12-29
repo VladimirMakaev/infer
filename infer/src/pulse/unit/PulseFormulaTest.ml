@@ -286,7 +286,12 @@ let test_and_callees ?(caller = fun phi -> Sat phi) ?(after = fun phi -> Sat phi
           >>= PulseFormula.simplify ~precondition_vocabulary:y_w ~keep:y_w
           >>| fst3 |> assert_sat
         in
-        and_callee_formula ~default:() ~subst ~is_converted:(fun _ -> false) phi ~callee >>| snd3 )
+        callee_import
+          ~is_converted:(fun _ -> false)
+          ~classify_actuals:(fun _ -> `Current)
+          ~subst phi ~callee
+        |> and_callee_formula ~default:() ~subst phi
+        >>| snd3 )
     >>= after
   in
   F.printf "@[%a@]" (SatUnsat.pp (pp_with_pp_var pp_var)) phi
@@ -1010,4 +1015,274 @@ let%test_module "implication" =
     let%expect_test _ =
       test_implies_conditions (x = i 1 && y = i 4) (x =. i 1 && i 0 >. y) ;
       [%expect {| Not implied atom: y < 0 |}]
+  end )
+
+
+let%test_module "forgetting the results of skipped calls" =
+  ( module struct
+    (* [v = name(args)] for the C function [name] *)
+    let app name args phi =
+      let v = Var.mk_fresh () in
+      let+ phi, _new_eqs =
+        and_equal (AbstractValueOperand v)
+          (FunctionApplicationOperand {f= Procname (Procname.from_string_c_fun name); actuals= args})
+          phi
+      in
+      (phi, AbstractValueOperand v)
+
+
+    let forget ?keep_current ?keep_pre a phi =
+      Sat (forget_function_applications_with_actual ?keep_current ?keep_pre phi ~f:(Var.equal a))
+
+
+    let%expect_test "the result with the written argument goes, the other one stays" =
+      test (x = app "get" [y_var] && z = app "get" [w_var] && forget y_var) ;
+      [%expect {| conditions: (empty) phi: var_eqs: x=v6 ∧ z=v7 && term_eqs: get(w)=z |}]
+
+
+    let%expect_test "after the forget the same call is a new value" =
+      test (x = app "get" [y_var] && forget y_var && v = app "get" [y_var] && v <> x) ;
+      [%expect
+        {| conditions: (empty) phi: var_eqs: x=v6 ∧ v=v7 && term_eqs: get(y)=v && atoms: {[-x+v] ≠ 0} |}]
+
+
+    let%expect_test "control: without the forget it is the same value" =
+      test (x = app "get" [y_var] && v = app "get" [y_var] && v <> x) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    let%expect_test "identity symbols are never forgotten" =
+      test
+        ( x = app "__infer_end_of_collection" [y_var]
+        && forget y_var
+        && v = app "__infer_end_of_collection" [y_var]
+        && v <> x ) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    let%expect_test "nothing to forget: the formula itself comes back" =
+      AnalysisGlobalState.restore global_state ;
+      let phi = (x = app "get" [y_var]) ttrue |> assert_sat in
+      F.printf "%b"
+        (phys_equal phi (forget_function_applications_with_actual phi ~f:(Var.equal w_var))) ;
+      [%expect {| true |}]
+
+
+    let mixed_terms =
+      x = app "get" [y_var] && z = y + i 1 && w = app "sum" [y_var; z_var] && v = i 7
+
+
+    let%expect_test "the arguments of the results among other terms" =
+      AnalysisGlobalState.restore global_state ;
+      let phi = mixed_terms ttrue |> assert_sat in
+      F.printf "%a" (Pp.seq ~sep:"," pp_var) (Var.Set.elements (memo_actuals phi)) ;
+      [%expect {| y,z |}]
+
+
+    let%expect_test "the fold on function applications sees those of the fold on all terms" =
+      AnalysisGlobalState.restore global_state ;
+      let phi = mixed_terms ttrue |> assert_sat in
+      let is_application (t : PulseFormulaTerm.t) =
+        match t with FunctionApplication _ -> true | _ -> false
+      in
+      let all =
+        Formula.term_eqs_fold
+          (fun t v acc -> if is_application t then (t, v) :: acc else acc)
+          phi.phi []
+      in
+      let applications =
+        Formula.term_eqs_fold_function_applications (fun t v acc -> (t, v) :: acc) phi.phi []
+      in
+      let same (t1, v1) (t2, v2) =
+        if PulseFormulaTerm.equal t1 t2 then Var.equal v1 v2 else false
+      in
+      F.printf "%d applications, same: %b" (List.length applications)
+        (List.equal same all applications) ;
+      [%expect {| 2 applications, same: true |}]
+
+
+    let%expect_test "the first-order and the entry-state applications split the fold" =
+      AnalysisGlobalState.restore global_state ;
+      let phi =
+        (x = app "get" [y_var] && forget ~keep_pre:(fun _ -> true) y_var && z = app "get" [w_var])
+          ttrue
+        |> assert_sat
+      in
+      let count only =
+        Formula.term_eqs_fold_function_applications ?only (fun _ _ n -> Int.succ n) phi.phi 0
+      in
+      F.printf "%d first-order, %d entry-state, %d in all" (count (Some `FirstOrder))
+        (count (Some `HigherOrder)) (count None) ;
+      [%expect {| 1 first-order, 1 entry-state, 2 in all |}]
+
+
+    (* the callee's arithmetic, then its entry-state results, then its current ones, as at a call;
+       the results of skipped calls are current unless [classify_actuals] says otherwise *)
+    let and_callee ?(is_converted = fun _ -> false) ?(classify_actuals = fun _ -> `Current) ~subst
+        callee caller =
+      let import = callee_import ~is_converted ~classify_actuals ~subst caller ~callee in
+      and_callee_formula ~default:() ~subst caller import
+      >>= (fun (subst, phi, _) ->
+      and_callee_function_applications ~entry:true ~default:() ~subst phi import )
+      >>= (fun (subst, phi, _) ->
+      and_callee_function_applications ~entry:false ~default:() ~subst phi import )
+      >>| snd3
+
+
+    (* a callee with parameters [y] and [w] called with the caller's [x] and [z], as in
+       [test_and_callees] *)
+    let and_callee_applications ?is_converted ?classify_actuals callee =
+      let y_w = AbstractValue.Set.of_list [y_var; w_var] in
+      let subst = Var.Map.add y_var (x_var, ()) @@ Var.Map.singleton w_var (z_var, ()) in
+      let callee =
+        callee ttrue
+        >>= PulseFormula.simplify ~precondition_vocabulary:y_w ~keep:y_w
+        >>| fst3 |> assert_sat
+      in
+      fun caller -> and_callee ?is_converted ?classify_actuals ~subst callee caller
+
+
+    let test_and_callee_applications ?is_converted ?classify_actuals ~caller callee =
+      AnalysisGlobalState.restore global_state ;
+      let and_callee = and_callee_applications ?is_converted ?classify_actuals callee in
+      let phi = caller ttrue >>= and_callee in
+      F.printf "@[%a@]" (SatUnsat.pp (pp_with_pp_var pp_var)) phi
+
+
+    let%expect_test "a callee's entry-state result meets the caller's earlier call" =
+      test_and_callee_applications
+        ~caller:(v = app "get" [x_var] && v = i 0)
+        (w = app "get" [y_var] && w <> i 0 && forget ~keep_pre:(fun _ -> true) y_var) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    let%expect_test "a callee's current result meets the caller's call as well" =
+      test_and_callee_applications
+        ~caller:(v = app "get" [x_var] && v = i 0)
+        (w = app "get" [y_var] && w <> i 0) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* an unknown call of the callee wrote [y] and kept the result: it may be from before the call,
+       which the caller takes for a write *)
+    let%expect_test "a result the callee kept across an unknown call is not current" =
+      test_and_callee_applications
+        ~caller:(v = app "get" [x_var] && v = i 0)
+        (w = app "get" [y_var] && w <> i 0 && forget ~keep_current:true y_var) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: var_eqs: v=v7
+             && linear_eqs: v = 0
+             && term_eqs: 0=v∧get(x)=v
+             && intervals: v=0
+             && atoms: {z ≠ 0}
+        |}]
+
+
+    let%expect_test "a result the callee obtained after its unknown call is current" =
+      test_and_callee_applications
+        ~caller:(v = app "get" [x_var] && v = i 0)
+        (forget ~keep_current:true y_var && w = app "get" [y_var] && w <> i 0) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    let%expect_test "a kept result's entry-state term meets the caller's call" =
+      test_and_callee_applications
+        ~caller:(v = app "get" [x_var] && v = i 0)
+        ( w = app "get" [y_var]
+        && w <> i 0
+        && forget ~keep_current:true ~keep_pre:(fun _ -> true) y_var ) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* a store forgets the kept result with its tag: the same call made after it is current *)
+    let%expect_test "a forgotten kept result leaves no tag" =
+      test_and_callee_applications
+        ~caller:(v = app "get" [x_var] && v = i 0)
+        ( w = app "get" [y_var]
+        && forget ~keep_current:true y_var && forget y_var
+        && w = app "get" [y_var]
+        && w <> i 0 ) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* the first callee's test is imported with its result, not before: on a value without a term
+       it would be rewritten on [get(x)] once the term comes, out of reach of [v = 0] *)
+    let%expect_test "a callee's test of its result meets the next callee's" =
+      test_and_callee_applications
+        ~caller:(fun caller -> and_callee_applications (v = app "get" [y_var] && v <> i 0) caller)
+        (v = app "get" [y_var] && v = i 0) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0 |}]
+
+
+    (* the range of a result is imported after the result, still with the policy of
+       [caller_range_check]: here only the callee's test, with the caller's bound on its own result
+       of the same call, needs the result to be one half, so that path of the callee is infeasible *)
+    let%expect_test "a result's range against the callee's own tests" =
+      test_and_callee_applications
+        ~caller:(x = i 1 && v = app "get" [x_var] && i 1 <= i 2 * v)
+        (w = app "get" [y_var] && is_int w_var IInt && i 2 * w <= y) ;
+      [%expect {| UNSAT: UNSAT atom according to eval_const_shallow: 0 = 1 |}]
+
+
+    (* control: the caller's value went through a conversion, the range does not hold of it *)
+    let%expect_test "a result's range against a converted value of the caller" =
+      test_and_callee_applications ~is_converted:(Var.equal x_var)
+        ~caller:(i 2 * x = i 1)
+        (v = app "get" [y_var] && v = y && is_int v_var IInt) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: linear_eqs: x = 1/2 ∧ v7 = 1 && term_eqs: (1/2)=x∧1=v7∧get((1/2))=x && intervals: v7=1
+        |}]
+
+
+    (* a callee returning [w] called twice, the caller naming the results [z] then [v] *)
+    let test_two_calls callee =
+      AnalysisGlobalState.restore global_state ;
+      let callee =
+        let keep = AbstractValue.Set.singleton w_var in
+        callee ttrue
+        >>= PulseFormula.simplify ~precondition_vocabulary:keep ~keep
+        >>| fst3 |> assert_sat
+      in
+      F.printf "callee: @[%a@]@\n" (pp_with_pp_var pp_var) callee ;
+      let call ret phi = and_callee ~subst:(Var.Map.singleton w_var (ret, ())) callee phi in
+      let phi = call z_var ttrue >>= call v_var >>= (z <> v) in
+      F.printf "@[%a@]" (SatUnsat.pp (pp_with_pp_var pp_var)) phi
+
+
+    (* [w = unknown(unknown0() - 1)]: the argument's relation to the result of [unknown0] is imported
+       after the applications, else the second call's [unknown] has an expanded argument that does
+       not meet the first one's *)
+    let%expect_test "two calls return the same result of a result" =
+      test_two_calls (fun phi ->
+          let* phi, result = app "unknown0" [] phi in
+          let* phi, argument = ((fun phi -> Sat (phi, result)) - i 1) phi in
+          match argument with
+          | AbstractValueOperand argument ->
+              (w = app "unknown" [argument]) phi
+          | _ ->
+              assert false ) ;
+      [%expect
+        {|
+        callee: conditions: (empty) phi: term_eqs: unknown(v7)=w∧unknown0()=v6∧[v7+1]=v6
+        UNSAT: UNSAT atom according to eval_const_shallow: 0 ≠ 0
+        |}]
+
+
+    let%expect_test "control: a forgotten result without the entry-state term does not" =
+      test_and_callee_applications
+        ~caller:(v = app "get" [x_var] && v = i 0)
+        (w = app "get" [y_var] && w <> i 0 && forget y_var) ;
+      [%expect
+        {|
+        conditions: (empty)
+        phi: var_eqs: v=v7
+             && linear_eqs: v = 0
+             && term_eqs: 0=v∧get(x)=v
+             && intervals: v=0
+             && atoms: {z ≠ 0}
+        |}]
   end )

@@ -479,7 +479,11 @@ include struct
   let overwrite_contents ?must_be_valid_reason ?keep_allocations_within dest : unit DSL.model_monad
       =
     let* hist = add_model_call ValueHistory.epoch in
-    exec_command (AbductiveDomain.overwrite_contents ?keep_allocations_within hist (fst dest))
+    exec_command (fun astate ->
+        (* the whole storage is written, before its cells get unknown contents *)
+        AbductiveDomain.forget_pure_calls_on_storage astate
+          ~written:(lazy (AbductiveDomain.reachable_storage_from astate (Seq.return (fst dest))))
+        |> AbductiveDomain.overwrite_contents ?keep_allocations_within hist (fst dest) )
     @@> store ?must_be_valid_reason ~ref:dest
     @= fresh ()
 
@@ -1155,15 +1159,32 @@ include struct
      place leaves the storage behind, so overwriting it is what the destruction was for. The
      source stays an ordinary check: no idiom reads back the bytes of an object someone has just
      destroyed, and that shape is worth keeping. *)
+
+  (** whether [size] is 0, as a literal or a value known to be 0: then nothing is written *)
+  let is_zero_size (size : Exp.t) : bool DSL.model_monad =
+    match Exp.ignore_cast size with
+    | Const (Cint n) ->
+        ret (IntLit.iszero n)
+    | Sizeof _ ->
+        ret false
+    | _ ->
+        let* size = read size in
+        let* size_q = as_constant_q size in
+        ret (Option.exists size_q ~f:(Q.equal Q.zero))
+
+
   let memcpy dest src size : model =
     start_model
     @@ fun () ->
     check_valid ~must_be_valid_reason:CppStorageOnly dest
     @@> check_valid src
-    @@> overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest
-          (single_object_type size)
-    @@> data_dependency dest [src]
-    @@> assign_ret (to_aval dest)
+    @@> let* is_zero = is_zero_size size in
+        ( if is_zero then ret ()
+          else
+            overwrite_object ~must_be_valid_reason:CppStorageOnly ~src ~total:true dest
+              (single_object_type size)
+            @@> data_dependency dest [src] )
+        @@> assign_ret (to_aval dest)
 
 
   (* [size] names the type of the destination only when it is written as a [sizeof]. Through a
@@ -1172,17 +1193,20 @@ include struct
      would keep it uninitialized, which it no longer is. *)
   let fill_object s size value : unit DSL.model_monad =
     check_valid ~must_be_valid_reason:CppStorageOnly s
-    @@>
-    match single_object_type size with
-    | None ->
-        overwrite_object ~must_be_valid_reason:CppStorageOnly s None
-    | Some typ ->
-        let* {path; analysis_data= {tenv}; location} = get_data in
-        exec_command
-          (AbductiveDomain.fold_pointer_targets tenv path
-             (`Malloc (to_aval s))
-             typ location
-             ~f:(fun cell -> AbductiveDomain.Memory.add_edge path cell Dereference value location) )
+    @@> let* is_zero = is_zero_size size in
+        match single_object_type size with
+        | _ when is_zero ->
+            ret ()
+        | None ->
+            overwrite_object ~must_be_valid_reason:CppStorageOnly s None
+        | Some typ ->
+            let* {path; analysis_data= {tenv}; location} = get_data in
+            exec_command
+              (AbductiveDomain.fold_pointer_targets tenv path
+                 (`Malloc (to_aval s))
+                 typ location
+                 ~f:(fun cell ->
+                   AbductiveDomain.Memory.add_edge path cell Dereference value location ) )
 
 
   let memset s value size : model =

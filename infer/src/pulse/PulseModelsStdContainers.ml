@@ -98,7 +98,7 @@ let forget_ordered_map_cache ?(insertion = false) path location this astate =
                  astate ) )
 
 
-let end_function = Formula.Procname (Procname.from_string_c_fun "__infer_end_of_collection")
+let end_function = Formula.Procname Formula.end_of_collection_procname
 
 (* The past-the-end value of a container is a function of its backing array rather than a cell of
    it: comparing an element, abduced in the pre, with a value of the pre would be an assumption on

@@ -498,13 +498,147 @@ let and_linear_eqs_foreign ~sat_value_exn ~f_var linear_eqs_foreign acc_phi_new_
       (acc_f, phi_new_eqs) )
 
 
-let and_term_eqs_foreign ~sat_value_exn ~f_var phi_foreign acc_phi_new_eqs =
+(** [pre_symbol g] stands for the function [g] evaluated in the state at the start of the procedure:
+    see [forget_function_applications_with_actual] *)
+let pre_symbol g = Term.FunctionApplication {f= String "pre"; actuals= [g]}
+
+let get_pre_symbol (g : Term.t) =
+  match g with FunctionApplication {f= String "pre"; actuals= [g]} -> Some g | _ -> None
+
+
+let is_pre_application (t : Term.t) =
+  match t with FunctionApplication {f} -> Option.is_some (get_pre_symbol f) | _ -> false
+
+
+(** [v = g@kept(x1, ..., xN)] tags a result [v = g(x1, ..., xN)] that the procedure kept across an
+    unknown call that wrote the storage of its arguments: callers take that call for a write, so the
+    result is not current for them. See [forget_function_applications_with_actual]. *)
+let kept_symbol g = Term.FunctionApplication {f= String "kept"; actuals= [g]}
+
+let get_kept_symbol (g : Term.t) =
+  match g with FunctionApplication {f= String "kept"; actuals= [g]} -> Some g | _ -> None
+
+
+let is_kept_application (t : Term.t) =
+  match t with FunctionApplication {f} -> Option.is_some (get_kept_symbol f) | _ -> false
+
+
+let end_of_collection_procname = Procname.from_string_c_fun "__infer_end_of_collection"
+
+let hack_static_class_procname =
+  Procname.make_hack ~class_name:None ~function_name:"hack_get_static_class" ~arity:(Some 1)
+
+
+(** A model that applies a function symbol to a value to denote something that depends on the
+    identity of the value, not on the contents of its storage, defines the symbol here and adds it
+    to [is_identity_symbol]. Every other function application is the result of a skipped call:
+    [forget_function_applications_with_actual] forgets it once its arguments' storage is written. *)
+let is_identity_symbol (f : Term.t) =
+  match f with
+  | Procname p ->
+      Procname.equal p end_of_collection_procname || Procname.equal p hack_static_class_procname
+  | _ ->
+      false
+
+
+let is_skipped_call_symbol f =
+  not
+    (is_identity_symbol f || Option.is_some (get_pre_symbol f) || Option.is_some (get_kept_symbol f))
+
+
+(** the results of skipped calls, current or entry-state: the callee's are imported apart, see
+    [and_callee_function_applications] *)
+let is_skipped_call_result (t : Term.t) =
+  match t with FunctionApplication {f} -> not (is_identity_symbol f) | _ -> false
+
+
+let mentions_any vars atom =
+  (not (Var.Set.is_empty vars))
+  && Atom.fold_variables atom ~init:false ~f:(fun found v -> found || Var.Set.mem v vars)
+
+
+(** a fact [v = t] of the callee to import with the results of skipped calls [vars]: [t] is not an
+    application but sorts after them, as [x+1], and mentions one of [vars], or [v] is one; in that
+    order the result's application comes first, as when the callee's facts are imported together
+    (see [and_term_eqs_foreign]), so that a value given by such a term is not expanded into the
+    application's arguments *)
+let is_term_eq_on vars (t : Term.t) v =
+  (not (Var.Set.is_empty vars))
+  &&
+  match t with
+  | Const _ | String _ | Var _ | Procname _ | FunctionApplication _ ->
+      false
+  | _ ->
+      Var.Set.mem v vars
+      || Term.fold_variables t ~init:false ~f:(fun found x -> found || Var.Set.mem x vars)
+
+
+(** the variables of [actuals], and those of the terms an actual was replaced with *)
+let fold_actuals_variables phi actuals ~init ~f =
+  List.fold actuals ~init ~f:(fun acc (actual : Term.t) ->
+      let acc =
+        match actual with
+        | Var _ | Const _ ->
+            acc
+        | _ ->
+            (* the actual was a variable that got replaced by an equal term, eg [x] by [y-1] after
+               learning [y=x+1] *)
+            Formula.get_term_eq phi actual |> Option.fold ~init:acc ~f
+      in
+      Term.fold_variables actual ~init:acc ~f )
+
+
+type phase = [`Entry | `Current | `Dropped]
+
+(** the term of the caller for a callee's result [v = t]: [g(x1, ..., xN)] for [g@pre(x1, ..., xN)],
+    as the state at the start of the callee is the current state of the caller *)
+let entry_form (t : Term.t) =
+  match t with
+  | FunctionApplication {f; actuals} -> (
+    match get_pre_symbol f with Some g -> Term.FunctionApplication {f= g; actuals} | None -> t )
+  | _ ->
+      t
+
+
+(** the results [v = t] of the skipped calls of a callee's [phi] with their phase for the caller:
+    [`Entry] for those of its state at the start, [g@pre(x1, ..., xN)], [`Dropped] for those it kept
+    across an unknown call that wrote their storage, tagged [v = g@kept(x1, ..., xN)], and the
+    others as [classify_actuals] says of the variables of their arguments *)
+let skipped_call_results_with_phases ~classify_actuals phi : (Term.t * Var.t * phase) list =
+  Formula.term_eqs_fold_function_applications
+    (fun (t : Term.t) v results ->
+      match t with
+      | FunctionApplication {f; actuals}
+        when not (is_identity_symbol f || Option.is_some (get_kept_symbol f)) ->
+          let phase =
+            if Option.is_some (get_pre_symbol f) then `Entry
+            else if
+              Formula.get_term_eq phi (FunctionApplication {f= kept_symbol f; actuals})
+              |> Option.exists ~f:(Var.equal v)
+            then `Dropped
+            else
+              ( classify_actuals
+                  (fold_actuals_variables phi actuals ~init:[] ~f:(fun vars x -> x :: vars))
+                :> phase )
+          in
+          (t, v, phase) :: results
+      | _ ->
+          results )
+    phi []
+
+
+(* only used to import the formulas of callees *)
+let and_term_eqs_foreign ?(map = Fn.id) ~skip ~sat_value_exn ~f_var phi_foreign acc_phi_new_eqs =
   IContainer.fold_of_pervasives_map_fold Formula.term_eqs_fold phi_foreign ~init:acc_phi_new_eqs
-    ~f:(fun (acc_f, phi_new_eqs) (t_foreign, v_foreign) ->
-      let acc_f, t = Term.fold_subst_variables t_foreign ~init:acc_f ~f_subst:(f_subst_of f_var) in
-      let acc_f, v = f_var acc_f v_foreign in
-      let phi_new_eqs = Formula.Normalizer.and_var_term v t phi_new_eqs |> sat_value_exn in
-      (acc_f, phi_new_eqs) )
+    ~f:(fun ((acc_f, phi_new_eqs) as acc) (t_foreign, v_foreign) ->
+      if skip t_foreign v_foreign then acc
+      else
+        let acc_f, t =
+          Term.fold_subst_variables (map t_foreign) ~init:acc_f ~f_subst:(f_subst_of f_var)
+        in
+        let acc_f, v = f_var acc_f v_foreign in
+        let phi_new_eqs = Formula.Normalizer.and_var_term v t phi_new_eqs |> sat_value_exn in
+        (acc_f, phi_new_eqs) )
 
 
 (** Decides whether a range fact [is_int(t)] of the callee [phi_callee] that contradicts a call may
@@ -520,8 +654,12 @@ let and_term_eqs_foreign ~sat_value_exn ~f_var phi_foreign acc_phi_new_eqs =
       only the callee's own tests need the value outside the range that the callee assumed, as
       [if (size + n + 1 <= cap)] needs [n = -1] when [size == cap == 0] because Pulse does not wrap:
       that path of the callee is infeasible. The projection of the second case is built at most once
-      per call, when a fact needs it. *)
-let caller_range_check ~caller:(caller_phi, subst, is_converted_caller) phi_callee =
+      per call, when a fact needs it. Of the results of the callee's skipped calls, it takes those
+      that hold in the caller's state, in the caller's terms (see [entry_form]), and leaves out the
+      results [later] that the callee obtained after it changed their storage or kept across such a
+      change, and the tags of the latter: equating these with the caller's own results would be
+      wrong. *)
+let caller_range_check ~caller:(caller_phi, subst, is_converted_caller) ~later phi_callee =
   let caller_value v = Var.Map.find_opt v subst |> Option.map ~f:fst in
   let fresh = ref Var.Map.empty in
   let f_var () v_foreign =
@@ -545,7 +683,9 @@ let caller_range_check ~caller:(caller_phi, subst, is_converted_caller) phi_call
          ((), (caller_phi, RevList.empty))
          |> and_var_eqs_foreign ~sat_value_exn ~f_var phi_callee.Formula.var_eqs
          |> and_linear_eqs_foreign ~sat_value_exn ~f_var phi_callee.Formula.linear_eqs
-         |> and_term_eqs_foreign ~sat_value_exn ~f_var phi_callee
+         |> and_term_eqs_foreign ~map:entry_form
+              ~skip:(fun t _ -> Term.Set.mem t later || is_kept_application t)
+              ~sat_value_exn ~f_var phi_callee
        with
        | exception Contradiction ->
            None
@@ -578,12 +718,23 @@ let caller_range_check ~caller:(caller_phi, subst, is_converted_caller) phi_call
 
 
 (** translate each variable in [formula_foreign] according to [f] then incorporate each fact into
-    [formula0]. A fact [is_int(t)] of [formula_foreign] that contradicts the result is dropped when
-    [keep_out_of_range] holds of it (see [caller_range_check]), and makes the result [Unsat]
-    otherwise. Without [keep_out_of_range], every such fact is dropped. *)
-let and_fold_subst_variables_phi ?keep_out_of_range (phi0, new_eqs) ~up_to_f:phi_foreign ~init
-    ~f:f_var =
+    [formula0], but the equalities [v = t] where [skip t], and with [skip_their_facts] the atoms and
+    the equalities [is_term_eq_on] on such values [v]. A fact [is_int(t)] of [formula_foreign] that
+    contradicts the result is dropped when [keep_out_of_range] holds of it (see
+    [caller_range_check]), and makes the result [Unsat] otherwise. Without [keep_out_of_range],
+    every such fact is dropped. *)
+let and_fold_subst_variables_phi ?keep_out_of_range ?(skip_their_facts = false) ~skip
+    (phi0, new_eqs) ~up_to_f:phi_foreign ~init ~f:f_var =
   let f_subst = f_subst_of f_var in
+  let skipped_values =
+    (* [skip] holds of function applications only *)
+    if skip_their_facts then
+      Formula.term_eqs_fold_function_applications
+        (fun t v vars -> if skip t then Var.Set.add v vars else vars)
+        phi_foreign Var.Set.empty
+    else Var.Set.empty
+  in
+  let skip t v = skip t || is_term_eq_on skipped_values t v in
   (* propagate [Unsat] faster using this exception *)
   let exception Contradiction of unsat_info in
   let sat_value_exn (norm : 'a SatUnsat.t) =
@@ -591,7 +742,7 @@ let and_fold_subst_variables_phi ?keep_out_of_range (phi0, new_eqs) ~up_to_f:phi
   in
   let and_var_eqs = and_var_eqs_foreign ~sat_value_exn ~f_var in
   let and_linear_eqs = and_linear_eqs_foreign ~sat_value_exn ~f_var in
-  let and_term_eqs = and_term_eqs_foreign ~sat_value_exn ~f_var in
+  let and_term_eqs = and_term_eqs_foreign ~skip ~sat_value_exn ~f_var in
   let and_intervals intervals_foreign acc_phi_new_eqs =
     IContainer.fold_of_pervasives_map_fold Var.Map.fold intervals_foreign ~init:acc_phi_new_eqs
       ~f:(fun (acc_f, ((phi, _) as phi_new_eqs)) (v_foreign, interval_foreign) ->
@@ -614,16 +765,18 @@ let and_fold_subst_variables_phi ?keep_out_of_range (phi0, new_eqs) ~up_to_f:phi
   in
   let and_atoms atoms_foreign acc_phi_new_eqs =
     IContainer.fold_of_pervasives_set_fold Atom.Set.fold atoms_foreign ~init:acc_phi_new_eqs
-      ~f:(fun (acc_f, phi_new_eqs) atom_foreign ->
-        let acc_f, atom = Atom.fold_subst_variables atom_foreign ~init:acc_f ~f_subst in
-        match (atom, Formula.Normalizer.and_atom atom phi_new_eqs) with
-        | Atom.Equal (IsInt _, _), Unsat unsat_info
-          when Option.for_all keep_out_of_range ~f:(fun keep -> keep ~phi_foreign atom_foreign) ->
-            (* the range does not hold of the caller's value and the call happens *)
-            SatUnsat.log_unsat unsat_info ;
-            (acc_f, phi_new_eqs)
-        | _, normalized ->
-            (acc_f, sat_value_exn normalized) )
+      ~f:(fun ((acc_f, phi_new_eqs) as acc) atom_foreign ->
+        if mentions_any skipped_values atom_foreign then acc
+        else
+          let acc_f, atom = Atom.fold_subst_variables atom_foreign ~init:acc_f ~f_subst in
+          match (atom, Formula.Normalizer.and_atom atom phi_new_eqs) with
+          | Atom.Equal (IsInt _, _), Unsat unsat_info
+            when Option.for_all keep_out_of_range ~f:(fun keep -> keep ~phi_foreign atom_foreign) ->
+              (* the range does not hold of the caller's value and the call happens *)
+              SatUnsat.log_unsat unsat_info ;
+              (acc_f, phi_new_eqs)
+          | _, normalized ->
+              (acc_f, sat_value_exn normalized) )
   in
   let and_ phi_foreign acc phi =
     try
@@ -643,17 +796,18 @@ let and_fold_subst_variables_phi ?keep_out_of_range (phi0, new_eqs) ~up_to_f:phi
 
 
 (** translate each variable in [formula_foreign] according to [f] then incorporate each fact into
-    [formula0]; [caller] is as in [caller_range_check] *)
-let and_fold_subst_variables ~caller formula0 ~up_to_f:formula_foreign ~init ~f =
-  let keep_out_of_range = caller_range_check ~caller formula_foreign.phi in
+    [formula0], except the results of skipped calls and the facts on them; [keep_out_of_range] is
+    from [caller_range_check] *)
+let and_fold_subst_variables ~keep_out_of_range formula0 ~up_to_f:formula_foreign ~init ~f =
+  let skip = is_skipped_call_result in
   let* acc, phi_no_prunes, new_eqs =
-    and_fold_subst_variables_phi ~keep_out_of_range
+    and_fold_subst_variables_phi ~keep_out_of_range ~skip_their_facts:true ~skip
       (formula0.phi_no_prunes, RevList.empty)
       ~up_to_f:formula_foreign.phi_no_prunes ~init ~f
   in
   let+ acc, phi, new_eqs =
-    and_fold_subst_variables_phi ~keep_out_of_range (formula0.phi, new_eqs)
-      ~up_to_f:formula_foreign.phi ~init:acc ~f
+    and_fold_subst_variables_phi ~keep_out_of_range ~skip_their_facts:true ~skip
+      (formula0.phi, new_eqs) ~up_to_f:formula_foreign.phi ~init:acc ~f
   in
   (acc, {formula0 with phi; phi_no_prunes}, new_eqs)
 
@@ -1093,8 +1247,10 @@ end = struct
     try
       (* first add the "non-pruned" facts of [formula_foreign] *)
       let (), phi, _new_eqs =
-        and_fold_subst_variables_phi (formula0.phi, RevList.empty)
-          ~up_to_f:formula_foreign.phi_no_prunes ~init:() ~f:(fun () v -> ((), subst v) )
+        and_fold_subst_variables_phi
+          ~skip:(fun t -> is_pre_application t || is_kept_application t)
+          (formula0.phi, RevList.empty) ~up_to_f:formula_foreign.phi_no_prunes ~init:()
+          ~f:(fun () v -> ((), subst v))
         |> sat_value_exn
       in
       (* try to imply each atom in the conditions *)
@@ -1226,18 +1382,129 @@ let subst_find_or_new ~default subst addr_callee =
       (subst, fst addr_hist_caller)
 
 
-let and_callee_formula ~default ~subst ~is_converted formula ~callee:formula_callee =
-  (* before the callee's conditions, which are its own tests, are added *)
-  let caller = (formula.phi, subst, is_converted) in
+type callee_import =
+  { callee: t
+  ; results: (Term.t * Var.t * phase) list Lazy.t
+        (** the results of the skipped calls of the callee's [phi], in term order *)
+  ; results_no_prunes: (Term.t * Var.t * phase) list Lazy.t
+        (** likewise of the callee's [phi_no_prunes] *)
+  ; keep_out_of_range: phi_foreign:Formula.t -> Atom.t -> bool  (** see [caller_range_check] *) }
+
+let callee_import ~is_converted ~classify_actuals ~subst formula ~callee =
+  let results_of phi = lazy (skipped_call_results_with_phases ~classify_actuals phi |> List.rev) in
+  let results = results_of callee.phi in
+  let later =
+    lazy
+      (List.fold (Lazy.force results) ~init:Term.Set.empty ~f:(fun later (t, _, phase) ->
+           match phase with `Entry -> later | `Current | `Dropped -> Term.Set.add t later ) )
+  in
+  (* the caller's state before the callee's conditions, which are its own tests, are added *)
+  let keep_out_of_range =
+    let keep =
+      lazy
+        (caller_range_check
+           ~caller:(formula.phi, subst, is_converted)
+           ~later:(Lazy.force later) callee.phi )
+    in
+    fun ~phi_foreign atom -> (Lazy.force keep) ~phi_foreign atom
+  in
+  {callee; results; results_no_prunes= results_of callee.phi_no_prunes; keep_out_of_range}
+
+
+let and_callee_formula ~default ~subst formula {callee= formula_callee; keep_out_of_range} =
   let* subst, formula, new_eqs =
     and_conditions_fold_subst_variables formula ~up_to_f:formula_callee
       ~f:(subst_find_or_new ~default) ~init:subst
   in
   let+ subst, formula, new_eqs' =
-    and_fold_subst_variables ~caller ~up_to_f:formula_callee ~f:(subst_find_or_new ~default)
-      ~init:subst formula
+    and_fold_subst_variables ~keep_out_of_range ~up_to_f:formula_callee
+      ~f:(subst_find_or_new ~default) ~init:subst formula
   in
   (subst, formula, RevList.append new_eqs' new_eqs)
+
+
+let and_callee_function_applications ~entry ~default ~subst formula
+    {callee= formula_callee; results; results_no_prunes; keep_out_of_range} =
+  let f_subst subst v =
+    let subst, v' = subst_find_or_new ~default subst v in
+    (subst, Term.VarSubst v')
+  in
+  let is_of_this_import (phase : phase) =
+    match phase with `Entry -> entry | `Current -> not entry | `Dropped -> false
+  in
+  let and_var_term v_callee t acc =
+    let* subst, phi, new_eqs = acc in
+    let subst, t = Term.fold_subst_variables t ~init:subst ~f_subst in
+    let subst, v = subst_find_or_new ~default subst v_callee in
+    let+ phi, new_eqs = Formula.Normalizer.and_var_term v t (phi, new_eqs) in
+    (subst, phi, new_eqs)
+  in
+  (* the facts on the results that [and_fold_subst_variables] left out, in its order: equalities
+     then atoms, after the results. Before them, an atom on a result would be rewritten on its
+     term, out of reach of the later facts about the result, and a result's argument given by such
+     an equality would be expanded in the application, unlike the same application imported from
+     another call. The facts on a result obtained after the callee's writes or of unknown phase
+     come with those results, after the writes. *)
+  let and_facts phi_callee results acc =
+    let entry_values, later_values =
+      List.fold results ~init:(Var.Set.empty, Var.Set.empty)
+        ~f:(fun (entry_values, later_values) (_, v, (phase : phase)) ->
+          match phase with
+          | `Entry ->
+              (Var.Set.add v entry_values, later_values)
+          | `Current | `Dropped ->
+              (entry_values, Var.Set.add v later_values) )
+    in
+    let is_of_this_import mentions =
+      if entry then mentions entry_values && not (mentions later_values) else mentions later_values
+    in
+    if Var.Set.is_empty (if entry then entry_values else later_values) then acc
+    else
+      Formula.term_eqs_fold
+        (fun t_callee v_callee acc ->
+          if is_of_this_import (fun vars -> is_term_eq_on vars t_callee v_callee) then
+            and_var_term v_callee t_callee acc
+          else acc )
+        phi_callee acc
+      |> Atom.Set.fold
+           (fun atom_callee acc ->
+             if is_of_this_import (fun vars -> mentions_any vars atom_callee) then
+               let* subst, phi, new_eqs = acc in
+               let subst, atom = Atom.fold_subst_variables atom_callee ~init:subst ~f_subst in
+               match (atom, Formula.Normalizer.and_atom atom (phi, new_eqs)) with
+               | Atom.Equal (IsInt _, _), Unsat unsat_info
+                 when keep_out_of_range ~phi_foreign:phi_callee atom_callee ->
+                   (* as in [and_fold_subst_variables_phi] *)
+                   SatUnsat.log_unsat unsat_info ;
+                   Sat (subst, phi, new_eqs)
+               | _, normalized ->
+                   let+ phi, new_eqs = normalized in
+                   (subst, phi, new_eqs)
+             else acc )
+           phi_callee.Formula.atoms
+  in
+  let and_phi phi_callee results (subst, phi, new_eqs) =
+    let results = Lazy.force results in
+    List.fold results
+      ~init:(Sat (subst, phi, new_eqs))
+      ~f:(fun acc (t_callee, v_callee, phase) ->
+        if is_of_this_import phase then and_var_term v_callee (entry_form t_callee) acc else acc )
+    |> and_facts phi_callee results
+  in
+  (* as [and_fold_subst_variables]: [phi_no_prunes] first, then [phi] *)
+  let* subst, phi_no_prunes, new_eqs_no_prunes =
+    and_phi formula_callee.phi_no_prunes results_no_prunes
+      (subst, formula.phi_no_prunes, RevList.empty)
+  in
+  let* subst, phi, new_eqs =
+    and_phi formula_callee.phi results (subst, formula.phi, new_eqs_no_prunes)
+  in
+  if phys_equal phi formula.phi && phys_equal phi_no_prunes formula.phi_no_prunes then
+    Sat (subst, formula, new_eqs)
+  else
+    let* phi_no_prunes = Intervals.incorporate_new_eqs new_eqs_no_prunes phi_no_prunes in
+    let+ phi = Intervals.incorporate_new_eqs new_eqs phi in
+    (subst, {formula with phi; phi_no_prunes}, new_eqs)
 
 
 let fold_variables {conditions; phi} ~init ~f =
@@ -1377,6 +1644,54 @@ let forget_function_applications_equal_to v formula =
       formula.phi formula.phi
   in
   if phys_equal phi formula.phi then formula else {formula with phi}
+
+
+let memo_actuals {phi} =
+  (* the entry-state results, higher order, are not current results: not visited *)
+  Formula.term_eqs_fold_function_applications ~only:`FirstOrder
+    (fun (t : Term.t) _ vars ->
+      match t with
+      | FunctionApplication {f; actuals} when is_skipped_call_symbol f ->
+          fold_actuals_variables phi actuals ~init:vars ~f:(Fn.flip Var.Set.add)
+      | _ ->
+          vars )
+    phi Var.Set.empty
+
+
+let forget_function_applications_with_actual ?(keep_current = false) ?(keep_pre = fun _ -> false)
+    formula ~f:is_written =
+  let forget phi =
+    Formula.term_eqs_fold_function_applications ~only:`FirstOrder
+      (fun (t : Term.t) v phi' ->
+        match t with
+        | FunctionApplication {f= g; actuals} when is_skipped_call_symbol g ->
+            let vars = fold_actuals_variables phi actuals ~init:[] ~f:(fun vars x -> x :: vars) in
+            if List.exists vars ~f:is_written then
+              let t_kept = Term.FunctionApplication {f= kept_symbol g; actuals} in
+              let phi' =
+                match Formula.get_term_eq phi' t_kept with
+                | None when keep_current ->
+                    Formula.add_term_eq t_kept v phi' |> fst
+                | Some _ when keep_current ->
+                    phi'
+                | None ->
+                    Formula.remove_term_eq t v phi'
+                | Some v_kept ->
+                    Formula.remove_term_eq t v phi' |> Formula.remove_term_eq t_kept v_kept
+              in
+              let t_pre = Term.FunctionApplication {f= pre_symbol g; actuals} in
+              if Option.is_none (Formula.get_term_eq phi' t_pre) && keep_pre vars then
+                Formula.add_term_eq t_pre v phi' |> fst
+              else phi'
+            else phi'
+        | _ ->
+            phi' )
+      phi phi
+  in
+  let formula' = map_phi formula forget in
+  if phys_equal formula'.phi formula.phi && phys_equal formula'.phi_no_prunes formula.phi_no_prunes
+  then formula
+  else formula'
 
 
 (* This relies on the idea that two formulas for the same procedure must be different only because

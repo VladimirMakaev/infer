@@ -2706,6 +2706,160 @@ let filter_for_summary proc_name location astate0 =
   , new_eqs )
 
 
+let is_object_rewrite_procname proc_name =
+  Procname.is_constructor proc_name || Procname.is_destructor proc_name
+  || Option.exists (IR.Attributes.load proc_name) ~f:(fun attrs ->
+      attrs.ProcAttributes.is_cpp_copy_assignment )
+
+
+(* the storage of an object: its subobjects, neither what its pointers point to nor what the fields
+   of Pulse's models lead to, which can be the cells of other objects *)
+let is_storage_access (access : BaseMemory.Access.t) =
+  match access with
+  | FieldAccess field ->
+      not (Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class)
+  | ArrayAccess _ ->
+      true
+  | Dereference ->
+      false
+
+
+let reachable_storage_from astate addresses =
+  reachable_addresses_from ~edge_filter:is_storage_access
+    (Seq.map (CanonValue.canon' astate) addresses)
+    astate `Post
+  |> CanonValue.downcast_set
+
+
+let is_rewritten_for_callers attrs =
+  Attributes.is_object_rewritten attrs
+  || Attributes.is_cpp_lifetime_begun attrs
+  || Option.is_some (Attributes.get_contents_overwritten attrs)
+  || Option.is_some (Attributes.get_unknown_effect attrs)
+     && Option.is_some (Attributes.get_written_to attrs)
+
+
+(** whether the storage of [addresses] holds the same values as at the start of the procedure, as
+    the procedure's callers see writes: a cell is written when [is_rewritten_for_callers] holds of
+    it, or when it is [WrittenTo] and one of its edges, but those of Pulse's models, holds another
+    value than in the pre. An unknown call that has a const version changes edges without
+    [WrittenTo]: callers keep their results of skipped calls there. *)
+let is_unmodified_since_pre astate addresses =
+  let pre_heap = (astate.pre :> base_domain).heap in
+  let post = (astate.post :> base_domain) in
+  let is_model_field (access : BaseMemory.Access.t) =
+    match access with
+    | FieldAccess field ->
+        Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class
+    | ArrayAccess _ | Dereference ->
+        false
+  in
+  let stores_new_value addr attrs =
+    Option.is_some (Attributes.get_written_to attrs)
+    &&
+    let edges_pre =
+      BaseMemory.find_opt addr pre_heap |> Option.value ~default:BaseMemory.Edges.empty
+    in
+    BaseMemory.find_opt addr post.heap
+    |> Option.exists ~f:(fun edges_post ->
+        BaseMemory.Edges.exists edges_post ~f:(fun (access, (value, _)) ->
+            (not (is_model_field access))
+            && BaseMemory.Edges.find_opt access edges_pre
+               |> Option.for_all ~f:(fun (value_pre, _) ->
+                   not
+                     (CanonValue.equal (CanonValue.canon astate value)
+                        (CanonValue.canon astate value_pre) ) ) ) )
+  in
+  let is_written addr =
+    BaseAddressAttributes.find_opt addr post.attrs
+    |> Option.exists ~f:(fun attrs -> is_rewritten_for_callers attrs || stores_new_value addr attrs)
+  in
+  (* the states of a loop being inferred stand for any iteration, after the writes of the previous
+     ones *)
+  Procdesc.IdMap.is_empty astate.loop_invariant_under_inference
+  && GraphVisit.fold_from_addresses ~edge_filter:is_storage_access addresses astate `Post ~init:()
+       ~already_visited:CanonValue.Set.empty
+       ~f:(fun () addr _ -> if is_written addr then Stop false else Continue ())
+       ~finish:(fun () -> true)
+     |> snd
+
+
+(** the arguments of the results of skipped calls whose storage contains one of the cells [written],
+    if any *)
+let memo_actuals_on_storage ~(written : AbstractValue.Set.t Lazy.t) astate =
+  (* other languages: skipped calls do not read the storage of their arguments, or not in a way
+     Pulse models *)
+  if not (Language.curr_language_is Clang) then None
+  else
+    let actuals = Formula.memo_actuals astate.path_condition in
+    if AbstractValue.Set.is_empty actuals then None
+    else
+      let written =
+        AbstractValue.Set.fold
+          (fun v written -> CanonValue.Set.add (CanonValue.canon' astate v) written)
+          (Lazy.force written) CanonValue.Set.empty
+      in
+      if CanonValue.Set.is_empty written then None
+      else
+        let reaches_written actuals =
+          GraphVisit.fold_from_addresses ~edge_filter:is_storage_access
+            (Seq.map (CanonValue.canon' astate) actuals)
+            astate `Post ~init:() ~already_visited:CanonValue.Set.empty
+            ~f:(fun () addr _ -> if CanonValue.Set.mem addr written then Stop true else Continue ())
+            ~finish:(fun () -> false)
+          |> snd
+        in
+        (* most writes are unrelated to skipped calls: check all the actuals at once first *)
+        if not (reaches_written (AbstractValue.Set.to_seq actuals)) then None
+        else
+          Some
+            (AbstractValue.Set.filter (fun actual -> reaches_written (Seq.return actual)) actuals)
+
+
+let keep_pre astate vars =
+  is_unmodified_since_pre astate (Stdlib.List.to_seq vars |> Seq.map (CanonValue.canon' astate))
+
+
+let forget_pure_calls_on_storage ~written astate =
+  match memo_actuals_on_storage ~written astate with
+  | None ->
+      astate
+  | Some stale ->
+      let path_condition =
+        Formula.forget_function_applications_with_actual astate.path_condition
+          ~f:(fun v -> AbstractValue.Set.mem v stale)
+          ~keep_pre:(keep_pre astate)
+      in
+      if phys_equal path_condition astate.path_condition then astate
+      else (
+        L.d_printfln "forgetting the results of skipped calls on %a" AbstractValue.Set.pp stale ;
+        {astate with path_condition} )
+
+
+let record_entry_results_on_storage ~written astate =
+  match memo_actuals_on_storage ~written astate with
+  | None ->
+      astate
+  | Some on_storage ->
+      let path_condition =
+        Formula.forget_function_applications_with_actual ~keep_current:true astate.path_condition
+          ~f:(fun v -> AbstractValue.Set.mem v on_storage)
+          ~keep_pre:(keep_pre astate)
+      in
+      if phys_equal path_condition astate.path_condition then astate
+      else {astate with path_condition}
+
+
+let rewrite_object ~before addr astate =
+  forget_pure_calls_on_storage astate
+    ~written:(lazy (reachable_storage_from before (Seq.return addr)))
+  |> fun astate -> SafeAttributes.add_one (CanonValue.canon' astate addr) ObjectRewritten astate
+
+
+let storage_is_unmodified_since_pre astate v =
+  is_unmodified_since_pre astate (Seq.return (CanonValue.canon' astate v))
+
+
 let should_havoc_if_unknown () =
   match Language.get_language () with
   | Java
@@ -2931,6 +3085,9 @@ let find_post_cell_opt addr astate =
 
 
 let set_post_cell {PathContext.timestamp} (addr, history) (edges, attr_set) location astate =
+  let astate =
+    forget_pure_calls_on_storage ~written:(lazy (AbstractValue.Set.singleton addr)) astate
+  in
   let astate = set_post_edges addr edges astate in
   let addr = CanonValue.canon' astate addr in
   SafeAttributes.map_post_attrs astate ~f:(fun attrs ->
@@ -3450,11 +3607,33 @@ end
 module Memory = struct
   include SafeMemory
 
+  (* the writes of the program and of the models that model them, unlike the bookkeeping of
+     [set_post_edges] *)
   let add_edge path orig_addr_hist access dest_addr_hist location astate =
-    SafeMemory.add_edge path
-      (CanonValue.canon_fst' astate orig_addr_hist)
-      (CanonValue.canon_access astate access)
-      dest_addr_hist location astate
+    let ((addr, _) as addr_hist) = CanonValue.canon_fst' astate orig_addr_hist in
+    let access = CanonValue.canon_access astate access in
+    let written =
+      lazy
+        (let is_same_value () =
+           SafeMemory.find_edge_opt `Post addr access astate
+           |> Option.exists ~f:(fun (dest, _) ->
+               CanonValue.equal dest (CanonValue.canon' astate (fst dest_addr_hist)) )
+         in
+         let is_model_field =
+           match access with
+           | FieldAccess field ->
+               Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class
+           | ArrayAccess _ | Dereference ->
+               false
+         in
+         (* the value the cell holds already, or a field only the models see, changes nothing the
+            skipped calls can read *)
+         if is_model_field || is_same_value () then AbstractValue.Set.empty
+         else AbstractValue.Set.singleton (downcast addr) )
+    in
+    (* before the write: a result kept for callers must be the one of the state before it *)
+    forget_pure_calls_on_storage ~written astate
+    |> SafeMemory.add_edge path addr_hist access dest_addr_hist location
 
 
   let eval_edge addr_hist access astate =

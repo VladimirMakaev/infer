@@ -28,7 +28,14 @@ let to_internal_size_deref path mode location value astate =
   PulseOperations.eval_access path mode location pointer Dereference astate
 
 
+(* The size is what the collection's observers see of its model, behind a model field that the
+   storage of the collection leaves out (see [AbductiveDomain.reachable_storage_from]): a change of
+   it is a change of the collection, unlike the other model fields, which keep track of the
+   elements and of iterators. *)
+let changes_size this astate = AbductiveDomain.rewrite_object ~before:astate (fst this) astate
+
 let assign_size_constant path location this ~constant ~desc astate =
+  let astate = changes_size this astate in
   let value = (AbstractValue.mk_fresh (), Hist.single_call path location desc) in
   let=* astate, size_pointer = to_internal_size path Read location this astate in
   let=* astate = PulseOperations.write_deref path location ~ref:size_pointer ~obj:value astate in
@@ -36,6 +43,7 @@ let assign_size_constant path location this ~constant ~desc astate =
 
 
 let assign_size path location this (size, size_hist) ~desc astate =
+  let astate = changes_size this astate in
   let* astate, size_pointer = to_internal_size path Read location this astate in
   PulseOperations.write_deref path location ~ref:size_pointer
     ~obj:(size, Hist.add_call path location desc size_hist)
@@ -68,6 +76,7 @@ let eval_pointer_to_last_element path location collection astate =
 
 
 let binop_size path location this ~desc binop astate =
+  let astate = changes_size this astate in
   let new_size = AbstractValue.mk_fresh () in
   let=* astate, (size_addr, hist) = to_internal_size path Read location this astate in
   let=* astate, (size_value, _) = to_internal_size_deref path Read location this astate in

@@ -362,6 +362,10 @@ module Attribute = struct
       (* Stored or passed through an integer conversion that Pulse evaluates as the identity, so
          the value may be outside the range of the type it is read with. Post-only, payload-free;
          appended to preserve existing ranks. *)
+    | ObjectRewritten
+      (* The object at this address was rebuilt or changed by an operation that is not a store:
+         an unknown constructor, destructor or assignment of the object, or a model's change of
+         its state. Post-only, payload-free; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -483,6 +487,8 @@ module Attribute = struct
         F.pp_print_string f "CppDeleteMayKeepStorage"
     | ConvertedInteger ->
         F.pp_print_string f "ConvertedInteger"
+    | ObjectRewritten ->
+        F.pp_print_string f "ObjectRewritten"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -625,6 +631,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | ObjectRewritten
     | AddressOfCppTemporary _
     | AddressOfStackVariable _
     | AlwaysReachable
@@ -688,6 +695,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | ObjectRewritten
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -746,6 +754,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | ObjectRewritten
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -891,6 +900,7 @@ module Attribute = struct
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
       | ConvertedInteger
+      | ObjectRewritten
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -1018,6 +1028,7 @@ module Attribute = struct
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
       | ConvertedInteger
+      | ObjectRewritten
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1394,6 +1405,10 @@ module Attributes = struct
 
   let is_converted_integer attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.convertedinteger.rank)
+
+
+  let is_object_rewritten attrs =
+    Option.is_some (Set.find_rank attrs Attribute.Variants.objectrewritten.rank)
 
 
   let get_allocation =

@@ -247,6 +247,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CppDeleteMayKeepStorage
   (* the value may be outside its range if it was converted on one of the two paths *)
   | ConvertedInteger
+  (* the object may have been rebuilt on one of the two paths *)
+  | ObjectRewritten
   | DerivedFrom _
   | InReportedRetainCycle
   | LastLookup _
@@ -303,6 +305,7 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   | InReportedRetainCycle, InReportedRetainCycle
   | Initialized, Initialized
   | JavaResourceReleased, JavaResourceReleased
+  | ObjectRewritten, ObjectRewritten
   | StdMoved, StdMoved
   | StdVectorReserve, StdVectorReserve ->
       Some attr1

@@ -237,6 +237,9 @@ module Unsafe : sig
 
   val term_eqs_fold : (Term.t -> Var.t -> 'acc -> 'acc) -> t -> 'acc -> 'acc
 
+  val term_eqs_fold_function_applications :
+    ?only:[`FirstOrder | `HigherOrder] -> (Term.t -> Var.t -> 'acc -> 'acc) -> t -> 'acc -> 'acc
+
   val term_eqs_iter : (Term.t -> Var.t -> unit) -> t -> unit
 
   val term_eqs_exists : (Term.t -> Var.t -> bool) -> t -> bool
@@ -403,6 +406,52 @@ end = struct
 
   let term_eqs_fold f phi init =
     Term.VarMap.fold (fun t x acc -> f t (get_repr_as_var phi x) acc) phi.term_eqs init
+
+
+  let term_eqs_fold_function_applications ?only f phi init =
+    (* terms are compared on their constructors first, then on their fields in order, so the
+       function applications are contiguous in [term_eqs], and so are those among them whose
+       function is itself an application, between those whose function is a constant, a variable or
+       a procedure name and the others: fold on the ranges rather than go through all the terms,
+       which can be many (eg one per integer constant) *)
+    let is_application (t : Term.t) = match t with FunctionApplication _ -> true | _ -> false in
+    let is_higher_order (t : Term.t) =
+      match t with FunctionApplication {f= FunctionApplication _} -> true | _ -> false
+    in
+    let is_first_order t = is_application t && not (is_higher_order t) in
+    let first_application = Term.FunctionApplication {f= Term.zero; actuals= []} in
+    let first_higher_order = Term.FunctionApplication {f= first_application; actuals= []} in
+    (* [from] holds of the first term of the range and of all the terms after it *)
+    let fold_range ~from ~in_range acc =
+      match Term.VarMap.find_first_opt from phi.term_eqs with
+      | None ->
+          acc
+      | Some (first, _) ->
+          Term.VarMap.to_seq_from first phi.term_eqs
+          |> Seq.take_while (fun (t, _) -> in_range t)
+          |> Seq.fold_left (fun acc (t, x) -> f t (get_repr_as_var phi x) acc) acc
+    in
+    let after bound t = Term.compare t bound > 0 in
+    match only with
+    | None ->
+        fold_range
+          ~from:(fun t -> is_application t || after first_application t)
+          ~in_range:is_application init
+    | Some `HigherOrder ->
+        fold_range
+          ~from:(fun t -> is_higher_order t || after first_higher_order t)
+          ~in_range:is_higher_order init
+    | Some `FirstOrder ->
+        (* before the higher-order ones, then after them *)
+        fold_range
+          ~from:(fun t -> is_first_order t || after first_application t)
+          ~in_range:(fun t -> is_first_order t && not (after first_higher_order t))
+          init
+        |> fold_range
+             ~from:(fun t ->
+               if is_application t then is_first_order t && after first_higher_order t
+               else after first_application t )
+             ~in_range:is_first_order
 
 
   let term_eqs_iter f phi = Term.VarMap.iter (fun t x -> f t (get_repr_as_var phi x)) phi.term_eqs

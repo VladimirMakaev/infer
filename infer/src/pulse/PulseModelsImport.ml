@@ -482,6 +482,10 @@ module Basic = struct
         ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
         seeds astate `Post
     in
+    (* the new object may answer the calls on the old one differently; forgotten on the state before
+       this lifetime begins, which tells whether a result is still the one of the start of the
+       procedure *)
+    let astate = AbductiveDomain.forget_pure_calls_on_storage ~written:(lazy storage) astate in
     AbstractValue.Set.fold
       (fun address astate -> AddressAttributes.begin_cpp_lifetime address astate)
       storage astate

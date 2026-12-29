@@ -493,6 +493,47 @@ val forget_function_applications_equal_to : AbstractValue.t -> t -> t
     the caller releases the value, eg by freeing it or closing it, later calls can return it again
     as a new resource *)
 
+val is_object_rewrite_procname : Procname.t -> bool
+(** constructors, destructors and copy assignments: they rewrite the object they are called on *)
+
+val is_rewritten_for_callers : Attributes.t -> bool
+(** the attributes of a cell of a procedure's post make it written for the procedure's callers,
+    whatever its edges: its object was rebuilt (a new lifetime, overwritten contents, an unknown
+    constructor, destructor or assignment of it, a model's change of it) or an unknown call wrote it
+    ([UnknownEffect] with [WrittenTo]). The other arguments of an unknown constructor, destructor or
+    assignment and the object of a call that has a const version have [UnknownEffect] alone: callers
+    keep their results of skipped calls on them. *)
+
+val reachable_storage_from : t -> AbstractValue.t Seq.t -> AbstractValue.Set.t
+(** the storage of objects: their addresses and what their field and array edges reach, neither what
+    their pointers point to nor what the fields of Pulse's models lead to *)
+
+val forget_pure_calls_on_storage : written:AbstractValue.Set.t Lazy.t -> t -> t
+(** an executed write changes the cells [written]: forget the earlier results of the skipped calls
+    whose arguments' storage (see {!reachable_storage_from}) contains one of them, since the same
+    calls may now return something else. [written] is computed only when there are such results, and
+    only for C-family languages. A result obtained in the state at the start of the procedure, whose
+    storage nothing has rewritten since, is kept for callers, see
+    {!Formula.forget_function_applications_with_actual}. [Memory.add_edge] and [set_post_cell] call
+    it for the cell they write. *)
+
+val record_entry_results_on_storage : written:AbstractValue.Set.t Lazy.t -> t -> t
+(** for an unknown call that writes the cells [written], which keeps the results of skipped calls on
+    them but which callers take for a write: tag those results so that callers do not take them as
+    current, and record them also as obtained in the state at the start of the procedure, when
+    nothing has written their storage since for callers, so that callers can use them in their own
+    current state (see {!Formula.forget_function_applications_with_actual} with [keep_current]) *)
+
+val rewrite_object : before:t -> AbstractValue.t -> t -> t
+(** the object at the address is rebuilt or changed by something that is not a store: forget the
+    results of skipped calls on its whole storage in [before] and mark it [ObjectRewritten] for
+    callers *)
+
+val storage_is_unmodified_since_pre : t -> AbstractValue.t -> bool
+(** the storage of the value holds what it held at the start of the procedure as callers see writes:
+    no cell of it is rewritten for them (see {!is_rewritten_for_callers}), nor [WrittenTo] with an
+    edge, but those of Pulse's models, holding a new value *)
+
 val get_loop_invariant_under_inference :
   Procdesc.Node.id -> t -> loop_invariant_under_inference option
 

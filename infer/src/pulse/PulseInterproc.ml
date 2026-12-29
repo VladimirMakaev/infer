@@ -867,22 +867,164 @@ let materialize_pre_for_globals path call_state =
         ~addr_hist_caller path call_state )
 
 
-let conjoin_callee_arith callee_path_condition call_state =
-  L.d_printfln "applying callee path condition: (%a)[%a]" Formula.pp callee_path_condition
-    pp_to_caller_subst call_state.subst ;
+(** the path condition of the callee for the caller's current state. A result of a skipped call of
+    the callee holds in the state at its start, which is the caller's current state, when the callee
+    did not write the storage of its arguments as [forget_pure_calls_written_by_callee] sees writes:
+    the caller forgets nothing there. One that the callee kept across an unknown call that wrote its
+    storage, which the callee assumes changes nothing but which the caller takes for a write, is not
+    imported as a current result (see {!Formula.callee_import}). Other languages forget nothing:
+    their callee results all hold at the start, as before writes were taken into account. *)
+let callee_import callee_path_condition call_state =
   let is_converted v =
     AddressAttributes.find_opt `Post v call_state.astate
     |> Option.exists ~f:Attributes.is_converted_integer
   in
+  let callee = (call_state.callee_summary :> AbductiveDomain.t) in
+  let classify_actuals vars =
+    if
+      (not (Language.curr_language_is Clang))
+      || List.for_all vars ~f:(AbductiveDomain.storage_is_unmodified_since_pre callee)
+    then `Entry
+    else `Current
+  in
+  Formula.callee_import ~is_converted ~classify_actuals
+    ~subst:(raw_map_of_to_caller_subst call_state.subst)
+    call_state.astate.path_condition ~callee:callee_path_condition
+
+
+let conjoin_callee_arith callee_path_condition callee_import call_state =
+  L.d_printfln "applying callee path condition: (%a)[%a]" Formula.pp callee_path_condition
+    pp_to_caller_subst call_state.subst ;
   let subst, path_condition, new_eqs =
     Formula.and_callee_formula ~default:ValueHistory.epoch
       ~subst:(raw_map_of_to_caller_subst call_state.subst)
-      ~is_converted call_state.astate.path_condition ~callee:callee_path_condition
+      call_state.astate.path_condition callee_import
     |> raise_if_unsat
   in
   let astate = AbductiveDomain.set_path_condition path_condition call_state.astate in
   let call_state = {call_state with astate; subst= to_caller_subst_of_raw_map subst} in
   incorporate_new_eqs new_eqs call_state |> raise_if_unsat
+
+
+(** the results of the skipped calls of the callee; with [entry], those that hold in its state at
+    the start, which is the current state of the caller *)
+let conjoin_callee_function_applications ~entry callee_import call_state =
+  let subst, path_condition, new_eqs =
+    Formula.and_callee_function_applications ~entry ~default:ValueHistory.epoch
+      ~subst:(raw_map_of_to_caller_subst call_state.subst)
+      call_state.astate.path_condition callee_import
+    |> raise_if_unsat
+  in
+  if phys_equal path_condition call_state.astate.path_condition then Ok call_state
+  else
+    let astate = AbductiveDomain.set_path_condition path_condition call_state.astate in
+    let call_state = {call_state with astate; subst= to_caller_subst_of_raw_map subst} in
+    incorporate_new_eqs new_eqs call_state |> raise_if_unsat
+
+
+(** Forget the caller's results of skipped calls on the storage that the callee changed: the whole
+    old storage of the objects it rewrote (a new lifetime, overwritten contents, an unknown
+    constructor, destructor or assignment of the object, a model's change of it, or an unknown call
+    that wrote it), and the cells it stored a new value into. This comes after
+    [conjoin_callee_function_applications ~entry:true], once the pre is materialized, array elements
+    included, and before the callee's current results, which it obtained after its writes. *)
+let forget_pure_calls_written_by_callee call_state =
+  let written =
+    lazy
+      (let {BaseDomain.heap= callee_post_heap; attrs= callee_attrs} = call_state.callee_post in
+       let callee_pre_heap = call_state.callee_pre.BaseDomain.heap in
+       let is_model_field (access : Access.t) =
+         match access with
+         | FieldAccess field ->
+             Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class
+         | ArrayAccess _ | Dereference ->
+             false
+       in
+       (* the caller value of a cell of the callee's pre, as its heap was materialized *)
+       let heap_caller_value addr_callee =
+         if AddressSet.mem addr_callee call_state.visited then
+           to_caller_value call_state addr_callee |> Option.map ~f:fst
+         else None
+       in
+       (* the caller's cell already holds the value that the callee stores into it *)
+       let caller_holds addr_callee (access : Access.t) value_post =
+         match access with
+         | ArrayAccess _ ->
+             false
+         | FieldAccess _ | Dereference -> (
+           match (heap_caller_value addr_callee, to_caller_value call_state value_post) with
+           | Some addr_caller, Some (value_caller, _) ->
+               Memory.find_edge_opt addr_caller access call_state.astate
+               |> Option.exists ~f:(fun (value_old, _) ->
+                   AbductiveDomain.CanonValue.equal
+                     (AbductiveDomain.CanonValue.canon' call_state.astate value_old)
+                     (AbductiveDomain.CanonValue.canon' call_state.astate value_caller) )
+           | _ ->
+               false )
+       in
+       (* [WrittenTo] also marks a store of the value the cell held, in the callee or in the
+          caller: compare the edges, then the values *)
+       let stores_new_value addr_callee attrs =
+         Option.is_some (Attributes.get_written_to attrs)
+         && UnsafeMemory.find_opt addr_callee callee_post_heap
+            |> Option.exists ~f:(fun edges_post ->
+                let edges_pre =
+                  UnsafeMemory.find_opt addr_callee callee_pre_heap
+                  |> Option.value ~default:UnsafeMemory.Edges.empty
+                in
+                UnsafeMemory.Edges.exists edges_post ~f:(fun (access, (value_post, _)) ->
+                    (not (is_model_field access))
+                    && UnsafeMemory.Edges.find_opt access edges_pre
+                       |> Option.for_all ~f:(fun (value_pre, _) ->
+                           not (AbstractValue.equal value_pre value_post) )
+                    && not (caller_holds addr_callee access value_post) ) )
+       in
+       (* a cell that the callee created has no caller value yet, its owners along field and array
+          edges may *)
+       let owners =
+         lazy
+           (UnsafeMemory.fold
+              (fun src edges owners ->
+                UnsafeMemory.Edges.fold edges ~init:owners ~f:(fun owners (access, (dest, _)) ->
+                    match (access : Access.t) with
+                    | (FieldAccess _ | ArrayAccess _) when not (is_model_field access) ->
+                        AddressMap.update dest
+                          (fun srcs -> Some (src :: Option.value srcs ~default:[]))
+                          owners
+                    | FieldAccess _ | ArrayAccess _ | Dereference ->
+                        owners ) )
+              callee_post_heap AddressMap.empty )
+       in
+       let rec add_caller_values addr_callee ((visited, written) as acc) =
+         if AddressSet.mem addr_callee visited then acc
+         else
+           let visited = AddressSet.add addr_callee visited in
+           match heap_caller_value addr_callee with
+           | Some addr_caller ->
+               (visited, AddressSet.add addr_caller written)
+           | None ->
+               AddressMap.find_opt addr_callee (Lazy.force owners)
+               |> Option.value ~default:[]
+               |> List.fold ~init:(visited, written) ~f:(fun acc owner ->
+                   add_caller_values owner acc )
+       in
+       UnsafeAttributes.fold
+         (fun addr_callee attrs written ->
+           if AbductiveDomain.is_rewritten_for_callers attrs then
+             match heap_caller_value addr_callee with
+             | Some addr_caller ->
+                 (* what the caller reaches of the old object, the callee's pre may not *)
+                 AbductiveDomain.reachable_storage_from call_state.astate (Seq.return addr_caller)
+                 |> AddressSet.union written
+             | None ->
+                 add_caller_values addr_callee (AddressSet.empty, written) |> snd
+           else if stores_new_value addr_callee attrs then
+             add_caller_values addr_callee (AddressSet.empty, written) |> snd
+           else written )
+         callee_attrs AddressSet.empty )
+  in
+  let astate = AbductiveDomain.forget_pure_calls_on_storage ~written call_state.astate in
+  if phys_equal astate call_state.astate then call_state else {call_state with astate}
 
 
 let caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attrs =
@@ -1014,16 +1156,28 @@ let forget_must_be_initialized_below_unknown_effects call_state =
 
 let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call pre" ())) ;
+  let callee_path_condition =
+    AbductiveDomain.Summary.get_path_condition call_state.callee_summary
+  in
   let r =
     (* first make as large a mapping as we can between callee values and caller values... *)
     materialize_pre_for_parameters ~formals ~actuals call_state
     >>= materialize_pre_for_captured_vars ~captured_formals ~captured_actuals
     >>= materialize_pre_for_globals path
-    >>=
+    >>= fun call_state ->
+    let callee_import = callee_import callee_path_condition call_state in
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
-    conjoin_callee_arith (AbductiveDomain.Summary.get_path_condition call_state.callee_summary)
-    >>= materialize_pre_from_array_indices >>| forget_must_be_initialized_below_unknown_effects
+    conjoin_callee_arith callee_path_condition callee_import call_state
+    (* the results of the skipped calls of the callee that hold in its state at the start hold in
+       the caller's current state, and may give the indices of the array elements of the pre *)
+    >>= conjoin_callee_function_applications ~entry:true callee_import
+    >>= materialize_pre_from_array_indices
+    (* once all the pre is mapped, array elements included, the callee's writes, then the results
+       it obtained after them *)
+    >>| forget_pure_calls_written_by_callee
+    >>= conjoin_callee_function_applications ~entry:false callee_import
+    >>| forget_must_be_initialized_below_unknown_effects
     >>| fun call_state -> add_attributes `Pre path call_state.callee_pre.attrs call_state
   in
   PerfEvent.(log (fun logger -> log_end_event logger ())) ;

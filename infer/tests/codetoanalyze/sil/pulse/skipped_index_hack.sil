@@ -1,0 +1,58 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+// an array element given by the result of a skipped call in a callee
+
+.source_language = "hack"
+
+type SkipIdxH = { data: *SkipIdxH }
+
+declare skipped_index_hack_slot(*SkipIdxH) : int
+
+define skipped_index_hack_read(idx: *SkipIdxH, cells: *(*SkipIdxH)[]) : int {
+  #entry:
+    n0: *SkipIdxH = load &idx
+    n1 = skipped_index_hack_slot(n0)
+    n2: *(*SkipIdxH)[] = load &cells
+    n3: *SkipIdxH = load n2[n1]
+    n4: *SkipIdxH = load n3.SkipIdxH.data
+    ret 0
+}
+
+// the callee reads the element that the caller knows to be cells[1]
+define skipped_index_read_hack_bad(idx: *SkipIdxH, cells: *(*SkipIdxH)[]) : int {
+  #entry:
+    n0: *SkipIdxH = load &idx
+    n1 = skipped_index_hack_slot(n0)
+    n5 = __sil_eq(n1, 1)
+    jmp is_one, other
+  #other:
+    prune ! n5
+    ret 0
+  #is_one:
+    prune n5
+    n2: *(*SkipIdxH)[] = load &cells
+    store n2[1] <- null: *SkipIdxH
+    n6 = skipped_index_hack_read(n0, n2)
+    ret n6
+}
+
+// another element
+define skipped_index_other_element_hack_ok(idx: *SkipIdxH, cells: *(*SkipIdxH)[]) : int {
+  #entry:
+    n0: *SkipIdxH = load &idx
+    n1 = skipped_index_hack_slot(n0)
+    n5 = __sil_eq(n1, 0)
+    jmp is_zero, other
+  #other:
+    prune ! n5
+    ret 0
+  #is_zero:
+    prune n5
+    n2: *(*SkipIdxH)[] = load &cells
+    store n2[1] <- null: *SkipIdxH
+    n6 = skipped_index_hack_read(n0, n2)
+    ret n6
+}

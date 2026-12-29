@@ -203,16 +203,47 @@ val is_manifest : is_allocated:(Var.t -> bool) -> t -> bool
 val get_var_repr : t -> Var.t -> Var.t
 (** get the canonical representative for the variable according to the equality relation *)
 
+(** the path condition of a callee as conjoined to its caller's at a call *)
+type callee_import
+
+val callee_import :
+     is_converted:(Var.t -> bool)
+  -> classify_actuals:(Var.t list -> [`Entry | `Current])
+  -> subst:(Var.t * 'metadata) Var.Map.t
+  -> t
+  -> callee:t
+  -> callee_import
+(** the callee's path condition [callee] for the caller's [t], as [subst] maps the values of the
+    callee to the caller's so far. [is_converted] holds of the caller's values that went through an
+    integer conversion that Pulse evaluates as the identity: the callee's ranges do not hold of
+    them. A result [v = g(x1, ..., xN)] of a skipped call of the callee that it kept across an
+    unknown call that wrote its storage, [v = g@kept(x1, ..., xN)], is dropped: it may be from
+    before that call; another gets the phase that [classify_actuals] gives the variables of its
+    arguments: [`Entry] if it holds in the state at the start of the callee, which is the current
+    state of the caller, e.g. when the callee did not write the arguments' storage, [`Current] if it
+    holds after the callee's writes; [v = g@pre(x1, ..., xN)] is an [`Entry] result
+    [v = g(x1, ..., xN)]. *)
+
 val and_callee_formula :
      default:'metadata
   -> subst:(Var.t * 'metadata) Var.Map.t
-  -> is_converted:(Var.t -> bool)
   -> t
-  -> callee:t
+  -> callee_import
   -> ((Var.t * 'metadata) Var.Map.t * t * new_eqs) SatUnsat.t
-(** conjoin the path condition of the callee, translated by [subst], to the caller's; [is_converted]
-    holds of the caller's values that went through an integer conversion that Pulse evaluates as the
-    identity: the callee's ranges do not hold of them *)
+(** conjoin the path condition of the callee, translated by [subst], to the caller's but the results
+    of the callee's skipped calls and the facts on them, see {!and_callee_function_applications} *)
+
+val and_callee_function_applications :
+     entry:bool
+  -> default:'metadata
+  -> subst:(Var.t * 'metadata) Var.Map.t
+  -> t
+  -> callee_import
+  -> ((Var.t * 'metadata) Var.Map.t * t * new_eqs) SatUnsat.t
+(** conjoin the results of the skipped calls of the callee translated by [subst]: with [entry], its
+    [`Entry] results, without, its [`Current] ones; then the callee's other facts on these results,
+    those on dropped ones after the [`Current] ones. Callers conjoin the first before applying the
+    callee's writes and the second after. *)
 
 val implies_conditions_up_to :
      subst:Var.t Var.Map.t
@@ -246,5 +277,26 @@ val pp_formula_explained : (F.formatter -> Var.t -> unit) -> F.formatter -> t ->
 val forget_function_applications_equal_to : Var.t -> t -> t
 (** forget that [v] is the result of applying some unknown function to some arguments, so that
     applying the same function to the same arguments again does not yield [v] *)
+
+val end_of_collection_procname : Procname.t
+(** the function models apply to the backing array of a container to get its past-the-end value *)
+
+val hack_static_class_procname : Procname.t
+(** the function that models apply to a Hack value to get its class object *)
+
+val memo_actuals : t -> Var.Set.t
+(** the variables of the arguments of the results of skipped calls [v = g(x1, ..., xN)] in the
+    formula; the functions above are not skipped calls *)
+
+val forget_function_applications_with_actual :
+  ?keep_current:bool -> ?keep_pre:(Var.t list -> bool) -> t -> f:(Var.t -> bool) -> t
+(** forget the results of skipped calls [v = g(x1, ..., xN)] where [f] holds of a variable of some
+    [xi], so that the same call made again yields a new value. If [keep_pre] holds of the variables
+    of the [xi], meaning that the call was made on the state at the start of the procedure, record
+    [v = g@pre(x1, ..., xN)] instead, for callers to equate with their own results of [g]. With
+    [keep_current], for a write the procedure does not take for one (an unknown call), record
+    [v = g@pre(x1, ..., xN)] the same but keep [v = g(x1, ..., xN)], tagged
+    [v = g@kept(x1, ..., xN)] for callers, which take it for a write; forgetting the result forgets
+    its tag. Returns the formula itself when nothing changes. *)
 
 val join : t -> t -> t

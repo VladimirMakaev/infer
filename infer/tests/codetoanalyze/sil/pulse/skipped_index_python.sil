@@ -1,0 +1,58 @@
+// Copyright (c) Facebook, Inc. and its affiliates.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+
+// an array element given by the result of a skipped call in a callee
+
+.source_language = "python"
+
+type SkipIdxPy = { data: *SkipIdxPy }
+
+declare skipped_index.slot(*SkipIdxPy) : int
+
+define skipped_index.read(idx: *SkipIdxPy, cells: *(*SkipIdxPy)[]) : int {
+  #entry:
+    n0: *SkipIdxPy = load &idx
+    n1 = skipped_index.slot(n0)
+    n2: *(*SkipIdxPy)[] = load &cells
+    n3: *SkipIdxPy = load n2[n1]
+    n4: *SkipIdxPy = load n3.SkipIdxPy.data
+    ret 0
+}
+
+// the callee reads the element that the caller knows to be cells[1]
+define skipped_index.read_bad(idx: *SkipIdxPy, cells: *(*SkipIdxPy)[]) : int {
+  #entry:
+    n0: *SkipIdxPy = load &idx
+    n1 = skipped_index.slot(n0)
+    n5 = __sil_eq(n1, 1)
+    jmp is_one, other
+  #other:
+    prune ! n5
+    ret 0
+  #is_one:
+    prune n5
+    n2: *(*SkipIdxPy)[] = load &cells
+    store n2[1] <- null: *SkipIdxPy
+    n6 = skipped_index.read(n0, n2)
+    ret n6
+}
+
+// another element
+define skipped_index.other_element_ok(idx: *SkipIdxPy, cells: *(*SkipIdxPy)[]) : int {
+  #entry:
+    n0: *SkipIdxPy = load &idx
+    n1 = skipped_index.slot(n0)
+    n5 = __sil_eq(n1, 0)
+    jmp is_zero, other
+  #other:
+    prune ! n5
+    ret 0
+  #is_zero:
+    prune n5
+    n2: *(*SkipIdxPy)[] = load &cells
+    store n2[1] <- null: *SkipIdxPy
+    n6 = skipped_index.read(n0, n2)
+    ret n6
+}

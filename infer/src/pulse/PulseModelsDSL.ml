@@ -964,10 +964,7 @@ module Syntax = struct
 
 
   let register_class_object_for_value (aval, _) (class_object, _) : unit model_monad =
-    let f =
-      Formula.Procname
-        (Procname.make_hack ~class_name:None ~function_name:"hack_get_static_class" ~arity:(Some 1))
-    in
+    let f = Formula.Procname Formula.hack_static_class_procname in
     PulseArithmetic.and_equal (AbstractValueOperand class_object)
       (FunctionApplicationOperand {f; actuals= [aval]})
     |> exec_partial_command

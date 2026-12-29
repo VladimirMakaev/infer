@@ -272,6 +272,13 @@ type t =
           Pulse evaluates as the identity: it may be outside the range of the type it is then read
           with, so a callee's range fact about it that contradicts a call does not make the call
           infeasible. Post-only, payload-free. Appended to preserve existing ranks. *)
+  | ObjectRewritten
+      (** the object at this address was rebuilt or changed by an operation that is not a store: an
+          unknown constructor, destructor or assignment of the object, or a model's change of its
+          state, e.g. of the size of a [std::vector]. The results of skipped calls on its storage
+          may have changed, which callers have to know: the store of a new value says so with
+          [WrittenTo] and the edges, this says so for the others. Post-only, payload-free. Appended
+          to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -309,6 +316,8 @@ module Attributes : sig
   val is_cpp_delete_may_keep_storage : t -> bool
 
   val is_converted_integer : t -> bool
+
+  val is_object_rewritten : t -> bool
 
   val remove_allocation : t -> t
 

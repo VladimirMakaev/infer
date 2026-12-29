@@ -481,6 +481,34 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         fold_on_reachable_from_arg astate AddressAttributes.remove_allocation_attr
     | `ShouldHavoc ->
         is_pure := false ;
+        let is_object_rewrite =
+          Option.exists callee_pname_opt ~f:AbductiveDomain.is_object_rewrite_procname
+        in
+        let is_receiver =
+          match formal_opt with
+          | Some (formal, _) ->
+              Pvar.is_this formal
+          | None ->
+              Int.equal index 0
+        in
+        let is_const_version_available =
+          lazy
+            ( Option.exists formal_opt ~f:(fun (formal, _) -> Pvar.is_this formal)
+            && Option.exists callee_pname_opt ~f:(is_const_version_available tenv) )
+        in
+        let astate =
+          if is_object_rewrite && is_receiver then
+            (* the calls on the object may answer differently once it is rebuilt; the storage is read
+               before the havoc below replaces its subobjects. The other arguments follow the rule of
+               unknown calls, which keep the results. *)
+            AbductiveDomain.rewrite_object ~before:astate0 actual astate
+          else if (not is_object_rewrite) && not (Lazy.force is_const_version_available) then
+            (* this keeps the results on the argument, but callers take its [WrittenTo] below for a
+               write: tag the results for them, and record them as obtained before it *)
+            AbductiveDomain.record_entry_results_on_storage astate
+              ~written:(lazy (AbductiveDomain.reachable_storage_from astate0 (Seq.return actual)))
+          else astate
+        in
         (* this will deallocate anything reachable from the [actual] and havoc the values pointed to
            by [actual] *)
         let astate =
@@ -514,34 +542,21 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
              above effects too in calling contexts where more is reachable from [actual] than here *)
           |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))
         in
-        if
-          Option.exists callee_pname_opt ~f:(fun p ->
-              Procname.is_constructor p
-              || Option.exists (IRAttributes.load p) ~f:(fun attrs ->
-                  attrs.ProcAttributes.is_cpp_copy_assignment )
-              || Procname.is_destructor p )
-        then astate
+        if is_object_rewrite then astate
+        else if Lazy.force is_const_version_available then astate
         else
-          let is_const_version_available =
-            Option.exists formal_opt ~f:(fun (formal, _) -> Pvar.is_this formal)
-            && Option.exists callee_pname_opt ~f:(is_const_version_available tenv)
-          in
-          if is_const_version_available then astate
-          else
-            (* record the [WrittenTo] attribute for all reachable values
+          (* record the [WrittenTo] attribute for all reachable values
                starting from actual argument so that we don't assume
                that they are not modified in the unnecessary copy analysis. *)
-            let call_trace = Trace.Immediate {location= call_loc; history= hist} in
-            let written_attrs = Attributes.singleton (WrittenTo (timestamp, call_trace)) in
-            fold_on_reachable_from_arg astate (fun reachable_actual acc ->
-                if
-                  Formula.is_known_non_pointer astate.AbductiveDomain.path_condition
-                    reachable_actual
-                then
-                  (* not add [WrittenTo] for the non-pointer value, because primitive constant value
+          let call_trace = Trace.Immediate {location= call_loc; history= hist} in
+          let written_attrs = Attributes.singleton (WrittenTo (timestamp, call_trace)) in
+          fold_on_reachable_from_arg astate (fun reachable_actual acc ->
+              if Formula.is_known_non_pointer astate.AbductiveDomain.path_condition reachable_actual
+              then
+                (* not add [WrittenTo] for the non-pointer value, because primitive constant value
                      is immutable, i.e. cannot be modified. *)
-                  acc
-                else AddressAttributes.add_all reachable_actual written_attrs acc )
+                acc
+              else AddressAttributes.add_all reachable_actual written_attrs acc )
     | `DoNotHavoc ->
         astate
     | `ShouldOnlyHavocResources ->
