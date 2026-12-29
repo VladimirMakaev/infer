@@ -272,6 +272,10 @@ type t =
           Pulse evaluates as the identity: it may be outside the range of the type it is then read
           with, so a callee's range fact about it that contradicts a call does not make the call
           infeasible. Post-only, payload-free. Appended to preserve existing ranks. *)
+  | FirstFieldOf of {owner: AbstractValue.t; field: Fieldname.t}
+      (** the value is the address of [field] of [owner], proved by the capture to be at offset 0,
+          hence also the address of [owner]; the proof travels with the relation. Post-only.
+          Appended to preserve existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -395,6 +399,8 @@ module Attributes : sig
   val get_std_vector_erased : t -> Trace.t option
 
   val get_derived_from : t -> AbstractValue.t option
+
+  val get_first_field_of : t -> (AbstractValue.t * Fieldname.t) option
 
   val get_last_lookup : t -> AbstractValue.t option
 

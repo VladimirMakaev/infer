@@ -1531,22 +1531,23 @@ let is_interior_access (access : Access.t) =
     [delete] whose deallocation function may keep the storage, e.g. a class-specific
     [operator delete] keeping it for a new object built in it, is not known to release them, so only
     the object itself is invalid in the caller then (see [CppDeleteMayKeepStorage]). *)
-let freed_object_in_caller ~caller_astate call_state addr_callee callee_attrs =
+let released_in_caller ~caller_astate call_state addr_callee callee_attrs =
   match Attributes.get_invalid callee_attrs with
   | Some (invalidation, _)
     when releases_interiors invalidation
          && not (Attributes.is_cpp_delete_may_keep_storage callee_attrs) ->
       let open IOption.Let_syntax in
-      let* addr_caller, _ = to_caller_value call_state addr_callee in
-      let addr_caller =
-        (AbductiveDomain.CanonValue.canon' caller_astate addr_caller :> AbstractValue.t)
-      in
-      Option.some_if
-        (Memory.exists_edge addr_caller caller_astate ~f:(fun (access, _) ->
-             is_interior_access access ) )
-        addr_caller
+      let+ addr_caller, _ = to_caller_value call_state addr_callee in
+      (AbductiveDomain.CanonValue.canon' caller_astate addr_caller :> AbstractValue.t)
   | _ ->
       None
+
+
+let freed_object_in_caller ~caller_astate call_state addr_callee callee_attrs =
+  released_in_caller ~caller_astate call_state addr_callee callee_attrs
+  |> Option.filter ~f:(fun addr_caller ->
+      Memory.exists_edge addr_caller caller_astate ~f:(fun (access, _) ->
+          is_interior_access access ) )
 
 
 (** add to [visited] and to [interiors] the fields and array elements of [addr] in the caller,
@@ -1644,21 +1645,49 @@ let interiors_of_freed_objects astate freed =
               (addr, interiors) :: acc )
 
 
+(** The callee releases a value that is, in the caller, the address of the first field of an object
+    (a view, see [PulseAbductiveDomain.OffsetZero]): the object has the same address, so it is
+    released too, with its interiors. Each such value of the caller before the call, with the owners
+    above it and their interiors, which [invalidate_interiors_of_freed_objects] gives the value's
+    invalidation. *)
+let owners_of_freed_views ~caller_astate views =
+  List.filter_map views ~f:(fun view ->
+      match List.map ~f:fst (AbductiveDomain.Memory.first_field_owners view caller_astate) with
+      | [] ->
+          None
+      | owners ->
+          let _, interiors =
+            List.fold owners
+              ~init:(AddressSet.of_list (view :: owners), owners)
+              ~f:(fun acc owner -> add_interiors caller_astate owner acc)
+          in
+          Some (view, interiors) )
+
+
 (** what [apply_post] needs from the attributes of the callee's post before it is applied, in one
     walk: the elements of reallocated arrays and the interiors of freed objects in the caller *)
 let collect_before_post ~caller_astate call_state =
-  let elems, freed =
+  let elems, freed, views =
     UnsafeAttributes.fold
-      (fun addr_callee callee_attrs ((elems, freed) as acc) ->
+      (fun addr_callee callee_attrs ((elems, freed, views0) as acc) ->
         let elems' = add_elements_of_reallocated_array call_state addr_callee callee_attrs elems in
+        let views =
+          match released_in_caller ~caller_astate call_state addr_callee callee_attrs with
+          | Some addr_caller ->
+              addr_caller :: views0
+          | None ->
+              views0
+        in
         match freed_object_in_caller ~caller_astate call_state addr_callee callee_attrs with
         | Some addr_caller ->
-            (elems', addr_caller :: freed)
+            (elems', addr_caller :: freed, views)
         | None ->
-            if phys_equal elems elems' then acc else (elems', freed) )
-      call_state.callee_post.BaseDomain.attrs ([], [])
+            if phys_equal elems elems' && phys_equal views views0 then acc
+            else (elems', freed, views) )
+      call_state.callee_post.BaseDomain.attrs ([], [], [])
   in
-  (elems, interiors_of_freed_objects caller_astate freed)
+  ( elems
+  , interiors_of_freed_objects caller_astate freed @ owners_of_freed_views ~caller_astate views )
 
 
 (** give the interiors of each freed object the invalidation of the object in the caller, unless

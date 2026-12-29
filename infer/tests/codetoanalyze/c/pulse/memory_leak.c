@@ -453,10 +453,9 @@ struct view_box {
   int written;
 };
 
-// Only a view of the box is returned, and the callers cannot see the box
-// behind it: the box is reported here, where it becomes unreachable. That is
-// the leak of discard_view_bad, and a false positive for
-// recover_view_and_free_ok, which frees the box.
+// Only a view of the box is returned, but the view is the address of its first
+// field, so it is the address of the box too: discard_view_bad leaks the box,
+// and recover_view_and_free_ok frees it.
 static int* make_view(void) {
   struct view_box* p = malloc(sizeof(struct view_box));
   if (p == NULL) {

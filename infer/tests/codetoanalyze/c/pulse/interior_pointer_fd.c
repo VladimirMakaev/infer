@@ -24,9 +24,8 @@ struct interior_holder {
 
 // The caller keeps the returned pointer to the first member, which is the
 // address of the whole box, so the sibling fd stays reachable and can be closed
-// through it later. FP: PULSE_RESOURCE_LEAK on the fd at the return, as only
-// the member is kept reachable.
-struct interior_view* FP_interior_open_view_ok(const char* path) {
+// through it later.
+struct interior_view* interior_open_view_ok(const char* path) {
   struct interior_box* box = malloc(sizeof(struct interior_box));
   if (box == NULL) {
     return NULL;
@@ -42,7 +41,7 @@ struct interior_view* FP_interior_open_view_ok(const char* path) {
 }
 
 void interior_keep_view_ok(struct interior_holder* holder, const char* path) {
-  holder->view = FP_interior_open_view_ok(path);
+  holder->view = interior_open_view_ok(path);
 }
 
 struct interior_box* interior_open_box(const char* path) {

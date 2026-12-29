@@ -362,6 +362,10 @@ module Attribute = struct
       (* Stored or passed through an integer conversion that Pulse evaluates as the identity, so
          the value may be outside the range of the type it is read with. Post-only, payload-free;
          appended to preserve existing ranks. *)
+    | FirstFieldOf of {owner: AbstractValue.t; field: Fieldname.t}
+      (* The address of [field] of [owner], proved by the capture to be at offset 0, hence the
+         address of [owner] too. The proof travels with the relation, so that a procedure without
+         the type of [owner] can use it. Post-only; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -413,6 +417,8 @@ module Attribute = struct
   let java_resource_released_rank = Variants.javaresourcereleased.rank
 
   let derived_from_rank = Variants.derivedfrom.rank
+
+  let first_field_of_rank = Variants.firstfieldof.rank
 
   let last_lookup_rank = Variants.lastlookup.rank
 
@@ -503,6 +509,8 @@ module Attribute = struct
           CopyOrigin.pp from Location.pp copied_location
     | DerivedFrom base ->
         F.fprintf f "DerivedFrom(%a)" AbstractValue.pp base
+    | FirstFieldOf {owner; field} ->
+        F.fprintf f "FirstFieldOf(%a, %a)" AbstractValue.pp owner Fieldname.pp field
     | DictContainConstKeys ->
         F.pp_print_string f "DictContainConstKeys"
     | DictReadConstKeys keys ->
@@ -634,6 +642,7 @@ module Attribute = struct
     | CopiedInto _
     | CopiedReturn _
     | DerivedFrom _
+    | FirstFieldOf _
     | DictContainConstKeys
     | EndOfCollection
     | GlobalInitializerCalled
@@ -695,6 +704,7 @@ module Attribute = struct
     | CopiedInto _
     | CopiedReturn _
     | DerivedFrom _
+    | FirstFieldOf _
     | DictContainConstKeys
     | EndOfCollection
     | GlobalInitializerCalled
@@ -753,6 +763,7 @@ module Attribute = struct
     | CopiedReturn _
     | CppLifetimeBegun
     | DerivedFrom _
+    | FirstFieldOf _
     | DictContainConstKeys
     | DictReadConstKeys _
     | EndOfCollection
@@ -819,6 +830,8 @@ module Attribute = struct
         CopiedReturn {source= subst source; is_const_ref; from; copied_location}
     | DerivedFrom base ->
         DerivedFrom (subst base)
+    | FirstFieldOf {owner; field} ->
+        FirstFieldOf {owner= subst owner; field}
     | DictReadConstKeys const_keys ->
         DictReadConstKeys
           (ConstKeys.map
@@ -996,7 +1009,10 @@ module Attribute = struct
       else Some (Hashtbl.to_seq_keys to_keep |> Stdlib.List.of_seq)
     in
     match attr with
-    | ConfigUsage (StringParam {v= source}) | CopiedReturn {source} | DerivedFrom source ->
+    | ConfigUsage (StringParam {v= source})
+    | CopiedReturn {source}
+    | DerivedFrom source
+    | FirstFieldOf {owner= source} ->
         Option.some_if (f_keep source) attr
     | PropagateTaintFrom (reason, taints_in) ->
         filter_aux taints_in ~get_addr:(fun {v} -> v) ~set_addr:(fun v thing -> {thing with v})
@@ -1339,6 +1355,11 @@ module Attributes = struct
   let get_derived_from =
     get_by_rank Attribute.derived_from_rank ~dest:(function[@warning "-partial-match"]
         | DerivedFrom base -> base )
+
+
+  let get_first_field_of =
+    get_by_rank Attribute.first_field_of_rank ~dest:(function[@warning "-partial-match"]
+        | FirstFieldOf {owner; field} -> (owner, field) )
 
 
   let get_last_lookup =

@@ -248,6 +248,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   (* the value may be outside its range if it was converted on one of the two paths *)
   | ConvertedInteger
   | DerivedFrom _
+  (* checked against the owner's first field wherever it is used *)
+  | FirstFieldOf _
   | InReportedRetainCycle
   | LastLookup _
   | SourceOriginOfCopy _
@@ -351,6 +353,10 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
       else None
   | DerivedFrom base1, DerivedFrom base2 ->
       mk_from_joined_values base1 base2 ~f:(fun base -> DerivedFrom base)
+  | FirstFieldOf {owner= owner1; field= field1}, FirstFieldOf {owner= owner2; field= field2} ->
+      if Fieldname.equal field1 field2 then
+        mk_from_joined_values owner1 owner2 ~f:(fun owner -> FirstFieldOf {owner; field= field1})
+      else None
   | LastLookup v1, LastLookup v2 ->
       mk_from_joined_values v1 v2 ~f:(fun v -> LastLookup v)
   | ( LastLookupValue {key= key1; first_key= first1; known_present= present1}

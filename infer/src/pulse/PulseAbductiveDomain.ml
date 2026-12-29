@@ -20,6 +20,35 @@ let pulse_model_type = Fieldname.pulse_model_class
 
 let array_default_contents = Fieldname.make pulse_model_type "__infer_array_default_contents"
 
+(** The address of the first field of a struct is the address of the struct when the capture proved
+    that field to be at offset 0 ([Struct.first_field_at_offset_zero]): casting it back gives the
+    struct ([container_of] at offset 0). The address of that field is then the "view" and the struct
+    its "owner"; [FirstFieldOf {owner; field}] on the view records it when the field's edge is
+    created, in a procedure that has the type of the struct, and is checked against that edge where
+    it is used, without the type. *)
+module OffsetZero : sig
+  val is_first_field : Fieldname.t -> bool
+  (** the field is exactly the one proved to be at offset 0 in its class *)
+
+  val first_field_of_struct : Struct.t -> Fieldname.t option
+end = struct
+  let first_field_of_struct (struct_ : Struct.t) =
+    if struct_.dummy || not (List.is_empty struct_.supers) then None
+    else
+      Struct.get_field_at_offset_zero struct_ |> Option.map ~f:(fun ({name} : Struct.field) -> name)
+
+
+  let is_first_field field =
+    match Fieldname.get_class_name field with
+    | (CStruct _ | CppClass {is_union= false}) as name when Language.curr_language_is Clang ->
+        PulseContext.tenv ()
+        |> Option.bind ~f:(fun tenv -> Tenv.lookup tenv name)
+        |> Option.bind ~f:first_field_of_struct
+        |> Option.exists ~f:(Fieldname.equal field)
+    | _ ->
+        false
+end
+
 (** {2 Unsafe part of the module implementation wrt normalization} *)
 
 (** signature common to [PostDomain], representing the post at the current program point, and the
@@ -736,6 +765,10 @@ module Internal = struct
       BaseAddressAttributes.get_derived_from addr (astate.post :> base_domain).attrs
 
 
+    let get_first_field_of addr astate =
+      BaseAddressAttributes.get_first_field_of addr (astate.post :> base_domain).attrs
+
+
     let get_last_lookup addr astate =
       BaseAddressAttributes.get_last_lookup addr (astate.post :> base_domain).attrs
 
@@ -877,12 +910,71 @@ module Internal = struct
       |> CanonValue.canon_opt_fst astate
 
 
-    let eval_edge (addr_src, hist_src) access astate =
+    (** the owner of the view [addr], i.e. the object whose first field [addr] is, and that field:
+        [FirstFieldOf {owner; field}] on [addr] checked against the owner's edge for [field], so
+        that a stale record, e.g. one copied with the other attributes of the field, names no owner.
+        The field was proved to be at offset 0 when the relation was recorded: no type is needed. *)
+    let first_field_owner addr astate =
+      let open IOption.Let_syntax in
+      let* owner, field = SafeAttributes.get_first_field_of addr astate in
+      let owner = CanonValue.canon' astate owner in
+      let* dest, _ = find_edge_opt `Post owner (FieldAccess field) astate in
+      Option.some_if
+        ((not (CanonValue.equal owner addr)) && CanonValue.equal dest addr)
+        (owner, field)
+
+
+    (** the owner of [addr], the owner of that owner, and so on, nearest first, with their first
+        fields; a cycle ends the walk. The one walk for releases and reads through views. *)
+    let first_field_owners addr astate =
+      let rec up visited addr owners =
+        match first_field_owner addr astate with
+        | Some ((owner, _) as owner_field) when not (CanonValue.Set.mem owner visited) ->
+            up (CanonValue.Set.add owner visited) owner (owner_field :: owners)
+        | Some _ | None ->
+            List.rev owners
+      in
+      up (CanonValue.Set.singleton addr) addr []
+
+
+    (** [field] of a struct [S] is missing at [addr]: when [addr] is a view whose owner, or the
+        owner of its owner, and so on, is an [S] object, the field is that object's ([OffsetZero]).
+        The classes are compared with their template arguments, unlike the fields in the heap. *)
+    let container_of_first_field_view addr (access : Access.t) astate =
+      match access with
+      | Dereference | ArrayAccess _ ->
+          None
+      | FieldAccess field ->
+          let container_class = Fieldname.get_class_name field in
+          first_field_owners addr astate
+          |> List.find_map ~f:(fun (owner, first) ->
+              Option.some_if (Typ.Name.equal (Fieldname.get_class_name first) container_class) owner )
+
+
+    let find_edge_or_container ~container_of addr_src access astate =
+      match find_edge_opt `Post addr_src access astate with
+      | Some addr_hist_dst ->
+          `Found addr_hist_dst
+      | None -> (
+          if not container_of then `Missing
+          else
+            match container_of_first_field_view addr_src access astate with
+            | Some container ->
+                `Container container
+            | None ->
+                `Missing )
+
+
+    let rec eval_edge ?(container_of = true) (addr_src, hist_src) access astate =
       let astate, addr_hist_dst =
-        match find_edge_opt `Post addr_src access astate with
-        | Some addr_hist_dst ->
+        match find_edge_or_container ~container_of addr_src access astate with
+        | `Found addr_hist_dst ->
             (astate, addr_hist_dst)
-        | None ->
+        | `Container container ->
+            L.d_printfln "%a is the first field of %a: reading %a there" CanonValue.pp addr_src
+              CanonValue.pp container Access.pp access ;
+            eval_edge ~container_of:false (container, hist_src) access astate
+        | `Missing ->
             let addr_dst = CanonValue.mk_fresh () in
             let pre_heap, post_hist =
               if
@@ -961,6 +1053,15 @@ module Internal = struct
                   if from_allocation then
                     SafeAttributes.add_one addr_dst AddressOfAllocatedBlock astate
                   else astate
+            in
+            let astate =
+              match (access : Access.t) with
+              | FieldAccess field when OffsetZero.is_first_field field ->
+                  SafeAttributes.add_one addr_dst
+                    (FirstFieldOf {owner= downcast addr_src; field})
+                    astate
+              | FieldAccess _ | ArrayAccess _ | Dereference ->
+                  astate
             in
             let astate =
               match (access : Access.t) with
@@ -1361,6 +1462,17 @@ module Internal = struct
         match new_eq with
         | Equal (v1, v2) when AbstractValue.equal v1 v2 ->
             Continue (astate, error)
+        | Equal (v1, v2)
+          when Formula.is_known_zero astate.path_condition v2
+               && ( AbstractValue.Set.mem v1 (Lazy.force live_allocation_sub_objects)
+                  || AbstractValue.Set.mem v2 (Lazy.force live_allocation_sub_objects) ) ->
+            (* as for [EqZero] below, when the value is made equal to one already known to be 0,
+               e.g. a null check of the address of the first field of an allocated object *)
+            let reason () =
+              F.asprintf "CONTRADICTION: %a = %a = 0 but is a live allocation sub-object"
+                AbstractValue.pp v1 AbstractValue.pp v2
+            in
+            Stop (Unsat {reason; source= __POS__})
         | Equal (v1, v2) -> (
           match subst_var (v1, v2) astate with
           | Unsat _ as unsat ->
@@ -1626,7 +1738,8 @@ module Internal = struct
 
   module GraphVisit : sig
     val fold :
-         var_filter:(Var.t -> bool)
+         ?first_field_owners:bool
+      -> var_filter:(Var.t -> bool)
       -> ?edge_filter:(SafeMemory.Access.t -> bool)
       -> init:'accum
       -> f:
@@ -1644,10 +1757,13 @@ module Internal = struct
         [var_filter], in order. Returns the result of folding over every address in the graph and
         the set of addresses that have been visited before [f] returned [Stop] or all reachable
         addresses were seen. [f] is passed each address together with the variable from which the
-        address was reached and the access path from that variable to the address. *)
+        address was reached and the access path from that variable to the address. With
+        [first_field_owners] (default false), the owner of each view visited ([OffsetZero]) is
+        visited too, with an empty access path. *)
 
     val fold_from_addresses :
-         ?edge_filter:(SafeMemory.Access.t -> bool)
+         ?first_field_owners:bool
+      -> ?edge_filter:(SafeMemory.Access.t -> bool)
       -> already_visited:CanonValue.Set.t
       -> init:'accum
       -> f:('accum -> CanonValue.t -> RawMemory.Access.t list -> ('accum, 'final) Continue_or_stop.t)
@@ -1669,8 +1785,12 @@ module Internal = struct
         `NotAlreadyVisited visited
 
 
-    let rec visit_address ~edge_filter address ~f ~f_revisit rev_accesses astate heap
-        (visited, accum) =
+    (* with [first_field_owners], the owner of a view ([OffsetZero]) is visited with the view, as
+       it has the same address; it is reached by no edge, so with no access path. A view reached
+       through a field or an element is reached from its owner, which is visited already, so only
+       the addresses reached otherwise are looked up. *)
+    let rec visit_address ~first_field_owners ~edge_filter address ~f ~f_revisit rev_accesses astate
+        heap (visited, accum) =
       match visit address visited with
       | `AlreadyVisited ->
           let accum =
@@ -1682,43 +1802,64 @@ module Internal = struct
         match
           f accum address (rev_accesses : BaseMemory.Access.t list :> RawMemory.Access.t list)
         with
-        | Continue accum ->
-            let visited_accum = (visited, accum) in
-            let finish visited_accum = Continue visited_accum in
-            Container.fold_until ~fold:(SafeBaseMemory.fold_edges astate address)
-              heap ~init:visited_accum ~finish ~f:(fun visited_accum (access, (address, _trace)) ->
-                if edge_filter access then
-                  match
-                    visit_access ~edge_filter ~f ~f_revisit access astate heap visited_accum
-                  with
-                  | Stop fin ->
-                      Stop (Stop fin)
-                  | Continue visited_accum -> (
-                    match
-                      visit_address ~edge_filter address ~f ~f_revisit (access :: rev_accesses)
-                        astate heap visited_accum
-                    with
-                    | Continue _ as cont ->
-                        cont
-                    | Stop fin ->
-                        Stop (Stop fin) )
-                else Continue visited_accum )
+        | Continue accum -> (
+            let owner =
+              match (rev_accesses : BaseMemory.Access.t list) with
+              | (FieldAccess _ | ArrayAccess _) :: _ ->
+                  None
+              | [] | Dereference :: _ ->
+                  if first_field_owners then SafeMemory.first_field_owner address astate else None
+            in
+            let visited_accum =
+              match owner with
+              | None ->
+                  Continue (visited, accum)
+              | Some (owner, _) ->
+                  visit_address ~first_field_owners ~edge_filter owner ~f ~f_revisit [] astate heap
+                    (visited, accum)
+            in
+            match visited_accum with
+            | Stop _ as stop ->
+                stop
+            | Continue visited_accum ->
+                let finish visited_accum = Continue visited_accum in
+                Container.fold_until ~fold:(SafeBaseMemory.fold_edges astate address)
+                  heap ~init:visited_accum ~finish
+                  ~f:(fun visited_accum (access, (address, _trace)) ->
+                    if edge_filter access then
+                      match
+                        visit_access ~first_field_owners ~edge_filter ~f ~f_revisit access astate
+                          heap visited_accum
+                      with
+                      | Stop fin ->
+                          Stop (Stop fin)
+                      | Continue visited_accum -> (
+                        match
+                          visit_address ~first_field_owners ~edge_filter address ~f ~f_revisit
+                            (access :: rev_accesses) astate heap visited_accum
+                        with
+                        | Continue _ as cont ->
+                            cont
+                        | Stop fin ->
+                            Stop (Stop fin) )
+                    else Continue visited_accum ) )
         | Stop fin ->
             Stop (visited, fin) )
 
 
-    and visit_access ~edge_filter ~f ~f_revisit (access : SafeMemory.Access.t) astate heap
-        visited_accum =
+    and visit_access ~first_field_owners ~edge_filter ~f ~f_revisit (access : SafeMemory.Access.t)
+        astate heap visited_accum =
       match access with
       | ArrayAccess (_, addr) ->
-          visit_address ~edge_filter addr ~f ~f_revisit [] astate heap visited_accum
+          visit_address ~first_field_owners ~edge_filter addr ~f ~f_revisit [] astate heap
+            visited_accum
       | FieldAccess _ | Dereference ->
           Continue visited_accum
 
 
-    let visit_address_from_var ~edge_filter (orig_var, vo) ~f ~f_revisit rev_accesses astate heap
-        visited_accum =
-      visit_address ~edge_filter (ValueOrigin.value vo) ~f:(f orig_var)
+    let visit_address_from_var ~first_field_owners ~edge_filter (orig_var, vo) ~f ~f_revisit
+        rev_accesses astate heap visited_accum =
+      visit_address ~first_field_owners ~edge_filter (ValueOrigin.value vo) ~f:(f orig_var)
         ~f_revisit:(f_revisit orig_var) rev_accesses astate heap visited_accum
 
 
@@ -1739,36 +1880,48 @@ module Internal = struct
           (astate.post :> base_domain).heap
 
 
-    let fold ~var_filter ?(edge_filter = fun _ -> true) ~init ~f
+    (* the owners of views are recorded in the post, and only for C and C++ *)
+    let with_first_field_owners ~first_field_owners pre_or_post =
+      first_field_owners
+      && (match pre_or_post with `Post -> true | `Pre -> false)
+      && Language.curr_language_is Clang
+
+
+    let fold ?(first_field_owners = false) ~var_filter ?(edge_filter = fun _ -> true) ~init ~f
         ?(f_revisit = fun _ accum _ _ -> accum) ~finish astate pre_or_post =
+      let first_field_owners = with_first_field_owners ~first_field_owners pre_or_post in
       fold_common astate astate
         (pre_or_post_heap astate pre_or_post)
         ~fold:(IContainer.fold_of_pervasives_map_fold (SafeStack.fold pre_or_post))
         ~filter:(fun (var, _) -> var_filter var)
-        ~visit:(visit_address_from_var ~edge_filter)
+        ~visit:(visit_address_from_var ~first_field_owners ~edge_filter)
         ~already_visited:CanonValue.Set.empty ~init ~f ~f_revisit ~finish
 
 
-    let fold_from_addresses ?(edge_filter = fun _ -> true) ~already_visited ~init ~f
-        ?(f_revisit = fun accum _ _ -> accum) ~finish from astate pre_or_post =
+    let fold_from_addresses ?(first_field_owners = false) ?(edge_filter = fun _ -> true)
+        ~already_visited ~init ~f ?(f_revisit = fun accum _ _ -> accum) ~finish from astate
+        pre_or_post =
+      let first_field_owners = with_first_field_owners ~first_field_owners pre_or_post in
       let seq_fold seq ~init ~f = Seq.fold_left f init seq in
       fold_common from astate
         (pre_or_post_heap astate pre_or_post)
         ~fold:seq_fold
         ~filter:(fun _ -> true)
-        ~visit:(visit_address ~edge_filter) ~already_visited ~init ~f ~f_revisit ~finish
+        ~visit:(visit_address ~first_field_owners ~edge_filter)
+        ~already_visited ~init ~f ~f_revisit ~finish
   end
 
-  let reachable_addresses ?(var_filter = fun _ -> true) ?edge_filter astate pre_or_post =
-    GraphVisit.fold astate pre_or_post ~var_filter ?edge_filter ~init:() ~finish:Fn.id
-      ~f:(fun _ () _ _ -> Continue () )
+  let reachable_addresses ?first_field_owners ?(var_filter = fun _ -> true) ?edge_filter astate
+      pre_or_post =
+    GraphVisit.fold ?first_field_owners astate pre_or_post ~var_filter ?edge_filter ~init:()
+      ~finish:Fn.id ~f:(fun _ () _ _ -> Continue () )
     |> fst
 
 
-  let reachable_addresses_from ?(already_visited = CanonValue.Set.empty) ?edge_filter addresses
-      astate pre_or_post =
-    GraphVisit.fold_from_addresses ?edge_filter addresses astate pre_or_post ~init:()
-      ~already_visited ~finish:Fn.id ~f:(fun () _ _ -> Continue () )
+  let reachable_addresses_from ?first_field_owners ?(already_visited = CanonValue.Set.empty)
+      ?edge_filter addresses astate pre_or_post =
+    GraphVisit.fold_from_addresses ?first_field_owners ?edge_filter addresses astate pre_or_post
+      ~init:() ~already_visited ~finish:Fn.id ~f:(fun () _ _ -> Continue () )
     |> fst
 end
 
@@ -1903,8 +2056,9 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(visited = Pointer
         astate
     | Some struct_ when not (filter_struct struct_) ->
         astate
-    | Some {fields} ->
+    | Some ({fields} as struct_) ->
         let astate, addr_hist = get_pointer_target timestamp src location astate in
+        let first_field = OffsetZero.first_field_of_struct struct_ in
         let target = (fst addr_hist, typ) in
         (* Track storage and type along this path, so shared types on sibling paths are still
            visited. A type cycle with fresh child addresses also needs the by-value layout
@@ -1941,8 +2095,15 @@ let rec fold_pointer_targets tenv timestamp src typ location ?(visited = Pointer
                           (downcast field_addr, history)
                           (astate.post :> base_domain).heap
                       in
-                      ( {astate with post= PostDomain.update ~heap astate.post}
-                      , (field_addr, history) )
+                      let astate = {astate with post= PostDomain.update ~heap astate.post} in
+                      let astate =
+                        if Option.exists first_field ~f:(Fieldname.equal field) then
+                          SafeAttributes.add_one field_addr
+                            (FirstFieldOf {owner= downcast (fst addr_hist); field})
+                            astate
+                        else astate
+                      in
+                      (astate, (field_addr, history))
                 in
                 fold_pointer_targets tenv timestamp
                   (`Malloc (field_addr, history))
@@ -2515,6 +2676,40 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
     in
     visit (CanonValue.Set.singleton addr) addr |> snd
   in
+  let has_view addr =
+    (* the first field of [addr] is recorded as its view: a look at the edges of [addr] only *)
+    SafeMemory.exists_edge `Post addr astate ~f:(fun (access, (dest, _)) ->
+        match (access : SafeMemory.Access.t) with
+        | FieldAccess _ ->
+            Option.exists (SafeMemory.first_field_owner dest astate) ~f:(fun (owner, _) ->
+                CanonValue.equal owner addr )
+        | ArrayAccess _ | Dereference ->
+            false )
+  in
+  let only_views_held addr =
+    (* no cell points to [addr], and one points to a view of it, i.e. to its first field, or to the
+       first field of that field, and so on *)
+    let is_view v =
+      List.exists (SafeMemory.first_field_owners v astate) ~f:(fun (owner, _) ->
+          CanonValue.equal owner addr )
+    in
+    let held, view_held =
+      BaseMemory.fold
+        (fun _ edges acc ->
+          BaseMemory.Edges.fold edges ~init:acc
+            ~f:(fun ((held, view_held) as acc) (access, (dest, _)) ->
+              match (access : SafeMemory.Access.t) with
+              | Dereference ->
+                  let dest = CanonValue.canon astate dest in
+                  if CanonValue.equal dest addr then (true, view_held)
+                  else if (not view_held) && is_view dest then (held, true)
+                  else acc
+              | FieldAccess _ | ArrayAccess _ ->
+                  acc ) )
+        (astate.post :> base_domain).heap (false, false)
+    in
+    (not held) && view_held
+  in
   (* Only one leak is reported per state, the first one found. With filtering on, a leak whose
      issue type is disabled would not be reported, so it must not hide the next leak, e.g. a
      descriptor held by a leaked C++ object, unless a live address is an offset of it: then it may
@@ -2547,8 +2742,42 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
               L.d_printfln ~color:Orange
                 "not reported: the issue type of the leak of %a is disabled" CanonValue.pp addr ;
               find_leak ~filtered_out:(Some filtered_out) addrs )
-        | Error _ as error ->
-            error )
+        | Error ((_, allocator, _) as leak) -> (
+          match held_descriptor_leak allocator addr addrs with
+          | Some descriptor_leak ->
+              Error descriptor_leak
+          | None ->
+              Error leak ) )
+  and held_descriptor_leak (allocator : Attribute.allocator) addr addrs =
+    (* A descriptor held by leaked memory leaks with it, and the memory is the leak reported, unless
+       this procedure only held views of the memory ([OffsetZero]): then the descriptor is reported
+       instead, as it was before views kept the memory reachable from them. *)
+    match allocator with
+    | FileDescriptor _ ->
+        None
+    | _ when not (has_view addr) ->
+        None
+    | _ ->
+        let held = reachable_addresses_from (Seq.return addr) astate `Post in
+        List.find_map addrs ~f:(fun addr' ->
+            let addr' = CanonValue.canon' astate addr' in
+            if not (CanonValue.Set.mem addr' held) then None
+            else
+              match SafeAttributes.find_opt `Post addr' astate with
+              | None ->
+                  None
+              | Some attrs -> (
+                match check_memory_leak addr' attrs with
+                | Error ((_, (FileDescriptor _ as allocator'), _) as leak)
+                  when not (is_filtered_out allocator') ->
+                    Some (addr', leak)
+                | Ok () | Error _ ->
+                    None ) )
+        |> Option.filter ~f:(fun _ -> only_views_held addr)
+        |> Option.map ~f:(fun (addr', leak) ->
+            L.d_printfln ~color:Orange "reporting the descriptor %a held by %a instead"
+              CanonValue.pp addr' CanonValue.pp addr ;
+            leak )
   in
   find_leak ~filtered_out:None unreachable_addresses
 
@@ -2589,18 +2818,102 @@ let filter_post_addr_with_discarded_addrs ~heap_only ~f (foot : PostDomain.t) =
 
 let get_reachable astate =
   let pre_addresses = reachable_addresses astate `Pre in
-  let post_addresses = reachable_addresses astate `Post in
-  let post_addresses =
+  (* the owner of a reachable view is reachable: it has the same address ([OffsetZero]); the
+     allocated objects reached with no access path, i.e. as owners or as roots, are collected *)
+  let collect_owners = Language.curr_language_is Clang in
+  let add_owner owners addr (rev_accesses : Access.t list) =
+    match rev_accesses with
+    | []
+      when collect_owners
+           && Option.exists (SafeAttributes.find_opt `Post addr astate) ~f:(fun attrs ->
+               Option.is_some (Attributes.get_allocated_not_freed attrs) ) ->
+        CanonValue.Set.add addr owners
+    | _ ->
+        owners
+  in
+  let post_addresses, owners =
+    GraphVisit.fold ~first_field_owners:true astate `Post
+      ~var_filter:(fun _ -> true)
+      ~init:CanonValue.Set.empty ~finish:Fn.id
+      ~f:(fun _ owners addr rev_accesses -> Continue (add_owner owners addr rev_accesses))
+  in
+  let post_addresses, owners =
     (* Also include post addresses reachable from pre addresses *)
-    reachable_addresses_from
-      (CanonValue.Set.to_seq pre_addresses)
-      astate `Post ~already_visited:post_addresses
+    GraphVisit.fold_from_addresses ~first_field_owners:true (CanonValue.Set.to_seq pre_addresses)
+      astate `Post ~already_visited:post_addresses ~init:owners ~finish:Fn.id
+      ~f:(fun owners addr rev_accesses -> Continue (add_owner owners addr rev_accesses) )
   in
   let always_reachable_addresses = get_all_addrs_marked_as_always_reachable astate in
-  let always_reachable_trans_closure =
-    reachable_addresses_from always_reachable_addresses astate `Post ~already_visited:post_addresses
+  let always_reachable_trans_closure, owners =
+    GraphVisit.fold_from_addresses ~first_field_owners:true always_reachable_addresses astate `Post
+      ~already_visited:post_addresses ~init:owners ~finish:Fn.id ~f:(fun owners addr rev_accesses ->
+        Continue (add_owner owners addr rev_accesses) )
   in
-  (pre_addresses, post_addresses, always_reachable_trans_closure)
+  (pre_addresses, post_addresses, always_reachable_trans_closure, owners)
+
+
+(** [OffsetZero]: of the allocated [owners], those reached by no pointer, i.e. kept only as the
+    owners of views, that also have an address at a nonzero offset held by a pointer, e.g. the
+    address of another field, returned. A caller may then hold the view only through pointer
+    arithmetic on that address, e.g. a list position computed from it, and not see the object: as
+    when such an address of an unreachable object is live ([check_memory_leaks]), the object is not
+    an obligation of the callers. *)
+let owners_held_through_interiors astate pre_addresses owners =
+  if CanonValue.Set.is_empty owners then CanonValue.Set.empty
+  else
+    let add_held held addr (rev_accesses : Access.t list) =
+      match rev_accesses with Dereference :: _ -> CanonValue.Set.add addr held | _ -> held
+    in
+    let reached, held =
+      GraphVisit.fold astate `Post
+        ~var_filter:(fun _ -> true)
+        ~init:CanonValue.Set.empty ~finish:Fn.id
+        ~f:(fun _ held addr rev_accesses -> Continue (add_held held addr rev_accesses))
+        ~f_revisit:(fun _ held addr rev_accesses -> add_held held addr rev_accesses)
+    in
+    let reached, held =
+      GraphVisit.fold_from_addresses
+        (Seq.append
+           (CanonValue.Set.to_seq pre_addresses)
+           (get_all_addrs_marked_as_always_reachable astate) )
+        astate `Post ~already_visited:reached ~init:held ~finish:Fn.id
+        ~f:(fun held addr rev_accesses -> Continue (add_held held addr rev_accesses))
+        ~f_revisit:add_held
+    in
+    let is_view_of owner addr =
+      Option.exists (SafeMemory.first_field_owner addr astate) ~f:(fun (owner', _) ->
+          CanonValue.equal owner' owner )
+    in
+    let has_held_interior owner =
+      (* the views of [owner], at offset 0, are its first field, the first field of that field, and
+         so on *)
+      let rec visit visited ~on_views addr =
+        SafeMemory.fold_edges `Post addr astate ~init:(visited, false)
+          ~f:(fun ((visited, found) as acc) (access, (dest, _)) ->
+            if found || CanonValue.Set.mem dest visited then acc
+            else
+              match (access : SafeMemory.Access.t) with
+              | Dereference ->
+                  acc
+              | FieldAccess _ | ArrayAccess _ ->
+                  let visited = CanonValue.Set.add dest visited in
+                  let on_views =
+                    on_views
+                    &&
+                    match access with
+                    | FieldAccess _ ->
+                        is_view_of addr dest
+                    | ArrayAccess _ | Dereference ->
+                        false
+                  in
+                  if (not on_views) && CanonValue.Set.mem dest held then (visited, true)
+                  else visit visited ~on_views dest )
+      in
+      visit (CanonValue.Set.singleton owner) ~on_views:true owner |> snd
+    in
+    CanonValue.Set.filter
+      (fun owner -> (not (CanonValue.Set.mem owner reached)) && has_held_interior owner)
+      owners
 
 
 let topl_view {pre; post; path_condition} =
@@ -2610,7 +2923,9 @@ let topl_view {pre; post; path_condition} =
 
 
 let discard_unreachable_ ~for_summary ({pre; post} as astate) =
-  let pre_addresses, post_addresses, always_reachable_trans_closure = get_reachable astate in
+  let pre_addresses, post_addresses, always_reachable_trans_closure, owners =
+    get_reachable astate
+  in
   let pre_new = filter_pre_addr ~f:(fun address -> CanonValue.Set.mem address pre_addresses) pre in
   let post_new, dead_addresses =
     (* keep attributes of dead addresses unless we are creating a summary *)
@@ -2625,6 +2940,20 @@ let discard_unreachable_ ~for_summary ({pre; post} as astate) =
   let astate =
     if phys_equal pre_new pre && phys_equal post_new post then astate
     else {astate with pre= pre_new; post= post_new}
+  in
+  let astate =
+    (* the cells of such an object stay, so that what it holds is reachable through its view *)
+    if not for_summary then astate
+    else
+      CanonValue.Set.fold
+        (fun owner astate ->
+          L.d_printfln ~color:Orange
+            "the allocation of %a is forgotten: only its views are reachable, and an address at an \
+             offset is held"
+            CanonValue.pp owner ;
+          SafeAttributes.remove_allocation_attr owner astate )
+        (owners_held_through_interiors astate pre_addresses owners)
+        astate
   in
   (astate, pre_addresses, post_addresses, dead_addresses)
 
@@ -2734,10 +3063,16 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
         BaseMemory.add addr edges heap
   in
   let post = (astate.post :> BaseDomain.t) in
+  let owners = ref [] in
   let heap, attrs =
     GraphVisit.fold_from_addresses (Seq.return x) astate `Post ~init:(post.heap, post.attrs)
       ~already_visited:CanonValue.Set.empty
-      ~f:(fun (heap, attrs) addr _edges ->
+      ~f:(fun (heap, attrs) addr rev_accesses ->
+        ( match (rev_accesses : RawMemory.Access.t list) with
+        | (FieldAccess _ | ArrayAccess _) :: _ ->
+            ()
+        | [] | Dereference :: _ ->
+            owners := List.rev_append (SafeMemory.first_field_owners addr astate) !owners ) ;
         match should_havoc_if_unknown () with
         | `ShouldHavoc ->
             let attrs =
@@ -2763,6 +3098,14 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
             Continue (heap, attrs) )
       ~finish:Fn.id
     |> snd
+  in
+  let attrs =
+    (* the callee may also release the objects of the views it is given, at the same addresses
+       ([OffsetZero]), but only them: not what they hold, e.g. a buffer in a sibling field of a
+       view given to a function that bumps a counter in it; their contents are not havoc'd either,
+       e.g. by a call that locks a mutex in the first field of an object *)
+    List.fold !owners ~init:attrs ~f:(fun attrs (owner, _) ->
+        BaseAddressAttributes.remove_allocation_attr owner attrs )
   in
   {astate with post= PostDomain.update ~attrs ~heap astate.post}
 
@@ -3480,6 +3823,11 @@ module Memory = struct
       (CanonValue.canon_access astate access)
       astate
     |> Option.map ~f:downcast_fst
+
+
+  let first_field_owners address astate =
+    SafeMemory.first_field_owners (CanonValue.canon' astate address) astate
+    |> List.map ~f:(fun (owner, field) -> (downcast owner, field))
 
 
   let exists_edge ?(pre_or_post = `Post) addr astate ~f =

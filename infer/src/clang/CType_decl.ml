@@ -590,6 +590,37 @@ let has_dense_scalar_layout (decl_info : Clang_ast_t.decl_info) ?cxx_record_decl
       false
 
 
+(** Whether the first field in the [Struct.t] of the record is at offset 0, i.e. its address is the
+    address of the record: a C struct, or a C++ POD class, which is standard-layout, without bases
+    or virtual methods, never a union, whose first declaration is a named field without bit width or
+    attributes. An unnamed bit-field before it would not be in the fields and would move it, and
+    [[no_unique_address]] lets later fields share its offset. *)
+let has_first_field_at_offset_zero ?cxx_record_decl_info definition_decl =
+  let open Clang_ast_t in
+  let is_struct =
+    match definition_decl with
+    | RecordDecl (_, _, _, _, _, (`TTK_Struct | `TTK_Class), _)
+    | CXXRecordDecl (_, _, _, _, _, (`TTK_Struct | `TTK_Class), _, _)
+    | ClassTemplateSpecializationDecl (_, _, _, _, _, (`TTK_Struct | `TTK_Class), _, _, _, _, _) ->
+        true
+    | _ ->
+        false
+  in
+  let declarations = get_struct_decls definition_decl in
+  is_struct
+  && Option.for_all cxx_record_decl_info ~f:(fun info ->
+      info.xrdi_is_pod && List.is_empty info.xrdi_bases && List.is_empty info.xrdi_vbases )
+  && (not (List.exists declarations ~f:CMethodProperties.is_cpp_virtual))
+  &&
+  match List.find declarations ~f:(function FieldDecl _ -> true | _ -> false) with
+  | Some (FieldDecl ({di_attributes}, {ni_name; ni_qual_name}, _, {fldi_bit_width_expr= None})) ->
+      List.is_empty di_attributes
+      && (not (String.is_empty ni_name))
+      && not (List.hd ni_qual_name |> Option.exists ~f:String.is_empty)
+  | _ ->
+      false
+
+
 let rec get_struct_fields tenv ?cxx_record_decl_info decl =
   let open Clang_ast_t in
   let decl_list = get_struct_decls decl in
@@ -967,9 +998,12 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           (* a thread-safety attribute is meaningful on a struct as much as on a class *)
           class_annots
           @ CAst_utils.sil_annot_of_class_attributes decl_info.Clang_ast_t.di_attributes
+          @ ( if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
+                [Struct.dense_scalar_layout]
+              else [] )
           @
-          if has_dense_scalar_layout decl_info ?cxx_record_decl_info definition_decl then
-            [Struct.dense_scalar_layout]
+          if has_first_field_at_offset_zero ?cxx_record_decl_info definition_decl then
+            [Struct.first_field_at_offset_zero]
           else []
         in
         let class_info =

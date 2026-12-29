@@ -89,10 +89,21 @@ let custom_alloc_not_null desc model_data astate =
 
 (* Give [new_block] fresh copies of the cells of [old_block] (reached through field and array
    accesses) that hold the same values. The cells of [old_block] cannot be shared since [free]
-   invalidates them. *)
+   invalidates them. When [old_block] is the address of the first field of an object, the block is
+   that object, at the same address, which [free] released too: its cells are the ones moved, and
+   the copy of the address of a first field is the address of the first field of the copy. *)
 let move_block_contents ~old_block ~new_block : unit DSL.model_monad =
   let open DSL.Syntax in
   let* {path; location} = get_data in
+  let copy_view access v cell dst astate =
+    match (access : Access.t) with
+    | FieldAccess field
+      when List.hd (AbductiveDomain.Memory.first_field_owners v astate)
+           |> Option.exists ~f:(fun (_, first) -> Fieldname.equal first field) ->
+        AddressAttributes.add_one (fst cell) (Attribute.FirstFieldOf {owner= fst dst; field}) astate
+    | FieldAccess _ | ArrayAccess _ | Dereference ->
+        astate
+  in
   let rec copy_cells visited src dst astate =
     AbductiveDomain.Memory.fold_edges src astate ~init:astate
       ~f:(fun astate (access, ((v, hist) as v_hist)) ->
@@ -104,7 +115,13 @@ let move_block_contents ~old_block ~new_block : unit DSL.model_monad =
             else
               let cell = (AbstractValue.mk_fresh (), hist) in
               AbductiveDomain.Memory.add_edge path dst access cell location astate
+              |> copy_view access v cell dst
               |> copy_cells (AbstractValue.Set.add v visited) v cell )
+  in
+  let* old_block =
+    exec_pure_operation (fun astate ->
+        List.last (AbductiveDomain.Memory.first_field_owners old_block astate)
+        |> Option.value_map ~default:old_block ~f:fst )
   in
   copy_cells (AbstractValue.Set.singleton old_block) old_block new_block |> exec_command
 

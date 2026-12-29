@@ -1733,6 +1733,7 @@ let caller_effect_omitted (a : Attribute.t) =
   | CopiedInto _
   | CopiedReturn _
   | DerivedFrom _
+  | FirstFieldOf _
   | DictContainConstKeys
   | DictReadConstKeys _
   | EndOfCollection

@@ -69,6 +69,14 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val first_field_at_offset_zero : Annot.t
+(** Clang capture proof that the first of [fields] is at offset 0, so that its address is the
+    address of the record: the record is not a union, has no bases and no virtual methods, is POD in
+    C++, and its first declaration is a named field without bit width or attributes. *)
+
+val get_field_at_offset_zero : t -> field option
+(** the first field when [first_field_at_offset_zero] proves it is at offset 0 *)
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method

@@ -167,6 +167,11 @@ module Memory : sig
   val find_edge_opt :
     AbstractValue.t -> PulseAccess.t -> t -> (AbstractValue.t * ValueHistory.t) option
 
+  val first_field_owners : AbstractValue.t -> t -> (AbstractValue.t * Fieldname.t) list
+  (** the object whose first field, at offset 0, is at the given address, which is then its address
+      too, the object whose first field that object is, and so on, nearest first, with those first
+      fields; as recorded and still true in the post *)
+
   val exists_edge :
        ?pre_or_post:[`Pre | `Post]
     -> AbstractValue.t

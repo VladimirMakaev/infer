@@ -161,10 +161,28 @@ void c1_use_conn_ok() {
   }
 }
 
-// Same with malloc. With MEMORY_LEAK_C disabled the descriptor is not reported
-// either; with the default issue types the connection itself is, a false
-// positive that depends on the order of its fields (the last-chance search
-// for live offsets stops at the first field holding a value).
+static int* c1_attach_conn_view(int fd) {
+  Conn* c = new Conn();
+  c->fd = fd;
+  c->refs = 1;
+  return &c->refs;
+}
+
+// The caller drops the view of a connection holding its descriptor: the
+// connection is not reported, the descriptor is.
+void c1_attach_drop_conn_view_bad() {
+  int fd = open("hi.txt", O_RDONLY);
+  if (fd == -1) {
+    return;
+  }
+  int* view = c1_attach_conn_view(fd);
+  if (view == nullptr) {
+    close(fd);
+  }
+}
+
+// Same with malloc: the connection, reachable from the view of its first field,
+// is not reported either.
 struct MallocConn {
   int refs;
   int fd;

@@ -540,9 +540,14 @@ module Basic = struct
     (* NOTE: freeing 0 is a no-op so we introduce a case split *)
     let astates_alloc, non_disj =
       let addrs_to_invalidate =
+        (* releasing the address of the first field of an object releases the object, at the same
+           address, and its other fields *)
+        let owners = AbductiveDomain.Memory.first_field_owners deleted_addr astate in
         AbductiveDomain.reachable_addresses_from
           ~edge_filter:(function FieldAccess _ | ArrayAccess _ -> true | Dereference -> false)
-          (Seq.return deleted_addr) astate `Post
+          (List.fold owners ~init:(Seq.return deleted_addr) ~f:(fun seq (owner, _) ->
+               Seq.cons owner seq ) )
+          astate `Post
       in
       let ( let<**> ) x f = bind_sat_result non_disj x f in
       let<**> astate = PulseArithmetic.prune_positive deleted_addr astate in
