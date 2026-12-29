@@ -2952,6 +2952,22 @@ module PulseTransferFunctions = struct
                 L.d_printfln "No loop invariant for %d" header_id ;
                 ([ContinueProgram astate], path, astate_n) )
           else ([ContinueProgram astate], path, astate_n)
+      | Metadata (DisabledNonnullAssertion {pvar}) ->
+          (* The build compiles the assertion out, so nothing here shows that [pvar] is not null and
+             no other null is affected. The one exception is the null case that Pulse adds itself
+             for a declared-only callee whose return is annotated [_Nullable]: that path stands only
+             on the annotation's "may be null", and the program states that the pointer it got is
+             not null here, so the path is dropped. *)
+          let holds_null_case_of_nullable_return =
+            Stack.find_opt (Var.of_pvar pvar) astate
+            |> Option.bind ~f:(fun vo ->
+                Memory.find_edge_opt (ValueOrigin.value vo) Dereference astate )
+            |> Option.exists ~f:(fun (value, hist) ->
+                PulseArithmetic.is_known_zero astate value
+                && PulseCallOperations.has_null_case_of_nullable_return hist )
+          in
+          if holds_null_case_of_nullable_return then ([], path, astate_n)
+          else ([ContinueProgram astate], path, astate_n)
       | Metadata
           ( Abstract _
           | CatchEntry _

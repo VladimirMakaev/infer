@@ -428,6 +428,9 @@ module InstrBridge = struct
         call "abstract" (LocationBridge.of_sil loc) []
     | CatchEntry {try_id; loc} ->
         call "catch_entry" (LocationBridge.of_sil loc) [int_exp try_id]
+    | DisabledNonnullAssertion {pvar; loc} ->
+        call "disabled_nonnull_assertion" (LocationBridge.of_sil loc)
+          [Exp.Lvar (VarNameBridge.of_pvar lang pvar)]
     | ExitScope (vars, loc) ->
         let args =
           List.map vars ~f:(fun (var : Var.t) ->

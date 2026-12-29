@@ -75,6 +75,10 @@ val unknown_call :
 (** performs a call to a function with no summary by optimistically havoc'ing the by-ref actuals and
     the return value as appropriate *)
 
+val has_null_case_of_nullable_return : ValueHistory.t -> bool
+(** whether [hist] holds the null case that a declared-only C function or C++ method returns because
+    its return type is annotated [_Nullable] *)
+
 module GlobalForStats : sig
   val init_before_call : unit -> unit
 

@@ -1230,6 +1230,16 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
   (posts, (non_disj, contradiction))
 
 
+let nullable_return_null_case = " (null case of _Nullable return)"
+
+let has_null_case_of_nullable_return hist =
+  ValueHistory.exists hist ~f:(function
+    | Call {f= Model desc} ->
+        String.is_suffix desc ~suffix:nullable_return_null_case
+    | _ ->
+        false )
+
+
 (** the posts of an unknown call to a declared-only C function or C++ method according to the
     nullability of its returned pointer; the null case is invalidated like the null values of models
     so that dereferencing it is reported *)
@@ -1246,9 +1256,7 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
           let hist =
             ValueHistory.singleton
               (Call
-                 { f=
-                     Model
-                       (F.asprintf "%a (null case of _Nullable return)" Procname.pp callee_pname)
+                 { f= Model (F.asprintf "%a%s" Procname.pp callee_pname nullable_return_null_case)
                  ; location= call_loc
                  ; in_call= ValueHistory.epoch
                  ; timestamp= path.PathContext.timestamp } )

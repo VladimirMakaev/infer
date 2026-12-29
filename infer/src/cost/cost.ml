@@ -166,6 +166,7 @@ module InstrBasicCostWithReason = struct
     | Sil.Metadata
         ( Abstract _
         | CatchEntry _
+        | DisabledNonnullAssertion _
         | ExitScope _
         | Nullify _
         | LoopBackEdge _

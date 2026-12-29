@@ -608,6 +608,7 @@ module TransferFunctions = struct
       | Metadata
           ( Abstract _
           | CatchEntry _
+          | DisabledNonnullAssertion _
           | Nullify _
           | LoopBackEdge _
           | LoopEntry _

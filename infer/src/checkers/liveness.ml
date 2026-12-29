@@ -380,6 +380,10 @@ module TransferFunctions (LConfig : LivenessConfig) (CFG : ProcCfg.S) = struct
         Domain.catch_entry try_id astate
     | Sil.Metadata (TryEntry {try_id}) ->
         Domain.try_entry try_id astate
+    | Sil.Metadata (DisabledNonnullAssertion {pvar}) ->
+        (* Pulse reads the variable there, so its scope must not end before the assertion. Liveness
+           reports nothing new: the frontend declares the locals of a discarded branch unused. *)
+        Domain.add (Var.of_pvar pvar) astate
     | Sil.Metadata _ ->
         astate
 

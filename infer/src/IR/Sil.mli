@@ -34,6 +34,10 @@ type instr_metadata =
   | Abstract of Location.t
       (** a good place to apply abstraction, mostly used in the biabduction analysis *)
   | CatchEntry of {try_id: int; loc: Location.t}  (** entry of C++ catch blocks *)
+  | DisabledNonnullAssertion of {pvar: Pvar.t; loc: Location.t}
+      (** an assertion that the local pointer [pvar] is not null, in code the build compiles out:
+          the discarded branch of an [if constexpr]. Nothing in the assertion is evaluated; it
+          states what the program relies on at this point and says nothing about the value. *)
   | ExitScope of Var.t list * Location.t  (** remove temporaries and dead program variables *)
   | Nullify of Pvar.t * Location.t  (** nullify stack variable *)
   | LoopBackEdge of {header_id: int}  (** next node is the loop header of the current loop *)
