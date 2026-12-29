@@ -86,4 +86,24 @@ void handle_moved_into_parameter_bad(void* p) {
   HandleMovedIntoBase_Bad b(std::move(h));
 }
 
+// A copy from a const exception_ptr, which std::move could not avoid either, is
+// just as cheap: into a field by assignment or by initialization, or into the
+// by-value parameter of std::rethrow_exception.
+
+void copied_from_const_into_assigned_field_ok(MovedIntoField_Ok& e,
+                                              const std::exception_ptr p) {
+  e.cause_ = p;
+}
+
+class CopiedFromConstIntoField_Ok {
+ public:
+  explicit CopiedFromConstIntoField_Ok(const std::exception_ptr cause)
+      : cause_(cause) {}
+  std::exception_ptr cause_;
+};
+
+void copied_from_const_into_rethrow_ok(const std::exception_ptr p) {
+  std::rethrow_exception(p);
+}
+
 } // namespace unnecessary_copy_exception_ptr

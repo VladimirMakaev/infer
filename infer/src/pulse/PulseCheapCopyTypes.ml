@@ -16,7 +16,9 @@ let is_pair_small_type typ1 typ2 tenv = is_small_type typ1 tenv && is_small_type
     by-value parameter or a member copies it. The name alone does not identify the library's class:
     a class name leaves inline namespaces out, so a class of the user's can be called the same. The
     matched class must therefore also have the library's shape: not a template specialization,
-    copy-only, and holding at least one member, all raw pointers. *)
+    copy-only, and holding at least one member, all raw pointers. Requiring it to be copy-only fails
+    safe: should libc++ give the class a move constructor or a move assignment that is not deleted
+    (deleted ones do not count), it stops matching and the usual copy checks apply to it again. *)
 let is_exception_ptr_handle tenv (typ_name : Typ.Name.t) =
   let is_raw_pointer ({typ} : Struct.field) =
     match typ.Typ.desc with Tptr (_, Pk_pointer) -> true | _ -> false
