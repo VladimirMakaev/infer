@@ -12,6 +12,11 @@ module AccessResult = PulseAccessResult
 
 (** Wrapper around {!PulseFormula} that operates on {!AbductiveDomain.t}. *)
 
+val restore_conditions : before:AbductiveDomain.t -> AbductiveDomain.t -> AbductiveDomain.t
+(** [restore_conditions ~before astate] gives [astate] the path conditions of [before], an earlier
+    state on the same path: the tests made since then no longer make an issue latent (see
+    {!PulseFormula.is_manifest}), and their facts stay in the formula of [astate] *)
+
 val and_nonnegative :
   AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t SatUnsat.t
 

@@ -91,4 +91,48 @@ void FN_wait_keeps_taint_bad(std::mutex& m,
   __infer_taint_sink(msg.value);
 }
 
+int evaluations;
+
+// when a stop is requested, the wait returns the value of the first evaluation
+// of the predicate
+int wait_stop_token_returns_first_value_bad(std::mutex& m,
+                                            std::condition_variable_any& cv,
+                                            const std::stop_token& stop) {
+  std::unique_lock<std::mutex> lock(m);
+  evaluations = 0;
+  bool ready = cv.wait(lock, stop, [] { return ++evaluations > 1; });
+  if (!ready && evaluations == 1) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int wait_for_stop_token_returns_first_value_bad(
+    std::mutex& m,
+    std::condition_variable_any& cv,
+    const std::stop_token& stop) {
+  std::unique_lock<std::mutex> lock(m);
+  evaluations = 0;
+  bool ready = cv.wait_for(
+      lock, stop, std::chrono::seconds(1), [] { return ++evaluations > 1; });
+  if (!ready && evaluations == 1) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+// after a wake-up, the predicate may hold when it is evaluated the third time
+int wait_stop_token_third_evaluation_bad(std::mutex& m,
+                                         std::condition_variable_any& cv,
+                                         const std::stop_token& stop) {
+  std::unique_lock<std::mutex> lock(m);
+  if (cv.wait(lock, stop, [count = 0]() mutable { return ++count == 3; })) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
 } // namespace condition_variable

@@ -1203,6 +1203,26 @@ module ConditionVariable = struct
     && String.equal (Fieldname.get_field_name field) (Mangled.to_string Mangled.this)
 
 
+  (** the cells of the predicate's captured values, which {!havoc_predicate_state} keeps, and the
+      objects that it havocs *)
+  let predicate_roots pred astate =
+    let closure = Memory.find_edge_opt pred Dereference astate |> Option.map ~f:fst in
+    List.fold (pred :: Option.to_list closure) ~init:(AbstractValue.Set.empty, [])
+      ~f:(fun acc obj ->
+        Memory.fold_edges obj astate ~init:acc ~f:(fun ((kept, roots) as acc) (access, (cell, _)) ->
+            match (access, Memory.find_edge_opt cell Dereference astate) with
+            | FieldAccess field, Some (this_var, _) when is_this_captured_by_ref field ->
+                let roots =
+                  Memory.find_edge_opt this_var Dereference astate
+                  |> Option.fold ~init:roots ~f:(fun roots (this, _) -> this :: roots)
+                in
+                (AbstractValue.Set.add cell kept |> AbstractValue.Set.add this_var, roots)
+            | FieldAccess _, Some (captured, _) ->
+                (AbstractValue.Set.add cell kept, captured :: roots)
+            | _ ->
+                acc ) )
+
+
   (** While [wait] has released the lock, other threads can change anything that the predicate can
       reach. Each field of the predicate's closure (or of the function object) is a cell that holds
       a captured value: we havoc what the captured values point to but keep the cells, which belong
@@ -1211,24 +1231,7 @@ module ConditionVariable = struct
       reference. [this] is captured by reference, as the address of the [this] variable, which
       cannot be re-bound: we start from the object it points to and keep the variable. *)
   let havoc_predicate_state ~desc hist pred astate =
-    let closure = Memory.find_edge_opt pred Dereference astate |> Option.map ~f:fst in
-    let kept, roots =
-      List.fold (pred :: Option.to_list closure) ~init:(AbstractValue.Set.empty, [])
-        ~f:(fun acc obj ->
-          Memory.fold_edges obj astate ~init:acc
-            ~f:(fun ((kept, roots) as acc) (access, (cell, _)) ->
-              match (access, Memory.find_edge_opt cell Dereference astate) with
-              | FieldAccess field, Some (this_var, _) when is_this_captured_by_ref field ->
-                  let roots =
-                    Memory.find_edge_opt this_var Dereference astate
-                    |> Option.fold ~init:roots ~f:(fun roots (this, _) -> this :: roots)
-                  in
-                  (AbstractValue.Set.add cell kept |> AbstractValue.Set.add this_var, roots)
-              | FieldAccess _, Some (captured, _) ->
-                  (AbstractValue.Set.add cell kept, captured :: roots)
-              | _ ->
-                  acc ) )
-    in
+    let kept, roots = predicate_roots pred astate in
     let havoc_filter addr _ _ = not (AbstractValue.Set.mem addr kept) in
     let unknown_effect = Attribute.UnknownEffect (Model desc, hist) in
     let owned =
@@ -1316,25 +1319,105 @@ module ConditionVariable = struct
             (holds, fails, result :: stopped) )
 
 
+  let std_lock_types =
+    QualifiedCppName.Match.of_fuzzy_qual_names ["std::shared_lock"; "std::unique_lock"]
+
+
+  let std_mutex_types =
+    QualifiedCppName.Match.of_fuzzy_qual_names
+      [ "std::mutex"
+      ; "std::recursive_mutex"
+      ; "std::recursive_timed_mutex"
+      ; "std::shared_mutex"
+      ; "std::shared_timed_mutex"
+      ; "std::timed_mutex" ]
+
+
+  (** whether [lock] is a [std::unique_lock] or a [std::shared_lock] of a standard mutex: releasing
+      and re-acquiring it changes no state that the predicate can read, whereas other locks, and the
+      mutexes of other types that these hold, may run code of their own then *)
+  let releases_standard_mutex {FuncArg.typ} =
+    let is_standard (name : Typ.Name.t) =
+      match name with
+      | CppClass {name; template_spec_info= Template {args= TType {desc= Tstruct mutex} :: _}} ->
+          QualifiedCppName.Match.match_qualifiers std_lock_types name
+          && QualifiedCppName.Match.match_qualifiers std_mutex_types (Typ.Name.qual_name mutex)
+      | _ ->
+          false
+    in
+    match typ.Typ.desc with
+    | Tptr ({desc= Tstruct name}, _) | Tstruct name ->
+        is_standard name
+    | _ ->
+        false
+
+
+  (** whether other threads may change all the state that {!havoc_predicate_state} havocs, as far as
+      we can tell: in the pre, the objects that it havocs are globals, or objects that the formals
+      hold (behind pointers and references) and what these reach. The storage of a formal belongs to
+      the call, as do local variables: nothing else can change a parameter passed by value, for
+      instance, so a wait on it alone never returns once the predicate is false. *)
+  let havocs_shared_state_only pred astate =
+    let _, roots = predicate_roots pred astate in
+    let shared =
+      lazy
+        (let rec held_in storage ((seen, held) as acc) =
+           (* the values stored in [storage], including in its fields and array elements *)
+           if AbstractValue.Set.mem storage seen then acc
+           else
+             Memory.fold_edges ~pre_or_post:`Pre storage astate
+               ~init:(AbstractValue.Set.add storage seen, held)
+               ~f:(fun ((seen, held) as acc) (access, (dest, _)) ->
+                 match access with
+                 | Dereference ->
+                     (seen, dest :: held)
+                 | FieldAccess _ | ArrayAccess _ ->
+                     held_in dest acc )
+         in
+         let globals_and_held =
+           AbductiveDomain.Stack.fold ~pre_or_post:`Pre
+             (fun var origin starts ->
+               let addr = ValueOrigin.value origin in
+               if Var.is_global var then addr :: starts
+               else snd (held_in addr (AbstractValue.Set.empty, starts)) )
+             astate []
+         in
+         AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq globals_and_held) astate `Pre
+        )
+    in
+    List.for_all roots ~f:(fun root ->
+        (not (Memory.exists_edge root astate ~f:(fun _ -> true)))
+        || AbstractValue.Set.mem root (Lazy.force shared) )
+
+
   (** [wait(lock, pred)] is [while (!pred()) wait(lock);]. We unroll the loop once: where [pred()]
       is false, other threads may change what it reads while the lock is released, so we havoc that
       state and assume that [pred()] holds afterwards. The other overloads return the last value of
-      [pred()] instead, as they can stop waiting (on timeout or stop request) at any point. *)
+      [pred()] instead, as they can stop waiting (on timeout or stop request) at any point.
+
+      Whether it waits is decided by the loop of the waiting procedure, which expects both. So when
+      [pred()] is evaluated again, it no longer has the path conditions of its first evaluation, but
+      keeps its facts and effects: otherwise these tests, on the values that the procedure starts
+      from, would make every issue found after the wait latent in its callers. We do so only where
+      the wait releases a standard mutex and other threads may change all that the havoc changes;
+      elsewhere waiting may never end. *)
   let wait_with_predicate ~desc ~returns_pred_value lock pred : model =
    fun ({path; location; ret= ret_id, _} as model_data) astate non_disj ->
     let hist = Hist.single_call path location desc in
     (* releasing and re-acquiring the lock writes to it, even though its state does not change *)
     let astate =
-      AddressAttributes.add_one (fst lock)
+      AddressAttributes.add_one (fst lock.FuncArg.arg_payload)
         (WrittenTo (path.PathContext.timestamp, Trace.Immediate {location; history= hist}))
         astate
     in
     let continue = List.map ~f:Basic.map_continue in
     let outcomes holds fails = continue holds @ if returns_pred_value then continue fails else [] in
-    let wake_up astate non_disj =
-      let astate = havoc_predicate_state ~desc hist (fst pred.FuncArg.arg_payload) astate in
+    let pred_addr = fst pred.FuncArg.arg_payload in
+    (* [on_recheck] gives the woken-up state the path conditions that [pred()] is evaluated with *)
+    let wake_up ~on_recheck astate non_disj =
+      let astate = havoc_predicate_state ~desc hist pred_addr astate in
       let unknown_result = Ok (ContinueProgram (PulseOperations.havoc_id ret_id hist astate)) in
-      match call_predicate pred model_data astate non_disj with
+      match call_predicate pred model_data (on_recheck astate) non_disj with
       | None ->
           ([unknown_result], non_disj)
       | Some (results, non_disj) ->
@@ -1346,12 +1429,19 @@ module ConditionVariable = struct
     in
     match call_predicate pred model_data astate non_disj with
     | None ->
-        wake_up astate non_disj
+        wake_up ~on_recheck:Fn.id astate non_disj
     | Some (results, non_disj) ->
         let holds, fails, stopped = split_on_predicate ret_id results in
+        let releases_standard_mutex = releases_standard_mutex lock in
         let woken_up, non_disj =
           NonDisjDomain.bind (fails, non_disj) ~f:(fun fail non_disj ->
-              bind_sat_result non_disj (Sat fail) (fun astate -> wake_up astate non_disj) )
+              bind_sat_result non_disj (Sat fail) (fun fail ->
+                  let on_recheck =
+                    if releases_standard_mutex && havocs_shared_state_only pred_addr fail then
+                      PulseArithmetic.restore_conditions ~before:astate
+                    else Fn.id
+                  in
+                  wake_up ~on_recheck fail non_disj ) )
         in
         (outcomes holds fails @ woken_up @ stopped, non_disj)
 end
@@ -5639,19 +5729,18 @@ let condition_variable_matchers =
   in
   let any = "condition_variable_any" in
   let stop_token_matchers =
-    [ -"std" &:: any &:: "wait" $ any_arg $+ capt_arg_payload $+ any_arg $+ capt_arg
-      $--> wait any "wait"
-    ; -"std" &:: any &:: "wait_for" $ any_arg $+ capt_arg_payload $+ any_arg $+ any_arg $+ capt_arg
+    [ -"std" &:: any &:: "wait" $ any_arg $+ capt_arg $+ any_arg $+ capt_arg $--> wait any "wait"
+    ; -"std" &:: any &:: "wait_for" $ any_arg $+ capt_arg $+ any_arg $+ any_arg $+ capt_arg
       $--> wait any "wait_for"
-    ; -"std" &:: any &:: "wait_until" $ any_arg $+ capt_arg_payload $+ any_arg $+ any_arg
-      $+ capt_arg $--> wait any "wait_until" ]
+    ; -"std" &:: any &:: "wait_until" $ any_arg $+ capt_arg $+ any_arg $+ any_arg $+ capt_arg
+      $--> wait any "wait_until" ]
   in
   List.concat_map ["condition_variable"; any] ~f:(fun cv ->
-      [ -"std" &:: cv &:: "wait" $ any_arg $+ capt_arg_payload $+ capt_arg
+      [ -"std" &:: cv &:: "wait" $ any_arg $+ capt_arg $+ capt_arg
         $--> wait cv "wait" ~returns_pred_value:false
-      ; -"std" &:: cv &:: "wait_for" $ any_arg $+ capt_arg_payload $+ any_arg $+ capt_arg
+      ; -"std" &:: cv &:: "wait_for" $ any_arg $+ capt_arg $+ any_arg $+ capt_arg
         $--> wait cv "wait_for"
-      ; -"std" &:: cv &:: "wait_until" $ any_arg $+ capt_arg_payload $+ any_arg $+ capt_arg
+      ; -"std" &:: cv &:: "wait_until" $ any_arg $+ capt_arg $+ any_arg $+ capt_arg
         $--> wait cv "wait_until" ] )
   @ stop_token_matchers
 

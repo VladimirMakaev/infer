@@ -32,6 +32,11 @@ let map_path_condition_with_ret ~f astate ret =
       (result, AbductiveDomain.incorporate_new_eqs_on_val new_eqs ret) )
 
 
+let restore_conditions ~before astate =
+  let conditions = before.AbductiveDomain.path_condition.Formula.conditions in
+  AbductiveDomain.set_path_condition {astate.AbductiveDomain.path_condition with conditions} astate
+
+
 let literal_zero = Formula.ConstOperand (Cint IntLit.zero)
 
 let and_nonnegative v astate =

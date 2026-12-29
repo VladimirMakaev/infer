@@ -345,4 +345,225 @@ int captured_optional_reference_ok(std::mutex& m,
   return *result;
 }
 
+struct Queue {
+  std::mutex mutex;
+  std::condition_variable cv;
+  Job* job = nullptr;
+};
+
+void wait_then_clear(Queue* queue) {
+  std::unique_lock<std::mutex> lock(queue->mutex);
+  queue->cv.wait(lock, [queue] { return queue->job != nullptr; });
+  queue->job = nullptr;
+}
+
+// the path that waits does not depend on the first evaluation of the predicate
+int call_wait_then_clear_pointer_bad(Queue& queue) {
+  wait_then_clear(&queue);
+  return queue.job->id;
+}
+
+void wait_for_job(Queue* queue) {
+  std::unique_lock<std::mutex> lock(queue->mutex);
+  queue->cv.wait(lock, [queue] { return queue->job != nullptr; });
+}
+
+int call_wait_for_job_pointer_ok(Queue& queue) {
+  queue.job = nullptr;
+  wait_for_job(&queue);
+  return queue.job->id;
+}
+
+int good_job_id = 17;
+int* written_by_predicate;
+int evaluations;
+
+// each evaluation of the predicate writes null, whether the wait returns at
+// once or not
+int wait_keeps_predicate_write_bad(std::mutex& m,
+                                   std::condition_variable& cv,
+                                   bool ready) {
+  std::unique_lock<std::mutex> lock(m);
+  written_by_predicate = &good_job_id;
+  evaluations = 0;
+  cv.wait(lock, [ready] {
+    written_by_predicate = nullptr;
+    return ++evaluations > 1 || ready;
+  });
+  return *written_by_predicate;
+}
+
+int wait_keeps_predicate_write_ok(std::mutex& m,
+                                  std::condition_variable_any& cv,
+                                  bool ready) {
+  std::unique_lock<std::mutex> lock(m);
+  written_by_predicate = nullptr;
+  evaluations = 0;
+  cv.wait(lock, [ready] {
+    written_by_predicate = &good_job_id;
+    return ++evaluations > 1 || ready;
+  });
+  return *written_by_predicate;
+}
+
+// FP: on timeout, the wait evaluates the predicate again and returns that
+// value, but the model also returns the value of its first evaluation
+int FP_wait_for_evaluates_predicate_again_ok(std::mutex& m,
+                                             std::condition_variable& cv) {
+  std::unique_lock<std::mutex> lock(m);
+  evaluations = 0;
+  cv.wait_for(lock, std::chrono::seconds(1), [] { return ++evaluations > 1; });
+  if (evaluations == 1) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int FP_wait_until_evaluates_predicate_again_ok(
+    std::mutex& m,
+    std::condition_variable_any& cv,
+    std::chrono::steady_clock::time_point deadline) {
+  std::unique_lock<std::mutex> lock(m);
+  evaluations = 0;
+  if (!cv.wait_until(lock, deadline, [] { return ++evaluations > 1; })) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+int wait_for_evaluates_predicate_again_bad(std::mutex& m,
+                                           std::condition_variable& cv) {
+  std::unique_lock<std::mutex> lock(m);
+  evaluations = 0;
+  cv.wait_for(lock, std::chrono::seconds(1), [] { return ++evaluations > 1; });
+  if (evaluations == 2) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+bool wait_for_job_briefly(Queue* queue) {
+  std::unique_lock<std::mutex> lock(queue->mutex);
+  return queue->cv.wait_for(lock, std::chrono::seconds(1), [queue] {
+    return queue->job != nullptr;
+  });
+}
+
+// on a timeout with no writer, the job is still null
+int read_after_timeout_bad(Queue& queue) {
+  queue.job = nullptr;
+  if (!wait_for_job_briefly(&queue)) {
+    return queue.job->id;
+  }
+  return 0;
+}
+
+// after a wake-up, the predicate may hold when it is evaluated the third time
+int wait_for_third_evaluation_bad(std::condition_variable& cv,
+                                  std::unique_lock<std::mutex>& lock) {
+  if (cv.wait_for(lock, std::chrono::seconds(1), [count = 0]() mutable {
+        return ++count == 3;
+      })) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+bool job_ready;
+
+void set_job_ready(std::mutex& m, std::condition_variable_any& cv) {
+  std::lock_guard<std::mutex> guard(m);
+  job_ready = true;
+  cv.notify_one();
+}
+
+// another thread may call set_job_ready before the deadline
+int wait_until_set_by_writer_bad(
+    std::mutex& m,
+    std::condition_variable_any& cv,
+    std::chrono::steady_clock::time_point deadline) {
+  std::unique_lock<std::mutex> lock(m);
+  job_ready = false;
+  if (cv.wait_until(lock, deadline, [] { return job_ready; })) {
+    int* p = nullptr;
+    return *p;
+  }
+  return 0;
+}
+
+bool lock_released;
+
+struct ObservableLock {
+  std::mutex mutex;
+  void lock() { mutex.lock(); }
+  void unlock() {
+    lock_released = true;
+    mutex.unlock();
+  }
+};
+
+// the wait releases the lock before it evaluates the predicate again
+int wait_for_custom_lock_ok(std::condition_variable_any& cv) {
+  ObservableLock lock;
+  lock.lock();
+  written_by_predicate = &good_job_id;
+  lock_released = false;
+  evaluations = 0;
+  cv.wait_for(lock, std::chrono::milliseconds(1), [] {
+    if (++evaluations > 1 && !lock_released) {
+      written_by_predicate = nullptr;
+    }
+    return false;
+  });
+  lock.unlock();
+  return *written_by_predicate;
+}
+
+class SelfWorker {
+ public:
+  bool has_job() {
+    return [this] { return job_ != nullptr; }();
+  }
+
+  void wait_then_clear_self() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    SelfWorker* self = this;
+    cv_.wait(lock, [self] { return self->job_ != nullptr; });
+    job_ = nullptr;
+  }
+
+  void wait_then_clear_indirect() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    SelfWorker* self = this;
+    cv_.wait(lock, [self] { return self->has_job(); });
+    job_ = nullptr;
+  }
+
+  int wait_for_job_self_ok() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    job_ = nullptr;
+    SelfWorker* self = this;
+    cv_.wait(lock, [self] { return self->job_ != nullptr; });
+    return job_->id;
+  }
+
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  Job* job_ = nullptr;
+};
+
+int call_wait_then_clear_self_bad(SelfWorker& worker) {
+  worker.wait_then_clear_self();
+  return worker.job_->id;
+}
+
+int call_wait_then_clear_indirect_bad(SelfWorker& worker) {
+  worker.wait_then_clear_indirect();
+  return worker.job_->id;
+}
+
 } // namespace condition_variable
