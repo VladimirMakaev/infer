@@ -261,3 +261,27 @@ void asio_close_then_close_again_bad(const char* path) {
     close(s);
   }
 }
+
+// [std::vector::swap] has no model, so the descriptor stays in the caller's vector after the swap
+// and is never seen to become unreachable. Here the element ends up in a local vector, which is
+// then destroyed, so the descriptor leaks and nothing reports it.
+void FN_push_back_fd_then_swap_with_local_vector_bad(std::vector<int>& fds, const char* path) {
+  std::vector<int> local;
+  int fd = open(path, O_RDONLY);
+  fds.push_back(fd);
+  fds.swap(local);
+}
+
+// The same through the usual idiom to free a vector's memory: swap it with an empty temporary.
+void FN_push_back_fd_then_swap_with_temporary_bad(std::vector<int>& fds, const char* path) {
+  int fd = open(path, O_RDONLY);
+  fds.push_back(fd);
+  std::vector<int>().swap(fds);
+}
+
+// The control: an element the vector drops through a modelled call is reported.
+void push_back_fd_then_resize_to_zero_bad(std::vector<int>& fds, const char* path) {
+  int fd = open(path, O_RDONLY);
+  fds.push_back(fd);
+  fds.resize(0);
+}
