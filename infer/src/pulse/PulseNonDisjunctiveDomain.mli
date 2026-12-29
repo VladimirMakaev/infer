@@ -58,6 +58,12 @@ val has_dropped_disjuncts : t -> bool
 (** the analysis abandoned states in this procedure, so what it did not see is not evidence of
     absence *)
 
+val changes_keys : t -> bool
+(** SCRATCH PROTOTYPE: some path of this procedure, kept or dropped, may have changed the keys of a
+    standard container that its callers can reach *)
+
+val set_changes_keys : t -> t
+
 val pp_with_kind : Pp.print_kind -> F.formatter -> t -> unit
 
 type summary
@@ -76,6 +82,8 @@ module Summary : sig
   val get_transitive_info_if_not_top : t -> TransitiveInfo.t option
 
   val has_dropped_disjuncts : t -> bool
+
+  val changes_keys : t -> bool
 
   val get_pre_post : t -> AbductiveDomain.Summary.t AbstractDomain.Types.bottom_lifted
 

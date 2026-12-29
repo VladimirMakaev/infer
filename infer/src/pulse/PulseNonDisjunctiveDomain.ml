@@ -1291,27 +1291,36 @@ type t =
   { intra: IntraDom.t
   ; inter: InterDom.t
   ; has_dropped_disjuncts: AbstractDomain.BooleanOr.t
+  ; changes_keys: AbstractDomain.BooleanOr.t
   ; astate: OverApproxDomain.t }
 [@@deriving abstract_domain]
 
 let pp_with_kind pp_kind fmt
-    ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"]) =
-  F.fprintf fmt "@[over-approx: %a@\n%a,@ %a%s@]"
+    ({intra; inter; has_dropped_disjuncts; changes_keys; astate}
+     [@warning "missing-record-field-pattern"] ) =
+  F.fprintf fmt "@[over-approx: %a@\n%a,@ %a%s%s@]"
     (OverApproxDomain.pp_with_kind pp_kind)
     astate IntraDom.pp intra InterDom.pp inter
     (if has_dropped_disjuncts then " (some disjuncts dropped)" else "")
+    (if changes_keys then " (changes keys)" else "")
 
 
 let pp fmt non_disj = pp_with_kind TEXT fmt non_disj
 
 let bottom =
-  {intra= IntraDom.bottom; inter= InterDom.bottom; has_dropped_disjuncts= false; astate= Bottom}
+  { intra= IntraDom.bottom
+  ; inter= InterDom.bottom
+  ; has_dropped_disjuncts= false
+  ; changes_keys= false
+  ; astate= Bottom }
 
 
 let is_bottom
-    ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"]) =
+    ({intra; inter; has_dropped_disjuncts; changes_keys; astate}
+     [@warning "missing-record-field-pattern"] ) =
   IntraDom.is_bottom intra && InterDom.is_bottom inter
   && AbstractDomain.BooleanOr.is_bottom has_dropped_disjuncts
+  && AbstractDomain.BooleanOr.is_bottom changes_keys
   && OverApproxDomain.is_bottom astate
 
 
@@ -1319,23 +1328,25 @@ let top =
   { intra= IntraDom.top
   ; inter= InterDom.top
   ; has_dropped_disjuncts= true
+  ; changes_keys= true
   ; astate= OverApproxDomain.top }
 
 
-let is_top ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"])
-    =
-  IntraDom.is_top intra && InterDom.is_top inter && has_dropped_disjuncts
+let is_top
+    ({intra; inter; has_dropped_disjuncts; changes_keys; astate}
+     [@warning "missing-record-field-pattern"] ) =
+  IntraDom.is_top intra && InterDom.is_top inter && has_dropped_disjuncts && changes_keys
   && OverApproxDomain.is_top astate
 
 
 let bottom_keeping_dropped_disjuncts
-    ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"]) =
-  {bottom with has_dropped_disjuncts}
+    ({has_dropped_disjuncts; changes_keys} [@warning "missing-record-field-pattern"]) =
+  {bottom with has_dropped_disjuncts; changes_keys}
 
 
-let top_keeping_dropped_disjuncts ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"])
-    =
-  {top with has_dropped_disjuncts}
+let top_keeping_dropped_disjuncts
+    ({has_dropped_disjuncts; changes_keys} [@warning "missing-record-field-pattern"]) =
+  {top with has_dropped_disjuncts; changes_keys}
 
 
 (* faster? *)
@@ -1363,6 +1374,12 @@ let mark_parameter_as_modified ~is_modified ~var =
 let checked_via_destructor var = map_intra (IntraDom.checked_via_destructor var)
 
 let has_dropped_disjuncts {has_dropped_disjuncts} = has_dropped_disjuncts
+
+let changes_keys {changes_keys} = changes_keys
+
+let set_changes_keys non_disj =
+  if non_disj.changes_keys then non_disj else {non_disj with changes_keys= true}
+
 
 let get_copied ~ref_formals ~ptr_formals ~ref_captures ~copy_order {intra; has_dropped_disjuncts} =
   IntraDom.get_copied ~ref_formals ~ptr_formals ~ref_captures ~copy_order ~has_dropped_disjuncts
@@ -1497,13 +1514,14 @@ let astate_is_bottom {astate} = OverApproxDomain.is_bottom astate
 type summary =
   { transitive_info: InterDom.t
   ; has_dropped_disjuncts: AbstractDomain.BooleanOr.t
+  ; changes_keys: AbstractDomain.BooleanOr.t
   ; astate: AbductiveDomain.Summary.t AbstractDomain.Types.bottom_lifted
   ; move_operation_copies: AbstractDomain.BooleanOr.t
         (** the procedure is a move operation and copies rather than moves, so [std::move] into it
             buys nothing *) }
 
 let make_summary proc_attributes location
-    ({inter= transitive_info; has_dropped_disjuncts; astate} : t) =
+    ({inter= transitive_info; has_dropped_disjuncts; changes_keys; astate} : t) =
   let astate =
     match astate with
     | Bottom ->
@@ -1515,7 +1533,7 @@ let make_summary proc_attributes location
       | _ ->
           (* TODO(join): we should be more lenient here *) Bottom )
   in
-  {transitive_info; has_dropped_disjuncts; astate; move_operation_copies= false}
+  {transitive_info; has_dropped_disjuncts; changes_keys; astate; move_operation_copies= false}
 
 
 let apply_summary ~callee_pname ~call_loc ~skip_transitive_accesses (non_disj : t) summary =
@@ -1523,7 +1541,7 @@ let apply_summary ~callee_pname ~call_loc ~skip_transitive_accesses (non_disj : 
     { non_disj with
       has_dropped_disjuncts=
         AbstractDomain.BooleanOr.join non_disj.has_dropped_disjuncts summary.has_dropped_disjuncts
-    }
+    ; changes_keys= AbstractDomain.BooleanOr.join non_disj.changes_keys summary.changes_keys }
   in
   map_inter
     (InterDom.apply_summary ~callee_pname ~call_loc ~skip_transitive_accesses
@@ -1536,17 +1554,19 @@ module Summary = struct
 
   let yojson_of_t {transitive_info} = InterDom.yojson_of_t transitive_info
 
-  let pp fmt {transitive_info; has_dropped_disjuncts; astate; move_operation_copies} =
-    F.fprintf fmt "over-approx:@[%a@]@\n%a%s%s"
+  let pp fmt {transitive_info; has_dropped_disjuncts; changes_keys; astate; move_operation_copies} =
+    F.fprintf fmt "over-approx:@[%a@]@\n%a%s%s%s"
       (AbstractDomain.BottomLiftedUtils.pp AbductiveDomain.Summary.pp)
       astate InterDom.pp transitive_info
       (if has_dropped_disjuncts then " (some disjuncts dropped)" else "")
+      (if changes_keys then " (changes keys)" else "")
       (if move_operation_copies then " (move operation copies)" else "")
 
 
   let bottom =
     { transitive_info= InterDom.bottom
     ; has_dropped_disjuncts= AbstractDomain.BooleanOr.bottom
+    ; changes_keys= AbstractDomain.BooleanOr.bottom
     ; astate= Bottom
     ; move_operation_copies= AbstractDomain.BooleanOr.bottom }
 
@@ -1554,15 +1574,18 @@ module Summary = struct
   let join
       { transitive_info= transitive_info1
       ; has_dropped_disjuncts= has_dropped_disjuncts1
+      ; changes_keys= changes_keys1
       ; astate= astate1
       ; move_operation_copies= move_operation_copies1 }
       { transitive_info= transitive_info2
       ; has_dropped_disjuncts= has_dropped_disjuncts2
+      ; changes_keys= changes_keys2
       ; astate= astate2
       ; move_operation_copies= move_operation_copies2 } =
     { transitive_info= InterDom.join transitive_info1 transitive_info2
     ; has_dropped_disjuncts=
         AbstractDomain.BooleanOr.join has_dropped_disjuncts1 has_dropped_disjuncts2
+    ; changes_keys= AbstractDomain.BooleanOr.join changes_keys1 changes_keys2
     ; astate= AbstractDomain.BottomLiftedUtils.join PulseJoin.join_summaries astate1 astate2
     ; move_operation_copies=
         AbstractDomain.BooleanOr.join move_operation_copies1 move_operation_copies2 }
@@ -1573,6 +1596,8 @@ module Summary = struct
 
 
   let has_dropped_disjuncts {has_dropped_disjuncts} = has_dropped_disjuncts
+
+  let changes_keys {changes_keys} = changes_keys
 
   let get_pre_post {astate} = astate
 

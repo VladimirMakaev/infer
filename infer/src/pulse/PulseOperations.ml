@@ -280,6 +280,10 @@ module ModeledField = struct
   let weak_ptr_pointer = Fieldname.make pulse_model_type "__infer_weak_backing_pointer"
 
   let weak_ptr_count = Fieldname.make pulse_model_type "__infer_weak_backing_count"
+
+  let container_keys_epoch = Fieldname.make pulse_model_type "__infer_keys_epoch"
+
+  let is_ghost field = Fieldname.equal field container_keys_epoch
 end
 
 let invalidate_string_contents_proofs astate =
@@ -316,6 +320,142 @@ let fold_reachable_from ~f args astate =
 let conservatively_initialize_args arg_values astate =
   fold_reachable_from ~f:AddressAttributes.initialize arg_values astate
 
+
+(* SCRATCH PROTOTYPE (design item, never committed): key epochs renewed at calls and joins *)
+module KeysEpoch = struct
+  let variant =
+    lazy (match Sys.getenv "INFER_KEYS_EPOCH_VARIANT" with Some s -> Int.of_string s | None -> 4)
+
+
+  let at_least n = Int.( >= ) (Lazy.force variant) n
+
+  let changed = DLS.new_key (fun () -> false)
+
+  let take_changed () =
+    let b = DLS.get changed in
+    DLS.set changed false ;
+    b
+
+
+  let restore b = DLS.set changed (b || DLS.get changed)
+
+  let note_changed () = DLS.set changed true
+
+  let renewals = DLS.new_key (fun () -> 0)
+
+  (** the address of a variable of the procedure that is not a global: its contents die with the
+      procedure, so no caller sees a change of them *)
+  let is_local_storage astate addr =
+    AbductiveDomain.Stack.exists
+      (fun var value ->
+        Var.is_pvar var
+        && (not (Var.is_global var))
+        && AbstractValue.equal (ValueOrigin.value value) addr )
+      astate
+
+
+  let renew_epoch_cell path location hist cell astate =
+    DLS.set renewals (DLS.get renewals + 1) ;
+    Memory.add_edge path cell Dereference (AbstractValue.mk_fresh (), hist) location astate
+
+
+  (** renew the materialised epochs held by the addresses in [addrs] *)
+  let renew_in path location hist addrs astate =
+    AbstractValue.Set.fold
+      (fun addr astate ->
+        match Memory.find_edge_opt addr (FieldAccess ModeledField.container_keys_epoch) astate with
+        | Some cell ->
+            renew_epoch_cell path location hist cell astate
+        | None ->
+            astate )
+      addrs astate
+
+
+  let has_materialised_epoch astate =
+    let heap = (astate.AbductiveDomain.post :> BaseDomain.t).heap in
+    UnsafeMemory.exists
+      (fun _ edges ->
+        Option.is_some
+          (UnsafeMemory.Edges.find_opt (FieldAccess ModeledField.container_keys_epoch) edges) )
+      heap
+
+
+  let global_roots astate =
+    AbductiveDomain.Stack.fold
+      (fun var value roots -> if Var.is_global var then ValueOrigin.value value :: roots else roots)
+      astate []
+
+
+  (* the field of [PulseModelsGenericArrayBackedCollection] that holds the backing array *)
+  let backing_array_field = Fieldname.make pulse_model_type "__infer_backing_array"
+
+  (** the containers of the post with a materialised epoch: (container, epoch cell) *)
+  let containers_with_epoch astate =
+    let heap = (astate.AbductiveDomain.post :> BaseDomain.t).heap in
+    UnsafeMemory.fold
+      (fun c edges acc ->
+        match UnsafeMemory.Edges.find_opt (FieldAccess backing_array_field) edges with
+        | Some (field_cell, _) -> (
+            let epoch_cell =
+              let open IOption.Let_syntax in
+              let* arr, _ = Memory.find_edge_opt field_cell Dereference astate in
+              Memory.find_edge_opt arr (FieldAccess ModeledField.container_keys_epoch) astate
+            in
+            match epoch_cell with Some cell -> (c, cell) :: acc | None -> acc )
+        | None ->
+            acc )
+      heap []
+
+
+  (** the path condition alone proves [c1 <> c2], as the program's own test [&a == &b] leaves it:
+      the heap's separation makes any two cells of the pre distinct, which formals that alias are
+      not *)
+  let provably_distinct astate c1 c2 =
+    AbductiveDomain.cannot_be_equal_by_local_storage astate c1 c2
+    || Formula.prune_binop ~negated:false Eq (AbstractValueOperand c1) (AbstractValueOperand c2)
+         astate.AbductiveDomain.path_condition
+       |> SatUnsat.sat |> Option.is_none
+
+
+  (** V4: renew the epochs of the containers that are not provably distinct from one of [mutated] *)
+  let renew_aliases path location hist ~mutated astate =
+    if at_least 4 then
+      List.fold (containers_with_epoch astate) ~init:astate ~f:(fun astate (c, cell) ->
+          if
+            List.exists mutated ~f:(fun m ->
+                (not (AbstractValue.equal m c)) && not (provably_distinct astate c m) )
+          then renew_epoch_cell path location hist cell astate
+          else astate )
+    else astate
+
+
+  let is_container astate addr =
+    Option.is_some (Memory.find_edge_opt addr (FieldAccess backing_array_field) astate)
+
+
+  (** an opaque or key-changing callee reaches what its arguments reach and what the globals reach,
+      and (V4) the containers that may alias the containers it reaches *)
+  let renew_reachable path location hist ~roots astate =
+    if has_materialised_epoch astate then
+      let roots = roots @ global_roots astate in
+      let reachable =
+        AbductiveDomain.reachable_addresses_from (Stdlib.List.to_seq roots) astate `Post
+      in
+      let astate = renew_in path location hist reachable astate in
+      let mutated = AbstractValue.Set.filter (is_container astate) reachable in
+      renew_aliases path location hist ~mutated:(AbstractValue.Set.elements mutated) astate
+    else astate
+
+
+  (** renew every materialised epoch reachable from [root] alone *)
+  let renew_from path location hist root astate =
+    let reachable =
+      AbductiveDomain.reachable_addresses_from (Stdlib.Seq.return root) astate `Post
+    in
+    let astate = renew_in path location hist reachable astate in
+    if is_container astate root then renew_aliases path location hist ~mutated:[root] astate
+    else astate
+end
 
 let remove_allocation_attr_transitively arg_values astate =
   L.d_printfln ~color:Orange "remove_allocation_attr_transitively from [%a]"

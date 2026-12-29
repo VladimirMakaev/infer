@@ -378,6 +378,16 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     ValueHistory.unknown_call reason actuals_hists call_loc timestamp
   in
   let ret_val = AbstractValue.mk_fresh () in
+  (* SCRATCH PROTOTYPE V2: an opaque callee can change the keys of any container that its arguments
+     or the globals reach, through const references too *)
+  let astate0 =
+    if PulseOperations.KeysEpoch.at_least 2 && not force_pure then (
+      PulseOperations.KeysEpoch.note_changed () ;
+      PulseOperations.KeysEpoch.renew_reachable path call_loc hist
+        ~roots:(List.map actuals ~f:(fun ((value, _), _) -> value))
+        astate0 )
+    else astate0
+  in
   (* record the [ReturnedFromUnknown] attribute from ret_v -> actuals for checking for modifications to copies *)
   let astate = add_returned_from_unknown callee_pname_opt ret_val actuals astate0 in
   let astate = PulseOperations.write_id (fst ret) (ret_val, hist) astate in
@@ -1877,6 +1887,18 @@ let call ?disjunct_limit ({InterproceduralAnalysis.analyze_dependency} as analys
       in
       (res, non_disj, contradiction, `UnknownCall)
   | Ok summary ->
+      (* SCRATCH PROTOTYPE V2: a callee that may change keys, on any of its paths, kept or dropped,
+         ends the epochs of the containers it can reach before its summary applies *)
+      let astate =
+        if
+          PulseOperations.KeysEpoch.at_least 2
+          && NonDisjDomain.Summary.changes_keys summary.PulseSummary.main.non_disj
+        then
+          PulseOperations.KeysEpoch.renew_reachable path call_loc ValueHistory.epoch
+            ~roots:(List.map actuals ~f:(fun ((value, _), _) -> value))
+            astate
+        else astate
+      in
       let is_pulse_specialization_limit_reached =
         Specialization.Pulse.is_pulse_specialization_limit_reached summary.PulseSummary.specialized
       in

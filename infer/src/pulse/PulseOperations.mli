@@ -96,9 +96,44 @@ module ModeledField : sig
   val weak_ptr_count : Fieldname.t
   (** Pointer to the reference count of the object observed by a [std::weak_ptr], shared with the
       [std::shared_ptr]s owning the object *)
+
+  val container_keys_epoch : Fieldname.t
+  (** The epoch of the keys of a standard container, which its models replace whenever the keys may
+      change *)
+
+  val is_ghost : Fieldname.t -> bool
+  (** whether the field is bookkeeping of the models that no program can read, so that writing it is
+      no effect of the program *)
 end
 
 val conservatively_initialize_args : AbstractValue.t list -> t -> t
+
+(** SCRATCH PROTOTYPE (design item, never committed) *)
+module KeysEpoch : sig
+  val at_least : int -> bool
+  (** the prototype variant, from INFER_KEYS_EPOCH_VARIANT, is at least this *)
+
+  val take_changed : unit -> bool
+
+  val restore : bool -> unit
+
+  val note_changed : unit -> unit
+
+  val renewals : int DLS.key
+
+  val is_local_storage : t -> AbstractValue.t -> bool
+
+  val renew_epoch_cell :
+    PathContext.t -> Location.t -> ValueHistory.t -> AbstractValue.t * ValueHistory.t -> t -> t
+
+  val renew_aliases :
+    PathContext.t -> Location.t -> ValueHistory.t -> mutated:AbstractValue.t list -> t -> t
+
+  val renew_reachable :
+    PathContext.t -> Location.t -> ValueHistory.t -> roots:AbstractValue.t list -> t -> t
+
+  val renew_from : PathContext.t -> Location.t -> ValueHistory.t -> AbstractValue.t -> t -> t
+end
 (** Set all reachable values from the given list as initialized conservatively. *)
 
 val remove_allocation_attr_transitively : AbstractValue.t list -> t -> t
