@@ -362,6 +362,11 @@ module Attribute = struct
       (* Stored or passed through an integer conversion that Pulse evaluates as the identity, so
          the value may be outside the range of the type it is read with. Post-only, payload-free;
          appended to preserve existing ranks. *)
+    | NullableRead
+      (* The contents of this pointer were read without requiring it to be valid, by a model
+         whose result does not depend on them when the pointer is null (e.g. [x.equals(null)] is
+         false). The cells are void if the pointer turns out to be null, so that is not a
+         contradiction. Payload-free; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -483,6 +488,8 @@ module Attribute = struct
         F.pp_print_string f "CppDeleteMayKeepStorage"
     | ConvertedInteger ->
         F.pp_print_string f "ConvertedInteger"
+    | NullableRead ->
+        F.pp_print_string f "NullableRead"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -614,6 +621,7 @@ module Attribute = struct
     | MustBeValid _
     | MustBeInitialized _
     | MustNotBeTainted _
+    | NullableRead
     | UsedAsBranchCond _ ->
         true
     | FailureOutcome _
@@ -688,6 +696,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | NullableRead
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -746,6 +755,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | NullableRead
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -891,6 +901,7 @@ module Attribute = struct
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
       | ConvertedInteger
+      | NullableRead
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -1018,6 +1029,7 @@ module Attribute = struct
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
       | ConvertedInteger
+      | NullableRead
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1395,6 +1407,12 @@ module Attributes = struct
   let is_converted_integer attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.convertedinteger.rank)
 
+
+  let is_nullable_read attrs =
+    Option.is_some (Set.find_rank attrs Attribute.Variants.nullableread.rank)
+
+
+  let remove_nullable_read = remove_by_rank Attribute.Variants.nullableread.rank
 
   let get_allocation =
     get_by_rank Attribute.allocated_rank ~dest:(function[@warning "-partial-match"]

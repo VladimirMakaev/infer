@@ -152,6 +152,8 @@ module type S = sig
 
   val remove_must_be_valid_attr : key -> t -> t
 
+  val remove_nullable_read : key -> t -> t
+
   val initialize : key -> t -> t
 
   val uninitialize : key -> Attribute.UninitializedTyp.t -> t -> t

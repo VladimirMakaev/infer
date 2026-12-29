@@ -1774,13 +1774,15 @@ let caller_effect_omitted (a : Attribute.t) =
   | AddressOfAllocatedBlock
   | CopiedSomewhereUnseen
   | CppDeleteMayKeepStorage
-  | ConvertedInteger ->
+  | ConvertedInteger
+  | NullableRead ->
       (* section 6.7 or not exported: bookkeeping (ownership, leaks, models, taint), requirements
          on states a harness never builds (initialization), unknown effects (signalled
          by the skipped calls, section 8.5), or [CppLifetimeBegun] and
          [CppDeleteMayKeepStorage], which only lift or withhold an invalidation in the caller
          and make nothing exported untrue, or [ConvertedInteger], which only tells a caller
-         applying the summary which range facts may be dropped *)
+         applying the summary which range facts may be dropped, or [NullableRead], which only
+         tells a caller passing null that the cells read there are not required *)
       None
 
 

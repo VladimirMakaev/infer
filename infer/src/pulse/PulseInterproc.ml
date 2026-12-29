@@ -706,6 +706,27 @@ let check_dict_keys {astate; callee_pre_dict_keys; callee_proc_name; call_locati
 
 (* {3 reading the pre from the current state} *)
 
+(** The callee read the contents of the caller's [addr_caller] without requiring it to be valid
+    ([NullableRead]). If the caller knows nothing of its contents yet, it may still find it null
+    later, so pass the attribute on; an address with cells or an allocation of its own does not get
+    it. *)
+let mark_nullable_read_if_unbacked addr_caller call_state =
+  let astate = call_state.astate in
+  let has_cells pre_or_post =
+    AbductiveDomain.Memory.exists_edge ~pre_or_post addr_caller astate ~f:(fun _ -> true)
+  in
+  if
+    has_cells `Pre || has_cells `Post
+    || Option.is_some (AddressAttributes.get_allocation_attr addr_caller astate)
+  then call_state
+  else
+    let astate =
+      AddressAttributes.abduce_one addr_caller NullableRead astate
+      |> AddressAttributes.add_one addr_caller NullableRead
+    in
+    {call_state with astate}
+
+
 (** Materialize the (abstract memory) subgraph of [pre] reachable from [addr_pre] in
     [call_state.astate] starting from address [addr_caller]. Report an error if some invalid
     addresses are traversed in the process. *)
@@ -719,6 +740,13 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
   | `NotAlreadyVisited -> (
       L.d_printfln "visiting from address %a <-> %a" AbstractValue.pp addr_pre AbstractValue.pp
         (fst addr_hist_caller) ;
+      (* the callee read the contents of [addr_pre] without requiring it to be valid
+         ([NullableRead]): what it computed from them does not depend on them when it is null *)
+      let is_nullable_read_only =
+        UnsafeAttributes.find_opt addr_pre call_state.callee_pre.BaseDomain.attrs
+        |> Option.exists ~f:(fun attrs ->
+            Attributes.is_nullable_read attrs && Option.is_none (Attributes.get_must_be_valid attrs) )
+      in
       match UnsafeMemory.find_opt addr_pre call_state.callee_pre.BaseDomain.heap with
       | None ->
           Ok call_state
@@ -728,6 +756,9 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
             (AbductiveDomain.CanonValue.canon' call_state.astate (fst addr_hist_caller))
             (call_state.astate.post :> BaseDomain.t).attrs
         with
+        | Error _ when is_nullable_read_only ->
+            (* e.g. null passed to [x.equals(_)]: there is nothing to read and nothing to report *)
+            Ok call_state
         | Error _ ->
             (* The address is invalid in the current state but the summary has edges starting from
                that address in memory. Don't "dereference" invalid addresses by accessing their
@@ -749,6 +780,11 @@ let rec materialize_pre_from_address ~addr_pre cell_id ~addr_hist_caller path ca
                 first_error= Option.first_some call_state.first_error (Some (fst addr_hist_caller))
               }
         | Ok () ->
+            let call_state =
+              if is_nullable_read_only then
+                mark_nullable_read_if_unbacked (fst addr_hist_caller) call_state
+              else call_state
+            in
             let* astate = check_dict_keys call_state in
             PulseResult.container_fold ~fold:UnsafeMemory.Edges.fold ~init:{call_state with astate}
               edges_pre ~f:(fun call_state (access_callee, (addr_pre_dest, pre_hist)) ->
@@ -897,6 +933,9 @@ let caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attr
   let attrs =
     Attributes.add_call_and_subst f_subst timestamp call_state.callee_proc_name
       call_state.call_location caller_history callee_attrs
+    (* only [materialize_pre_from_address] decides which caller addresses get [NullableRead]: one
+       with cells of its own, e.g. an allocated object, must not *)
+    |> Attributes.remove NullableRead
   in
   ({call_state with subst= !subst_ref}, attrs)
 
