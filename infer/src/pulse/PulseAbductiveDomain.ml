@@ -807,6 +807,17 @@ module Internal = struct
         | result ->
             result
       in
+      (* an access that requires [addr] to be valid makes its cells part of the state for good: they
+         are no longer the optional cells of a [NullableRead] *)
+      let astate =
+        if
+          BaseAddressAttributes.find_opt addr (astate.post :> base_domain).attrs
+          |> Option.exists ~f:Attributes.is_nullable_read
+        then
+          map_post_attrs astate ~f:(BaseAddressAttributes.remove_nullable_read addr)
+          |> map_pre_attrs ~f:(BaseAddressAttributes.remove_nullable_read addr)
+        else astate
+      in
       (* if [address] is in [pre] and it should be valid then that fact goes in the precondition *)
       abduce_one addr
         (MustBeValid (path.PathContext.timestamp, access_trace, must_be_valid_reason))
@@ -1218,6 +1229,13 @@ module Internal = struct
     || RawMemory.is_allocated (pre :> BaseDomain.t).heap v
 
 
+  let is_nullable_read {post; pre} v =
+    let has attrs =
+      PulseBaseAddressAttributes.find_opt v attrs |> Option.exists ~f:Attributes.is_nullable_read
+    in
+    has (post :> BaseDomain.t).attrs || has (pre :> BaseDomain.t).attrs
+
+
   let is_stack_allocated stack_allocations v =
     AbstractValue.Set.mem v (Lazy.force stack_allocations)
 
@@ -1409,6 +1427,10 @@ module Internal = struct
                 (CanonValue.unsafe_cast v [@alert "-deprecated"])
                 astate
             with
+            | None when is_nullable_read astate v ->
+                (* [v|->-] was read without requiring [v] to be valid ([NullableRead]): those cells
+                   do not exist when [v] is null, which is therefore not a contradiction *)
+                Continue (astate, error)
             | None ->
                 (* we don't know why [v|->-] is in the state, weird and probably cannot happen; drop
                    the path because we won't be able to give a sensible error *)

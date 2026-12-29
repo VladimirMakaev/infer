@@ -272,6 +272,12 @@ type t =
           Pulse evaluates as the identity: it may be outside the range of the type it is then read
           with, so a callee's range fact about it that contradicts a call does not make the call
           infeasible. Post-only, payload-free. Appended to preserve existing ranks. *)
+  | NullableRead
+      (** the contents of this pointer were read without requiring it to be valid, by a model whose
+          result does not depend on them when the pointer is null ([x.equals(null)] is false): the
+          cells are void if the pointer turns out to be null, so that is not a contradiction, and a
+          caller passing null does not need them. Payload-free. Appended to preserve existing ranks.
+      *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -309,6 +315,10 @@ module Attributes : sig
   val is_cpp_delete_may_keep_storage : t -> bool
 
   val is_converted_integer : t -> bool
+
+  val is_nullable_read : t -> bool
+
+  val remove_nullable_read : t -> t
 
   val remove_allocation : t -> t
 

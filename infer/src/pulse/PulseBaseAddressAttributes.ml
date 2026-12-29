@@ -268,6 +268,8 @@ let get_hack_builder = get_attribute Attributes.get_hack_builder
 
 let remove_must_be_valid_attr = remove_attribute Attributes.remove_must_be_valid
 
+let remove_nullable_read = remove_attribute Attributes.remove_nullable_read
+
 let map_attributes ~f =
   Graph.filter_map (fun _addr attrs ->
       let new_attrs = f attrs in
@@ -599,6 +601,8 @@ module type S = sig
   val finalize_all_hack_builders : t -> t
 
   val remove_must_be_valid_attr : key -> t -> t
+
+  val remove_nullable_read : key -> t -> t
 
   val initialize : key -> t -> t
 

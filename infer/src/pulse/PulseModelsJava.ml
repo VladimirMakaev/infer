@@ -1171,6 +1171,66 @@ module Collection = struct
     SatUnsat.to_list astate1 @ astates2
 end
 
+(* [equals] of a final boxed class that keeps its value in [field]. The receiver is read as usual,
+   so a null receiver is still reported. [x.equals(y)] is false when [y] is null or of another
+   class. An argument already backed by memory is read and compared as before. Any other argument
+   may be null: its value is read without requiring it to be valid, it is marked [NullableRead] so
+   that it may still turn out to be null, here or in a caller, and the result is
+   [y != null && x.value == y.value], which is false for a null [y] without splitting the path. *)
+let boxed_equals field this arg : model =
+  let open DSL.Syntax in
+  start_model
+  @@ fun () ->
+  let* this_value = load_access this (FieldAccess field) in
+  let* arg_is_null =
+    exec_pure_operation (fun astate -> PulseArithmetic.is_known_zero astate (fst arg))
+  in
+  let* arg_type = get_dynamic_type ~ask_specialization:false arg in
+  let arg_is_other_class =
+    match arg_type with
+    | Some {Formula.typ= {desc= Tstruct name | Tptr ({desc= Tstruct name}, _)}} ->
+        not (Typ.Name.equal name (Fieldname.get_class_name field))
+    | _ ->
+        false
+  in
+  let* arg_is_backed =
+    exec_pure_operation (fun astate ->
+        let has_cells pre_or_post =
+          AbductiveDomain.Memory.exists_edge ~pre_or_post (fst arg) astate ~f:(fun _ -> true)
+        in
+        let is_nullable_read =
+          AddressAttributes.find_opt `Post (fst arg) astate
+          |> Option.exists ~f:Attributes.is_nullable_read
+        in
+        (has_cells `Pre || has_cells `Post) && not is_nullable_read )
+  in
+  if arg_is_null || arg_is_other_class then
+    let* zero = int 0 in
+    assign_ret zero
+  else if arg_is_backed then
+    let* arg_value = load_access arg (FieldAccess field) in
+    let* res = binop Eq this_value arg_value in
+    assign_ret res
+  else
+    let* arg_value =
+      exec_operation (fun astate ->
+          let astate, field_addr =
+            AbductiveDomain.Memory.eval_edge arg (FieldAccess field) astate
+          in
+          let astate, value = AbductiveDomain.Memory.eval_edge field_addr Dereference astate in
+          let astate =
+            AddressAttributes.abduce_one (fst arg) NullableRead astate
+            |> AddressAttributes.add_one (fst arg) NullableRead
+          in
+          (value, astate) )
+    in
+    let* same_value = binop Eq this_value arg_value in
+    let* null = null in
+    let* not_null = binop Ne arg null in
+    let* res = binop LAnd not_null same_value in
+    assign_ret res
+
+
 module Integer = struct
   let internal_int = mk_java_field "java.lang" "Integer" "__infer_model_backing_int"
 
@@ -1179,15 +1239,7 @@ module Integer = struct
     start_model @@ fun () -> store_field ~ref:this internal_int init_value
 
 
-  let equals this arg : model =
-    let open DSL.Syntax in
-    start_model
-    @@ fun () ->
-    let* this_int = load_access this (FieldAccess internal_int) in
-    let* arg_int = load_access arg (FieldAccess internal_int) in
-    let* res = binop Eq this_int arg_int in
-    assign_ret res
-
+  let equals this arg : model = boxed_equals internal_int this arg
 
   let int_val this : model =
     let open DSL.Syntax in
@@ -1214,15 +1266,7 @@ module Boolean = struct
     start_model @@ fun () -> store_field ~ref:this internal_boolean init_value
 
 
-  let equals this arg : model =
-    let open DSL.Syntax in
-    start_model
-    @@ fun () ->
-    let* this_boolean = load_access this (FieldAccess internal_boolean) in
-    let* arg_boolean = load_access arg (FieldAccess internal_boolean) in
-    let* res = binop Eq this_boolean arg_boolean in
-    assign_ret res
-
+  let equals this arg : model = boxed_equals internal_boolean this arg
 
   let boolean_val this : model =
     let open DSL.Syntax in

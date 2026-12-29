@@ -247,6 +247,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
   | CppDeleteMayKeepStorage
   (* the value may be outside its range if it was converted on one of the two paths *)
   | ConvertedInteger
+  (* the cells read on one of the two paths need not exist if the pointer is null *)
+  | NullableRead
   | DerivedFrom _
   | InReportedRetainCycle
   | LastLookup _
