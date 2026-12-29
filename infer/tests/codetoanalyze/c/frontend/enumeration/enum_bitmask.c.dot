@@ -1,17 +1,17 @@
 /* @generated */
 digraph cfg {
-"main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_1" [label="1: Start main\nFormals: \nLocals:  option2:int option1:int \n  " color=yellow style=filled]
+"main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_1" [label="1: Start main\nFormals: \nLocals:  option2:unsigned int option1:unsigned int \n  " color=yellow style=filled]
 	
 
 	 "main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_1" -> "main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_4" ;
 "main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_2" [label="2: Exit main \n  " color=yellow style=filled]
 	
 
-"main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(option2:int); [line 15, column 3]\n  *&option2:int=2 [line 15, column 3]\n " shape="box"]
+"main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_3" [label="3:  DeclStmt \n   VARIABLE_DECLARED(option2:unsigned int); [line 15, column 3]\n  *&option2:unsigned int=(unsigned int)2 [line 15, column 3]\n " shape="box"]
 	
 
 	 "main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_3" -> "main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_2" ;
-"main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(option1:int); [line 14, column 3]\n  *&option1:int=1 [line 14, column 3]\n " shape="box"]
+"main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_4" [label="4:  DeclStmt \n   VARIABLE_DECLARED(option1:unsigned int); [line 14, column 3]\n  *&option1:unsigned int=(unsigned int)1 [line 14, column 3]\n " shape="box"]
 	
 
 	 "main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_4" -> "main#f8e6e52b9c7474f3a2aa42cf16f1.95939a4df00f96d1_3" ;

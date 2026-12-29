@@ -1692,6 +1692,7 @@ int ASTExporter<ATDWriter>::EnumDeclTupleSize() {
 //@atd #define enum_decl_tuple tag_decl_tuple * enum_decl_info
 //@atd type enum_decl_info = {
 //@atd   ?scope : enum_decl_scope option;
+//@atd   ?value_type : qual_type option;
 //@atd   ~is_module_private : bool
 //@atd } <ocaml field_prefix="edi_">
 //@atd type enum_decl_scope = [Class | Struct]
@@ -1701,7 +1702,20 @@ void ASTExporter<ATDWriter>::VisitEnumDecl(const EnumDecl *D) {
 
   bool IsScoped = D->isScoped();
   bool IsModulePrivate = D->isModulePrivate();
-  ObjectScope Scope(OF, 0 + IsScoped + IsModulePrivate); // not covered by tests
+  // The type of the values of the enumeration, taken from its definition when
+  // there is one: the fixed underlying type; in C, the compatible integer type,
+  // which its objects have and to which values convert, even when packed; and
+  // for a C++ enumeration without a fixed type, the type its values promote to,
+  // as a conversion outside the range of its enumerators is not defined there.
+  // It is null when the enumeration is not defined and has no fixed type.
+  const EnumDecl *Definition = D->getDefinition();
+  const EnumDecl *Enum = Definition ? Definition : D;
+  QualType ValueType = Enum->isFixed() || !Context.getLangOpts().CPlusPlus
+                           ? Enum->getIntegerType()
+                           : Enum->getPromotionType();
+  bool HasValueType = !ValueType.isNull();
+  // not covered by tests
+  ObjectScope Scope(OF, 0 + IsScoped + HasValueType + IsModulePrivate);
 
   if (IsScoped) {
     OF.emitTag("scope");
@@ -1709,6 +1723,10 @@ void ASTExporter<ATDWriter>::VisitEnumDecl(const EnumDecl *D) {
       OF.emitSimpleVariant("Class");
     else
       OF.emitSimpleVariant("Struct");
+  }
+  if (HasValueType) {
+    OF.emitTag("value_type");
+    dumpQualType(ValueType);
   }
   OF.emitFlag("is_module_private", IsModulePrivate);
 }

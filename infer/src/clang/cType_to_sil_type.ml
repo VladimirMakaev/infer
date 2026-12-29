@@ -132,38 +132,58 @@ let add_protocols_to_desc tenv desc protocol_desc_list =
   if List.is_empty protocol_desc_list then desc else add_nonempty_protocol desc
 
 
-let rec build_array_type translate_decl tenv (qual_type : Clang_ast_t.qual_type) length_opt
-    stride_opt =
-  let array_type = qual_type_to_sil_type translate_decl tenv qual_type in
+(* Translating a type as part of a template argument ([~template_key:true]), which names a
+   specialization: an enumeration keeps the type [int] there, instead of the type of its values,
+   which is often the type of another argument. Set when such a translation meets an enumeration. *)
+let template_key_saw_enum = ref false
+
+let rec build_array_type ?(template_key = false) translate_decl tenv
+    (qual_type : Clang_ast_t.qual_type) length_opt stride_opt =
+  let array_type = qual_type_to_sil_type ~template_key translate_decl tenv qual_type in
   let length = Option.map ~f:IntLit.of_int length_opt in
   let stride = Option.map ~f:IntLit.of_int stride_opt in
   Typ.Tarray {elt= array_type; length; stride}
 
 
-and type_desc_of_attr_type ~attr_info ?expand_function_prototype translate_decl tenv type_info =
+and type_desc_of_attr_type ~attr_info ?expand_function_prototype ?(template_key = false)
+    translate_decl tenv type_info =
   let open Clang_ast_t in
   match type_info.ti_desugared_type with
   | Some type_ptr -> (
     match CAst_utils.get_type type_ptr with
     | Some (ObjCObjectPointerType (_, qual_type)) ->
-        let typ = qual_type_to_sil_type ?expand_function_prototype translate_decl tenv qual_type in
+        let typ =
+          qual_type_to_sil_type ?expand_function_prototype ~template_key translate_decl tenv
+            qual_type
+        in
         Typ.Tptr (typ, pointer_attribute_of_objc_attribute ~attr_info)
     | _ ->
-        type_ptr_to_type_desc ~attr_info translate_decl tenv type_ptr )
+        type_ptr_to_type_desc ~attr_info ~template_key translate_decl tenv type_ptr )
   | None ->
       Typ.Tvoid
 
 
-and type_desc_of_c_type ?attr_info ?expand_function_prototype translate_decl tenv c_type : Typ.desc
-    =
+and type_desc_of_c_type ?attr_info ?expand_function_prototype ?(template_key = false) translate_decl
+    tenv c_type : Typ.desc =
   let open Clang_ast_t in
+  (* every part of a template argument is translated as such *)
+  let qual_type_to_sil_type ?attr_info ?expand_function_prototype qual_type =
+    qual_type_to_sil_type ?attr_info ?expand_function_prototype ~template_key translate_decl tenv
+      qual_type
+  in
+  let type_ptr_to_type_desc ?expand_function_prototype type_ptr =
+    type_ptr_to_type_desc ?expand_function_prototype ~template_key translate_decl tenv type_ptr
+  in
+  let build_array_type element_type length stride =
+    build_array_type ~template_key translate_decl tenv element_type length stride
+  in
   match c_type with
   | NoneType _ ->
       Tvoid
   | BuiltinType (_, builtin_type_kind) ->
       type_desc_of_builtin_type_kind builtin_type_kind
   | PointerType (_, qual_type) | ObjCObjectPointerType (_, qual_type) ->
-      let typ = qual_type_to_sil_type ?expand_function_prototype translate_decl tenv qual_type in
+      let typ = qual_type_to_sil_type ?expand_function_prototype qual_type in
       let desc = typ.Typ.desc in
       if Typ.equal_desc desc (get_builtin_objc_type `ObjCClass) then desc
       else Typ.Tptr (typ, Typ.Pk_pointer)
@@ -174,31 +194,28 @@ and type_desc_of_c_type ?attr_info ?expand_function_prototype translate_decl ten
             decl_ptr_to_type_desc translate_decl tenv pointer )
       in
       let type_ptr = objc_object_type_info.Clang_ast_t.ooti_base_type in
-      let desc = type_ptr_to_type_desc ?expand_function_prototype translate_decl tenv type_ptr in
+      let desc = type_ptr_to_type_desc ?expand_function_prototype type_ptr in
       add_protocols_to_desc tenv desc protocol_desc_list
   | BlockPointerType (_, qual_type) ->
-      let typ =
-        qual_type_to_sil_type ~expand_function_prototype:true translate_decl tenv qual_type
-      in
+      let typ = qual_type_to_sil_type ~expand_function_prototype:true qual_type in
       Typ.Tptr (typ, block_pointer_attr_of_attr_info attr_info)
   | IncompleteArrayType (_, {arti_element_type; arti_stride})
   | DependentSizedArrayType (_, {arti_element_type; arti_stride}) ->
-      build_array_type translate_decl tenv arti_element_type None arti_stride
+      build_array_type arti_element_type None arti_stride
   | VariableArrayType (_, {arti_element_type; arti_stride}, _) ->
-      build_array_type translate_decl tenv arti_element_type None arti_stride
+      build_array_type arti_element_type None arti_stride
   | ConstantArrayType (_, {arti_element_type; arti_stride}, n) ->
-      build_array_type translate_decl tenv arti_element_type (Some n) arti_stride
+      build_array_type arti_element_type (Some n) arti_stride
   | FunctionProtoType (_type_info, function_type_info, params_type_info)
     when Option.value ~default:false expand_function_prototype ->
       Typ.Tfun
         (Some
            { Typ.params_type=
                List.map
-                 ~f:(fun param_type ->
-                   qual_type_to_sil_type ?expand_function_prototype translate_decl tenv param_type )
+                 ~f:(fun param_type -> qual_type_to_sil_type ?expand_function_prototype param_type)
                  params_type_info.Clang_ast_t.pti_params_type
            ; return_type=
-               qual_type_to_sil_type ?expand_function_prototype translate_decl tenv
+               qual_type_to_sil_type ?expand_function_prototype
                  function_type_info.Clang_ast_t.fti_return_type } )
   | FunctionNoProtoType (_type_info, function_type_info)
     when Option.value ~default:false expand_function_prototype ->
@@ -206,42 +223,45 @@ and type_desc_of_c_type ?attr_info ?expand_function_prototype translate_decl ten
         (Some
            { Typ.params_type= []
            ; return_type=
-               qual_type_to_sil_type ?expand_function_prototype translate_decl tenv
+               qual_type_to_sil_type ?expand_function_prototype
                  function_type_info.Clang_ast_t.fti_return_type } )
   | FunctionProtoType _ | FunctionNoProtoType _ ->
       Typ.Tfun None
   | ParenType (_, qual_type) ->
-      (qual_type_to_sil_type ?attr_info ?expand_function_prototype translate_decl tenv qual_type)
-        .Typ.desc
+      (qual_type_to_sil_type ?attr_info ?expand_function_prototype qual_type).Typ.desc
   | DecayedType (_, qual_type) ->
-      (qual_type_to_sil_type ?expand_function_prototype translate_decl tenv qual_type).Typ.desc
+      (qual_type_to_sil_type ?expand_function_prototype qual_type).Typ.desc
+  | EnumType _ when template_key ->
+      template_key_saw_enum := true ;
+      Typ.Tint IInt
   | RecordType (_, pointer) | EnumType (_, pointer) ->
       decl_ptr_to_type_desc translate_decl tenv pointer
   | ElaboratedType (type_info, _) -> (
     match type_info.Clang_ast_t.ti_desugared_type with
     (* TODO desugar to qualtype *)
     | Some type_ptr ->
-        type_ptr_to_type_desc translate_decl tenv type_ptr
+        type_ptr_to_type_desc type_ptr
     | None ->
         Typ.Tvoid )
   | ObjCInterfaceType (_, pointer) ->
       decl_ptr_to_type_desc translate_decl tenv pointer
   | RValueReferenceType (_, qual_type) ->
-      let typ = qual_type_to_sil_type ?expand_function_prototype translate_decl tenv qual_type in
+      let typ = qual_type_to_sil_type ?expand_function_prototype qual_type in
       Typ.Tptr (typ, Typ.Pk_rvalue_reference)
   | LValueReferenceType (_, qual_type) ->
-      let typ = qual_type_to_sil_type ?expand_function_prototype translate_decl tenv qual_type in
+      let typ = qual_type_to_sil_type ?expand_function_prototype qual_type in
       Typ.Tptr (typ, Typ.Pk_lvalue_reference)
   | AttributedType (type_info, attr_info) ->
       (* TODO desugar to qualtyp *)
-      type_desc_of_attr_type ~attr_info ?expand_function_prototype translate_decl tenv type_info
+      type_desc_of_attr_type ~attr_info ?expand_function_prototype ~template_key translate_decl tenv
+        type_info
   | _ -> (
       (* TypedefType, etc *)
       let type_info = Clang_ast_proj.get_type_tuple c_type in
       match type_info.Clang_ast_t.ti_desugared_type with
       (* TODO desugar typedeftype to qualtype *)
       | Some typ ->
-          type_ptr_to_type_desc translate_decl tenv typ
+          type_ptr_to_type_desc typ
       | None ->
           Typ.Tvoid )
 
@@ -274,32 +294,82 @@ and decl_ptr_to_type_desc translate_decl tenv decl_ptr : Typ.desc =
         Typ.Tvoid )
 
 
-and clang_type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl tenv type_ptr =
-  try Clang_ast_extend.TypePointerMap.find type_ptr !CFrontend_config.sil_types_map
-  with Stdlib.Not_found -> (
-    match CAst_utils.get_type type_ptr with
-    | Some c_type ->
-        let type_desc =
-          type_desc_of_c_type ?attr_info ?expand_function_prototype translate_decl tenv c_type
-        in
-        CAst_utils.update_sil_types_map type_ptr type_desc ;
-        type_desc
-    | _ ->
-        Typ.Tvoid )
+and clang_type_ptr_to_type_desc ?attr_info ?expand_function_prototype ?(template_key = false)
+    translate_decl tenv type_ptr =
+  if template_key then
+    template_key_type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl tenv
+      type_ptr
+  else
+    try Clang_ast_extend.TypePointerMap.find type_ptr !CFrontend_config.sil_types_map
+    with Stdlib.Not_found -> (
+      match CAst_utils.get_type type_ptr with
+      | Some c_type ->
+          let type_desc =
+            type_desc_of_c_type ?attr_info ?expand_function_prototype translate_decl tenv c_type
+          in
+          CAst_utils.update_sil_types_map type_ptr type_desc ;
+          type_desc
+      | _ ->
+          Typ.Tvoid )
 
 
-and type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl tenv type_ptr :
-    Typ.desc =
+(* The translation of a type as part of a template argument, once per type and expansion setting:
+   a type can be reached many times in one argument. A type that mentions no enumeration has its
+   usual translation, and so has a record, named by its own declaration: the usual translation
+   finds a record whose fields are being translated, as [Node] in [struct Node { Box<Node> b; }]. *)
+and template_key_type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl tenv
+    type_ptr =
+  let map =
+    if Option.value ~default:false expand_function_prototype then
+      CFrontend_config.template_key_types_map_expanding
+    else CFrontend_config.template_key_types_map
+  in
+  match (Clang_ast_extend.TypePointerMap.find_opt type_ptr !map, CAst_utils.get_type type_ptr) with
+  | Some (desc, saw_enum), _ ->
+      if saw_enum then template_key_saw_enum := true ;
+      desc
+  | None, Some (Clang_ast_t.RecordType _) ->
+      clang_type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl tenv type_ptr
+  | None, c_type ->
+      let saw_enum_before = !template_key_saw_enum in
+      template_key_saw_enum := false ;
+      let key_desc =
+        match c_type with
+        | Some c_type ->
+            type_desc_of_c_type ?attr_info ?expand_function_prototype ~template_key:true
+              translate_decl tenv c_type
+        | None ->
+            Typ.Tvoid
+      in
+      let saw_enum = !template_key_saw_enum in
+      template_key_saw_enum := saw_enum_before || saw_enum ;
+      let desc =
+        if saw_enum then key_desc
+        else
+          clang_type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl tenv
+            type_ptr
+      in
+      map := Clang_ast_extend.TypePointerMap.add type_ptr (desc, saw_enum) !map ;
+      desc
+
+
+and type_ptr_to_type_desc ?attr_info ?expand_function_prototype ?(template_key = false)
+    translate_decl tenv type_ptr : Typ.desc =
   match type_ptr with
   | Clang_ast_types.TypePtr.Ptr _ ->
-      clang_type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl tenv type_ptr
+      clang_type_ptr_to_type_desc ?attr_info ?expand_function_prototype ~template_key translate_decl
+        tenv type_ptr
   | Clang_ast_extend.Builtin kind ->
       type_desc_of_builtin_type_kind kind
   | Clang_ast_extend.PointerOf typ ->
-      let sil_typ = qual_type_to_sil_type ?expand_function_prototype translate_decl tenv typ in
+      let sil_typ =
+        qual_type_to_sil_type ?expand_function_prototype ~template_key translate_decl tenv typ
+      in
       Typ.Tptr (sil_typ, Pk_pointer)
   | Clang_ast_extend.ReferenceOf typ ->
-      let sil_typ = qual_type_to_sil_type ?expand_function_prototype translate_decl tenv typ in
+      let sil_typ =
+        qual_type_to_sil_type ?expand_function_prototype ~template_key translate_decl tenv typ
+      in
       let pk_ref =
         match CAst_utils.get_desugared_type typ.Clang_ast_t.qt_type_ptr with
         | Some (Clang_ast_t.RValueReferenceType _) ->
@@ -310,6 +380,11 @@ and type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl t
       Typ.Tptr (sil_typ, pk_ref)
   | Clang_ast_extend.ClassType typename ->
       Typ.Tstruct typename
+  | Clang_ast_extend.DeclPtr ptr
+    when template_key
+         && match CAst_utils.get_decl ptr with Some (Clang_ast_t.EnumDecl _) -> true | _ -> false ->
+      template_key_saw_enum := true ;
+      Typ.Tint IInt
   | Clang_ast_extend.DeclPtr ptr ->
       decl_ptr_to_type_desc translate_decl tenv ptr
   | Clang_ast_extend.ErrorType ->
@@ -318,9 +393,10 @@ and type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl t
       L.(die InternalError) "unknown variant for type_ptr"
 
 
-and qual_type_to_sil_type ?attr_info ?expand_function_prototype translate_decl tenv qual_type =
+and qual_type_to_sil_type ?attr_info ?expand_function_prototype ?(template_key = false)
+    translate_decl tenv qual_type =
   let desc =
-    type_ptr_to_type_desc ?attr_info ?expand_function_prototype translate_decl tenv
+    type_ptr_to_type_desc ?attr_info ?expand_function_prototype ~template_key translate_decl tenv
       qual_type.Clang_ast_t.qt_type_ptr
   in
   let is_reference = CType.is_reference_type qual_type in

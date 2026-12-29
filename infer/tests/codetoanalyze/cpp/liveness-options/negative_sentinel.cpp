@@ -114,4 +114,56 @@ float nan_bad() {
   return value;
 }
 
+// -1 converted to an enumeration keeps the value it has in the enumeration's
+// type, as for an integer target: unsigned values make it a large value
+enum class UnsignedKind : unsigned { first, second };
+enum class SignedKind : int { first, second };
+enum class WideKind : unsigned long long { first, second };
+// without a fixed type, values above INT_MAX make the values unsigned int
+enum PromotedKind { promoted_first, promoted_last = 0xFFFFFFFFu };
+enum PlainKind { plain_none = -1, plain_first };
+
+UnsignedKind next_unsigned_kind();
+SignedKind next_signed_kind();
+WideKind next_wide_kind();
+PromotedKind next_promoted_kind();
+PlainKind next_plain_kind();
+
+UnsignedKind unsigned_enum_minus_one_bad() {
+  UnsignedKind kind = static_cast<UnsignedKind>(-1);
+  kind = next_unsigned_kind();
+  return kind;
+}
+
+WideKind wide_enum_minus_one_bad() {
+  WideKind kind = static_cast<WideKind>(-1);
+  kind = next_wide_kind();
+  return kind;
+}
+
+// in range, and not -1 in the type of the values
+PromotedKind promoted_enum_max_bad() {
+  PromotedKind kind = static_cast<PromotedKind>(0xFFFFFFFFu);
+  kind = next_promoted_kind();
+  return kind;
+}
+
+SignedKind signed_enum_minus_one_ok() {
+  SignedKind kind = static_cast<SignedKind>(-1);
+  kind = next_signed_kind();
+  return kind;
+}
+
+PlainKind plain_enum_minus_one_ok() {
+  PlainKind kind = static_cast<PlainKind>(-1);
+  kind = next_plain_kind();
+  return kind;
+}
+
+SignedKind signed_enum_minus_two_bad() {
+  SignedKind kind = static_cast<SignedKind>(-2);
+  kind = next_signed_kind();
+  return kind;
+}
+
 } // namespace negative_sentinel_configured

@@ -291,6 +291,9 @@
       },
       "TTK_Enum",
       {
+        "value_type" : {
+          "type_ptr" : 14
+        }
       }
     ]],
     ["FunctionDecl" , [

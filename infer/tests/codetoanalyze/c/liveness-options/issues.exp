@@ -1,0 +1,4 @@
+codetoanalyze/c/liveness-options/enum_sentinel.c, unsigned_enum_minus_one_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned int`)]
+codetoanalyze/c/liveness-options/enum_sentinel.c, packed_enum_minus_one_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned char`)]
+codetoanalyze/c/liveness-options/enum_sentinel.c, forward_enum_minus_one_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned int`)]
+codetoanalyze/c/liveness-options/enum_sentinel.c, signed_enum_minus_two_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]

@@ -73,6 +73,7 @@ DIRECT_TESTS += \
   c_bufferoverrun \
   c_capture-max-blob-size \
   c_capture-max-blob-size-recapture \
+  c_liveness-options \
   c_performance \
   c_pulse \
   c_pulse-max-blob-size \
@@ -107,6 +108,7 @@ DIRECT_TESTS += \
   cpp_pulse-11 \
   cpp_pulse-17 \
   cpp_pulse-20 \
+  cpp_pulse-blocks \
   cpp_pulse-dedup \
   cpp_pulse-failure-outcomes \
   cpp_pulse-force-continue \

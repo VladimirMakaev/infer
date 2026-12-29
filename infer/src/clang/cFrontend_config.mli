@@ -120,6 +120,13 @@ val sil_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref
 (** Map from type pointers (clang pointers and types created later by frontend) to sil types
     Populated during frontend execution when new type is found *)
 
+val template_key_types_map : (Typ.desc * bool) Clang_ast_extend.TypePointerMap.t ref
+(** Map from type pointers to their sil types as parts of template arguments, and whether they
+    mention an enumeration; for function prototypes that are not expanded *)
+
+val template_key_types_map_expanding : (Typ.desc * bool) Clang_ast_extend.TypePointerMap.t ref
+(** Same as [template_key_types_map], for function prototypes that are expanded *)
+
 val procedures_attempted : int ref
 
 val procedures_failed : int ref

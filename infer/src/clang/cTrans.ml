@@ -92,6 +92,51 @@ let rec is_polymorphic_record decl =
       is_polymorphic
 
 
+(** The operand of the integral conversion [stmt], below parentheses and conversions that keep the
+    value. *)
+let rec integral_conversion_operand (stmt : Clang_ast_t.stmt) =
+  match (stmt, Clang_ast_proj.get_cast_kind stmt, snd (Clang_ast_proj.get_stmt_tuple stmt)) with
+  | `ParenExpr _, _, [inner] | _, Some `NoOp, [inner] ->
+      integral_conversion_operand inner
+  | _, Some `IntegralCast, [operand] ->
+      Some operand
+  | _ ->
+      None
+
+
+(** A conversion to an enumeration is a [Cast] to the type of its values, which marks the value as
+    converted when it is stored or passed. Directly compared by [<], [>], [<=] or [>=], a conversion
+    to an unsigned type at least as wide as [unsigned int] is translated as when every enumeration
+    had the type [int]: Pulse splits a comparison with such an operand on the sign of the converted
+    value, assuming that the other operand is below [2^(n-1)], which the conversion of another
+    negative value contradicts. *)
+let comparison_operand_of_enum_conversion tenv integer_type_widths sil_loc (stmt : Clang_ast_t.stmt)
+    ((exp, typ) as exp_typ) =
+  let is_wide_unsigned ikind =
+    let upper ikind = snd (IntegerWidths.range_of_ikind integer_type_widths ikind) in
+    Typ.ikind_is_unsigned ikind && Z.geq (upper ikind) (upper Typ.IUInt)
+  in
+  match ((exp : Exp.t), Clang_ast_proj.get_expr_tuple stmt) with
+  | Cast ({desc= Tint ikind}, operand), Some (_, _, {Clang_ast_t.ei_qual_type})
+    when is_wide_unsigned ikind -> (
+    match CAst_utils.get_desugared_type ei_qual_type.qt_type_ptr with
+    | Some (Clang_ast_t.EnumType _) -> (
+      match Option.bind (integral_conversion_operand stmt) ~f:Clang_ast_proj.get_expr_tuple with
+      | Some (_, _, {Clang_ast_t.ei_qual_type= operand_qual_type}) ->
+          let operand_typ = CType_decl.qual_type_to_sil_type tenv operand_qual_type in
+          let _, (exp, _) =
+            CTrans_utils.cast_operation integer_type_widths `IntegralCast (operand, operand_typ)
+              StdTyp.int sil_loc
+          in
+          (exp, typ)
+      | None ->
+          (operand, typ) )
+    | _ ->
+        exp_typ )
+  | _ ->
+      exp_typ
+
+
 (** Whether typeid evaluates this operand: a glvalue of polymorphic class type. *)
 let is_evaluated_typeid_operand (stmt : Clang_ast_t.stmt) =
   match Clang_ast_proj.get_expr_tuple stmt with
@@ -1551,6 +1596,17 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         let {control= control2; return= exp_typ2} =
           (* translation of s2 is done taking care of block special case *)
           exec_with_block_priority_exception instruction trans_state' s2 stmt_info
+        in
+        let exp_typ1, exp_typ2 =
+          match binary_operator_info.Clang_ast_t.boi_kind with
+          | `LT | `GT | `LE | `GE ->
+              let operand =
+                comparison_operand_of_enum_conversion context.CContext.tenv
+                  context.translation_unit_context.integer_type_widths sil_loc
+              in
+              (operand s1 exp_typ1, operand s2 exp_typ2)
+          | _ ->
+              (exp_typ1, exp_typ2)
         in
         let binop_control, return =
           let exp_op, instr_bin =

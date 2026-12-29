@@ -11,3 +11,7 @@ codetoanalyze/cpp/liveness-options/negative_sentinel.cpp, negative_sentinel_conf
 codetoanalyze/cpp/liveness-options/negative_sentinel.cpp, negative_sentinel_configured::floating_negative_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `float`)]
 codetoanalyze/cpp/liveness-options/negative_sentinel.cpp, negative_sentinel_configured::floating_conversion_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `float`)]
 codetoanalyze/cpp/liveness-options/negative_sentinel.cpp, negative_sentinel_configured::nan_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `float`)]
+codetoanalyze/cpp/liveness-options/negative_sentinel.cpp, negative_sentinel_configured::unsigned_enum_minus_one_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned int`)]
+codetoanalyze/cpp/liveness-options/negative_sentinel.cpp, negative_sentinel_configured::wide_enum_minus_one_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned long long`)]
+codetoanalyze/cpp/liveness-options/negative_sentinel.cpp, negative_sentinel_configured::promoted_enum_max_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `unsigned int`)]
+codetoanalyze/cpp/liveness-options/negative_sentinel.cpp, negative_sentinel_configured::signed_enum_minus_two_bad, 1, DEAD_STORE, no_bucket, ERROR, [Write of unused value (type `int`)]
