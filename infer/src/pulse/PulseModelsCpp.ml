@@ -819,12 +819,15 @@ module BasicStringView = struct
     @@> store_field ~ref:this_hist lifetime_field (data, data_hist)
 
 
+  (** A default view is empty and its [data()] is null. The pointer is the DSL's [null], not a plain
+      [int 0]: a dereference fails only on a zero marked as a null constant, and is reported only if
+      the access trace holds that mark. *)
   let default_constructor ~desc this_hist : model =
     let open PulseModelsDSL.Syntax in
     start_named_model desc
     @@ fun () ->
     let* zero = int 0 in
-    write_field ~ref:this_hist ModeledField.string_length zero @@> store_data this_hist zero
+    write_field ~ref:this_hist ModeledField.string_length zero @@> store_data this_hist @= null
 
 
   let constructor_from_char_ptr ~desc this_hist ptr_hist : model =
@@ -917,6 +920,27 @@ module BasicStringView = struct
         assign_ret element
 
 
+  (** [data] moved by [n] for [substr] and [remove_prefix]. A proved zero [n] keeps [data] and its
+      history and makes no buffer cell, also when [data] is a callee's borrowed pointer: a cell
+      would require a buffer of the caller, which a default view's null cannot provide. 0 is the
+      only valid move of a null [data], so the null is kept for a non-constant [n]: a moved null
+      pointer would carry the null's invalidation without being known to be null. The callers keep
+      [length - n] as the size, which a size check on [n] relies on. *)
+  let advance data n : PulseModelsDSL.aval PulseModelsDSL.model_monad =
+    let open PulseModelsDSL.Syntax in
+    let is_zero (v, _) =
+      exec_pure_operation (fun astate -> PulseArithmetic.is_known_zero astate v)
+    in
+    let* n_is_zero = is_zero n in
+    if n_is_zero then ret data
+    else
+      let* data_is_null = is_zero data in
+      if not data_is_null then BasicString.offset data n
+      else
+        let* n_constant = as_constant_q n in
+        if Option.is_none n_constant then ret data else BasicString.offset data n
+
+
   let substr this_hist pos count result : model =
     let open PulseModelsDSL.Syntax in
     start_named_model "std::basic_string_view::substr()"
@@ -928,7 +952,7 @@ module BasicStringView = struct
         @@> let* remaining = binop (MinusA None) length pos in
             let* data = load_access this_hist (FieldAccess data_field) in
             let* lifetime = load_access this_hist (FieldAccess lifetime_field) in
-            let* data = BasicString.offset data pos in
+            let* data = advance data pos in
             store_data result data
             @@> store_field ~ref:result lifetime_field lifetime
             @@> disj
@@ -983,7 +1007,7 @@ module BasicStringView = struct
         (* the sequence being viewed is the same one, so keep the lifetime it was borrowed with *)
         let* lifetime = load_access this_hist (FieldAccess lifetime_field) in
         let* data = load_access this_hist (FieldAccess data_field) in
-        let* data = BasicString.offset data n in
+        let* data = advance data n in
         store_data this_hist data @@> store_field ~ref:this_hist lifetime_field lifetime
       else ret ()
 end
