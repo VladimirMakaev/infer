@@ -71,6 +71,8 @@ let make_guard_trylock = make_guard_action "trylock" (fun g -> GuardLockedIfTrue
 
 type thread = BackgroundThread | MainThread | MainThreadIfTrue | UnknownThread
 
+type lock_mode = Exclusive | Shared | Upgrade | UnknownMode [@@deriving compare, equal]
+
 let is_thread_utils_type java_pname =
   let pn = Procname.Java.get_class_name java_pname in
   String.is_suffix ~suffix:"ThreadUtils" pn || String.is_suffix ~suffix:"ThreadUtil" pn
@@ -105,6 +107,8 @@ let get_thread_assert_effect = function
 module Clang : sig
   val get_lock_effect : Procname.t -> HilExp.t list -> lock_effect
 
+  val get_lock_mode : Procname.t -> lock_mode
+
   val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect
 
   val is_recursive_lock_type : QualifiedCppName.t -> bool
@@ -124,7 +128,8 @@ end = struct
 
   type lock_model_cfg = lock_model list [@@deriving of_yojson]
 
-  let lock_models =
+  (* the built-in models, which also tell in which mode each of their methods locks *)
+  let builtin_lock_models =
     let def =
       { classname= ""
       ; lock= ["lock"]
@@ -155,7 +160,6 @@ end = struct
           @ shd.trylock }
     in
     let lock_type = {c_rec with recursive= Some false} in
-    let config_locks = lock_model_cfg_of_yojson Config.lock_model in
     [ {c_rec with lock= ["pthread_mutex_lock"]; unlock= ["pthread_mutex_unlock"]}
     ; (* see [RecursiveMutexInit] for recursive ones; [_opaque_pthread_mutex_t] is the Darwin name *)
       {lock_type with classname= "pthread_mutex_t"}
@@ -189,8 +193,9 @@ end = struct
     ; {shd with classname= "std::shared_mutex"}
     ; {shd_timed with classname= "std::shared_timed_mutex"}
     ; {timed with classname= "std::timed_mutex"} ]
-    @ config_locks
 
+
+  let lock_models = builtin_lock_models @ lock_model_cfg_of_yojson Config.lock_model
 
   (* user models come last in [lock_models] so their [recursive] overrides the built-in one *)
   let recursive_of_classname =
@@ -600,10 +605,88 @@ end = struct
     else if is_guard_destructor pname then make_guard_destructor pname actuals
     else if is_guard_trylock pname then make_guard_trylock pname actuals
     else get_capability_lock_effect pname actuals
+
+
+  (* the guards holding their mutex shared, and those whose mode depends on how they are
+     instantiated or constructed *)
+  let is_shared_guard_method, is_unknown_mode_guard_method =
+    let make classes =
+      let matcher = QualifiedCppName.Match.of_fuzzy_qual_names classes in
+      fun pname ->
+        match Procname.get_class_type_name pname with
+        | Some (CppClass {name}) ->
+            QualifiedCppName.Match.match_qualifiers matcher name
+        | _ ->
+            false
+    in
+    ( make
+        ["folly::SharedMutex::ReadHolder"; "folly::SharedMutexImpl::ReadHolder"; "std::shared_lock"]
+    , make ["apache::thrift::concurrency::RWGuard"; "folly::LockedPtr"] )
+
+
+  (* the locking methods of the built-in models only: a [--lock-model] one does not say whether it
+     locks shared or exclusively *)
+  let is_builtin_lock =
+    List.concat_map builtin_lock_models ~f:(fun mdl ->
+        List.map mdl.lock ~f:(fun mtd -> mdl.classname ^ "::" ^ mtd) )
+    |> mk_matcher
+
+
+  let is_builtin_lock_type =
+    let classnames =
+      List.fold builtin_lock_models ~init:IString.Set.empty ~f:(fun acc {classname} ->
+          if String.is_empty classname then acc else IString.Set.add classname acc )
+    in
+    fun (typ : Typ.t) ->
+      match typ.desc with
+      | Tstruct (CppClass {name} | CStruct name | CUnion name) ->
+          IString.Set.mem (QualifiedCppName.to_qual_string name) classnames
+      | _ ->
+          false
+
+
+  (* a generic guard or [std::lock] locks its lockables with their own [lock] method, which may lock
+     in any mode unless the lockable is one of the built-in lock types *)
+  let locks_builtin_lockables (template_args : Typ.template_spec_info) =
+    match template_args with
+    | NoTemplate ->
+        (* a guard of a fixed lock type, all of which are built-in *)
+        true
+    | Template {args} ->
+        List.for_all args ~f:(function Typ.TType typ -> is_builtin_lock_type typ | _ -> false)
+
+
+  let get_lock_mode pname =
+    match pname with
+    | Procname.C {c_template_args} when is_std_lock pname ->
+        if Typ.is_template_spec_info_empty c_template_args then UnknownMode
+        else if locks_builtin_lockables c_template_args then Exclusive
+        else UnknownMode
+    | _ when is_builtin_lock pname -> (
+      match Procname.get_method pname with
+      | "lock_shared" | "acquireRead" ->
+          Shared
+      | "lock_upgrade" ->
+          Upgrade
+      | _ ->
+          Exclusive )
+    | _ when is_scoped_lock_constructor pname || is_guard_constructor pname || is_guard_lock pname
+      -> (
+      match Procname.get_class_type_name pname with
+      | Some (CppClass {template_spec_info})
+        when (not (is_unknown_mode_guard_method pname))
+             && locks_builtin_lockables template_spec_info ->
+          if is_shared_guard_method pname then Shared else Exclusive
+      | _ ->
+          UnknownMode )
+    | _ ->
+        UnknownMode
 end
 
 module Java : sig
   val get_lock_effect : Procname.t -> Procname.Java.t -> HilExp.t list -> lock_effect
+
+  val get_lock_mode : Procname.t -> Procname.Java.t -> lock_mode
 end = struct
   let std_locks =
     [ "java.util.concurrent.locks.Lock"
@@ -662,7 +745,35 @@ end = struct
       else if is_unlock classname methodname then make_unlock pname fst_arg
       else if is_trylock classname methodname then make_trylock pname fst_arg
       else NoEffect
+
+
+  let get_lock_mode pname java_pname =
+    if is_thread_utils_method "assertHoldsLock" pname then UnknownMode
+    else
+      match (Procname.Java.get_class_name java_pname, Procname.Java.get_method java_pname) with
+      | "java.util.concurrent.locks.ReentrantReadWriteLock$ReadLock", _
+      | "com.facebook.buck.util.concurrent.AutoCloseableReadWriteUpdateLock", "readLock" ->
+          Shared
+      | "com.facebook.buck.util.concurrent.AutoCloseableReadWriteUpdateLock", "updateLock" ->
+          Upgrade
+      | "java.util.concurrent.locks.Lock", _ ->
+          (* the interface: a read lock too *)
+          UnknownMode
+      | _ ->
+          Exclusive
 end
+
+let get_lock_mode pname =
+  match pname with
+  | _ when Procname.equal pname BuiltinDecl.__set_locked_attribute ->
+      Exclusive
+  | Procname.Java java_pname ->
+      Java.get_lock_mode pname java_pname
+  | Procname.(ObjC_Cpp _ | C _) ->
+      Clang.get_lock_mode pname
+  | _ ->
+      UnknownMode
+
 
 let get_lock_effect pname actuals =
   let fst_arg = match actuals with x :: _ -> [x] | _ -> [] in

@@ -592,6 +592,13 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       let guard_lock = Domain.get_guard_lock astate in
       Domain.Lock.(apply_subst (make_normalised_subst tenv ~guard_lock formals actuals) lock)
     in
+    (* the mode in which a callee leaving a single lock held holds it *)
+    let held_mode lock_state =
+      Option.bind lock_state ~f:(fun lock_state ->
+          Domain.LockState.get_single_held_lock lock_state
+          |> Option.map ~f:(Domain.LockState.get_held_mode lock_state) )
+      |> Option.value ~default:ConcurrencyModels.UnknownMode
+    in
     let destructor_releases_one_lock (obj : HilExp.t) =
       match obj with
       | AccessExpression
@@ -650,7 +657,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         if has_single_guard_lock Domain.LockState.get_single_unlocked_lock then
           Domain.unlock_guard astate guard
         else if has_single_guard_lock Domain.LockState.get_single_held_lock then
-          Domain.lock_guard ~procname ~loc tenv astate guard
+          let mode = held_mode lock_state in
+          Domain.lock_guard ~procname ~loc ~mode tenv astate guard
         else if Option.exists lock_state ~f:Domain.LockState.is_top then
           (* A wrapped built-in guard can leave no lock state in its method summary. Keep the
              body's critical pairs, but use its scoped capability contract for this guard. *)
@@ -658,7 +666,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           | Unlock [declared_guard] when HilExp.equal declared_guard guard ->
               Domain.unlock_guard astate guard
           | Lock [declared_guard] when HilExp.equal declared_guard guard ->
-              Domain.lock_guard ~procname ~loc tenv astate guard
+              Domain.lock_guard ~procname ~loc
+                ~mode:(ConcurrencyModels.get_lock_mode callee)
+                tenv astate guard
           | _ ->
               astate
         else astate
@@ -697,7 +707,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               let astate =
                 do_call ~ignore_lock_state:true analysis_data lhs callee actuals loc astate
               in
-              Domain.add_guard ~acquire_now:true ~procname ~loc tenv astate obj [lock]
+              let mode = held_mode (get_lock_state callee) in
+              Domain.add_guard ~acquire_now:true ~procname ~loc ~mode tenv astate obj [lock]
           | None, None ->
               do_call ~release_held_locks:is_constructor analysis_data lhs callee actuals loc astate
           )
@@ -821,8 +832,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     let get_lock_path = Domain.Lock.make_normalised tenv formals in
     let procname = Procdesc.get_proc_name proc_desc in
     let is_java = Procname.is_java procname in
-    let do_lock locks loc astate =
-      List.filter_map ~f:get_lock_path locks |> Domain.acquire ~tenv astate ~procname ~loc
+    let do_lock ~mode locks loc astate =
+      List.filter_map ~f:get_lock_path locks |> Domain.acquire ~tenv astate ~procname ~loc ~mode
     in
     let do_unlock locks astate = List.filter_map ~f:get_lock_path locks |> Domain.release astate in
     (* a guard passed by reference stands for its lock, which callers substitute, unless the
@@ -889,22 +900,23 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
           | lock_effect ->
               lock_effect
         in
+        let mode = lazy (get_lock_mode callee) in
         match lock_effect with
         | Lock [guard] when Domain.is_guard astate guard ->
             (* a method of a scoped capability with [acquire_capability] and no argument *)
-            Domain.lock_guard tenv astate guard ~procname ~loc
+            Domain.lock_guard tenv astate guard ~procname ~loc ~mode:(Lazy.force mode)
         | Lock [guard] when is_guard_parameter guard ->
             get_lock_path guard
             |> Option.value_map ~default:astate
-                 ~f:(Domain.acquire_or_restore ~tenv astate ~procname ~loc)
+                 ~f:(Domain.acquire_or_restore ~tenv astate ~procname ~loc ~mode:(Lazy.force mode))
         | Lock locks ->
-            do_lock locks loc astate
+            do_lock ~mode:(Lazy.force mode) locks loc astate
         | GuardLock guard when is_guard_parameter guard ->
             get_lock_path guard
             |> Option.value_map ~default:astate
-                 ~f:(Domain.acquire_or_restore ~tenv astate ~procname ~loc)
+                 ~f:(Domain.acquire_or_restore ~tenv astate ~procname ~loc ~mode:(Lazy.force mode))
         | GuardLock guard ->
-            Domain.lock_guard tenv astate guard ~procname ~loc
+            Domain.lock_guard tenv astate guard ~procname ~loc ~mode:(Lazy.force mode)
         | GuardTransfer {guard; from} ->
             Domain.transfer_guard astate ~guard ~from
         | GuardConstruct {guard; locks; acquire_now} ->
@@ -912,7 +924,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
             if List.length lock_paths < List.length locks then
               log_parse_error "Couldn't parse lock in guard constructor" callee actuals ;
             if List.is_empty lock_paths then astate
-            else Domain.add_guard tenv astate guard lock_paths ~acquire_now ~procname ~loc
+            else
+              Domain.add_guard tenv astate guard lock_paths ~acquire_now ~procname ~loc
+                ~mode:(Lazy.force mode)
         | Unlock [guard] when Domain.is_guard astate guard ->
             Domain.unlock_guard astate guard
         | Unlock locks ->
@@ -928,7 +942,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         | NoEffect when is_synchronized_library_call tenv callee ->
             (* model a synchronized call without visible internal behaviour *)
             let locks = List.hd actuals |> Option.to_list in
-            do_lock locks loc astate |> do_unlock locks
+            do_lock ~mode:Exclusive locks loc astate |> do_unlock locks
         | NoEffect when is_java && is_strict_mode_violation tenv callee actuals ->
             Domain.strict_mode_call ~callee ~loc astate
         | NoEffect when is_java && is_monitor_wait tenv callee actuals ->
@@ -1034,7 +1048,8 @@ let analyze_procedure ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
       else []
     in
     let set_lock_state_for_synchronized_proc astate =
-      Domain.acquire ~tenv astate ~procname ~loc locks_for_synchronized_proc
+      Domain.acquire ~tenv astate ~procname ~loc ~mode:ConcurrencyModels.Exclusive
+        locks_for_synchronized_proc
     in
     let release_lock_state_for_synchronized_proc astate =
       Domain.release astate locks_for_synchronized_proc
@@ -1118,6 +1133,10 @@ module CanonicalKey = struct
   type t =
     | SelfDeadlock of CanonicalLock.t
     | Inversion of CanonicalLock.t * CanonicalLock.t  (** ordered, so [(l, m)] and [(m, l)] agree *)
+    | Cycle of CanonicalLock.t list
+        (** the locks of a lock-order cycle of three or more locks, in the order the cycle takes
+            them and rotated to start at the least, so that the cycle found from any of its locks is
+            one key; not closed under reversal, as a cycle and its reverse are two lock orders *)
   [@@deriving compare]
 
   let self_deadlock lock = SelfDeadlock (CanonicalLock.make lock)
@@ -1125,6 +1144,21 @@ module CanonicalKey = struct
   let inversion lock other_lock =
     let l = CanonicalLock.make lock and m = CanonicalLock.make other_lock in
     if CanonicalLock.compare l m <= 0 then Inversion (l, m) else Inversion (m, l)
+
+
+  (** the [n] rotations of a list of length [n] *)
+  let rotations l =
+    List.mapi l ~f:(fun i _ ->
+        let prefix, suffix = List.split_n l i in
+        suffix @ prefix )
+
+
+  let cycle locks =
+    let locks = List.map locks ~f:CanonicalLock.make in
+    Cycle
+      ( rotations locks
+      |> List.min_elt ~compare:[%compare: CanonicalLock.t list]
+      |> Option.value ~default:locks )
 
 
   (** names the locks this report stands for, so the reader can see what else it covers. The report
@@ -1138,6 +1172,12 @@ module CanonicalKey = struct
         F.fprintf fmt "two objects of %a" CanonicalLock.describe l
     | Inversion (l, m) ->
         F.fprintf fmt "%a and %a" CanonicalLock.describe l CanonicalLock.describe m
+    | Cycle locks ->
+        F.fprintf fmt "the cycle %a"
+          (F.pp_print_list
+             ~pp_sep:(fun fmt () -> F.pp_print_string fmt ", ")
+             CanonicalLock.describe )
+          locks
 end
 
 (** per-file report map, which takes care of deduplication *)
@@ -1167,6 +1207,10 @@ module ReportMap : sig
   (** [canonical_message] is used instead of [message] when deduplicating: it names the concrete
       locks of this site, as [message] does, and adds the canonical locks the one kept report stands
       for *)
+
+  val fold_deadlock_keys : t -> init:'a -> f:(CanonicalKey.t -> 'a -> 'a) -> 'a
+  (** the canonical keys of the deadlocks added, which are reported unless suppressed by their issue
+      type *)
 
   val add_ipc : report_add_t
 
@@ -1235,6 +1279,16 @@ end = struct
   let add_deadlock tenv pattrs key ~canonical_message locs ltr message map =
     add_with_canonical tenv pattrs ~canonical:(key, canonical_message) locs ltr message
       IssueType.deadlock map
+
+
+  let fold_deadlock_keys loc_map ~init ~f =
+    LocsMap.fold
+      (fun _locs issue_map acc ->
+        IssueType.Map.find_opt IssueType.deadlock issue_map
+        |> Option.value ~default:[]
+        |> List.fold ~init:acc ~f:(fun acc {canonical} ->
+            Option.fold canonical ~init:acc ~f:(fun acc (key, _) -> f key acc) ) )
+      loc_map init
 
 
   let add_ipc tenv pattrs locs ltr message map =
@@ -1555,6 +1609,9 @@ module FilePeers : sig
     -> init:'a
     -> f:(Procname.t -> Domain.CriticalPair.t -> 'a -> 'a)
     -> 'a
+
+  val fold_pairs : t -> init:'a -> f:(Procname.t -> Domain.CriticalPair.t -> 'a -> 'a) -> 'a
+  (** every critical pair of the peers *)
 end = struct
   module LockMap = PrettyPrintable.MakePPMap (Domain.Lock)
 
@@ -1590,6 +1647,12 @@ end = struct
     LockMap.find_opt (Domain.Lock.normalise_across_threads tenv lock) pairs_by_held_lock
     |> Option.value ~default:[]
     |> List.fold ~init ~f:(fun acc (pname, pair) -> f pname pair acc)
+
+
+  let fold_pairs {summaries} ~init ~f =
+    Procname.Map.fold
+      (fun pname summary acc -> Domain.fold_critical_pairs_of_summary (f pname) summary acc)
+      summaries init
 end
 
 (* Note about how many times we report a deadlock: normally twice, at each trace starting point.
@@ -1862,6 +1925,365 @@ let report_on_pair_with_file_peers ~analyze_ondemand ~file_peers tenv pattrs
 
 let report_on_pair = report_on_pair_with_file_peers ~file_peers:FilePeers.empty
 
+(** Deadlocks on lock-order cycles of three locks.
+
+    [CriticalPair.may_deadlock] pairs two critical sections that take the same two locks in reverse
+    orders, a cycle of two locks in the lock-order graph. Three threads taking [a] then [b], [b]
+    then [c] and [c] then [a] deadlock in the same way, but no two of them take two locks in reverse
+    orders, so no comparison of two critical pairs finds them. This searches the lock-order graph of
+    the critical pairs that the pairwise reports compare: those of the procedures of the file
+    ([FilePeers], so C, C++ and Objective-C only) in the default mode, and the work set in the
+    whole-program mode.
+
+    A side of a cycle is a critical pair holding one lock while it acquires another, of a procedure
+    where deadlocks are not suppressed. A cycle [l1 -> l2 -> l3 -> l1] is reported only when:
+    - each lock joins two sides by [Lock.equal_across_threads], and none may denote distinct objects
+      (array cells, opaque addresses). An inversion may join its two sides by the weaker
+      [Lock.may_alias_across_threads], but a cycle needs more joins and their guesses compound;
+    - at each join, the mode in which one side holds the lock certainly excludes the mode in which
+      the other acquires it: readers sharing a lock do not wait for each other, and a lock taken in
+      an unknown mode joins nothing;
+    - the three locks are distinct;
+    - every two of its sides, not only consecutive ones, can run in parallel and hold no lock in
+      common, which [may_deadlock] requires of the two sides of an inversion: a lock both hold
+      serialises them, unless both hold it in modes that certainly do not exclude each other;
+    - it is the first such cycle, in a fixed order, through an edge of the graph, starting from a
+      side of that edge that is not in an inversion already reported on the same two locks and valid
+      by the rules above, which covers that side already. So there are at most as many cycles as
+      edges, and a cycle all of whose sides are in such inversions is not reported again.
+
+    Longer cycles are not searched, and the search stops after a fixed number of steps. *)
+module LockCycles : sig
+  val report :
+       tenv_of:(Procname.t -> Tenv.t)
+    -> (Procname.t * Domain.CriticalPair.t) list
+    -> ReportMap.t
+    -> ReportMap.t
+end = struct
+  module LockMap = PrettyPrintable.MakePPMap (Domain.Lock)
+
+  module EdgeMap = Stdlib.Map.Make (struct
+    type t = int * int [@@deriving compare]
+  end)
+
+  (** [pair] of [pname] holds [held] in [held_mode] while it acquires [acquired] in [acquired_mode]
+  *)
+  type side =
+    { pname: Procname.t
+    ; pair: Domain.CriticalPair.t
+    ; held: Domain.Lock.t
+    ; held_mode: ConcurrencyModels.lock_mode
+    ; acquired: Domain.Lock.t
+    ; acquired_mode: ConcurrencyModels.lock_mode
+    ; locs: Location.t list  (** where a report whose first trace is this side goes *) }
+
+  (** by report site first; a total order on all that a report shows or a choice below reads, so
+      that none depends on the order in which the sides were found *)
+  let compare_side s1 s2 =
+    let key {pname; pair; held; held_mode; acquired; acquired_mode; locs} =
+      ( locs
+      , pname
+      , held
+      , held_mode
+      , acquired
+      , acquired_mode
+      , pair.Domain.CriticalPair.loc
+      , pair.Domain.CriticalPair.trace )
+    in
+    match
+      [%compare:
+        Location.t list
+        * Procname.t
+        * Domain.Lock.t
+        * ConcurrencyModels.lock_mode
+        * Domain.Lock.t
+        * ConcurrencyModels.lock_mode
+        * Location.t
+        * CallSite.t list] (key s1) (key s2)
+    with
+    | 0 -> (
+      match Domain.CriticalPair.compare s1.pair s2.pair with
+      | 0 ->
+          (* the acquisitions, compared by lock, may still differ in modes and sites *)
+          let acquisitions (side : side) =
+            Domain.Acquisitions.elements side.pair.elem.acquisitions
+            |> List.map ~f:(fun (acquisition : Domain.Acquisition.t) ->
+                (acquisition.elem.mode, acquisition.loc, List.map acquisition.trace ~f:CallSite.loc) )
+          in
+          [%compare: (ConcurrencyModels.lock_mode * Location.t * Location.t list) list]
+            (acquisitions s1) (acquisitions s2)
+      | c ->
+          c )
+    | c ->
+        c
+
+
+  let compare_cycle = List.compare compare_side
+
+  (** Locks held around very many acquisitions, or many edges through one lock, make the search
+      quadratic or worse, so it stops after this many steps, which can only lose cycles. *)
+  let max_steps = 100_000
+
+  exception Exhausted
+
+  let sides_of ~step tenv sides (pname, (pair : Domain.CriticalPair.t)) =
+    let open Domain in
+    (* a lock taken in an unknown mode joins nothing, as it may wait for no one *)
+    let known_mode mode = ConcurrencyModels.(not (equal_lock_mode mode UnknownMode)) in
+    match pair.elem.event with
+    | LockAcquire {locks; mode= acquired_mode}
+      when known_mode acquired_mode
+           && (not (Acquisitions.is_empty pair.elem.acquisitions))
+           && not
+                (List.exists locks ~f:(fun lock ->
+                     Acquisitions.lock_is_held lock pair.elem.acquisitions ) ) ->
+        (* a pair re-taking a lock it holds is a self deadlock, and is reported as one *)
+        let locs = lazy (CriticalPair.get_earliest_lock_or_call_locs ~procname:pname pair) in
+        let can_join lock = not (Lock.may_denote_distinct_objects lock) in
+        Acquisitions.fold
+          (fun (acquisition : Acquisition.t) sides ->
+            let held = acquisition.elem.lock and held_mode = acquisition.elem.mode in
+            List.fold locks ~init:sides ~f:(fun sides acquired ->
+                step () ;
+                if
+                  known_mode held_mode && can_join held && can_join acquired
+                  && not (Lock.equal_across_threads tenv held acquired)
+                then
+                  {pname; pair; held; held_mode; acquired; acquired_mode; locs= Lazy.force locs}
+                  :: sides
+                else sides ) )
+          pair.elem.acquisitions sides
+    | _ ->
+        sides
+
+
+  (** The lock-order graph: a node is a lock up to [equal_across_threads], which is an equivalence
+      (the same global, or equal types and accesses), found through the coarser
+      [normalise_across_threads]; each edge keeps its sides in [compare_side] order. *)
+  let make_graph ~tenv_of ~step sides =
+    let classes = ref LockMap.empty and count = ref 0 in
+    let node_of tenv lock =
+      let key = Domain.Lock.normalise_across_threads tenv lock in
+      let members = LockMap.find_opt key !classes |> Option.value ~default:[] in
+      match
+        List.find members ~f:(fun (member, _) ->
+            step () ;
+            Domain.Lock.equal_across_threads tenv member lock )
+      with
+      | Some (_, node) ->
+          node
+      | None ->
+          let node = !count in
+          incr count ;
+          classes := LockMap.add key ((lock, node) :: members) !classes ;
+          node
+    in
+    List.fold sides ~init:EdgeMap.empty ~f:(fun graph side ->
+        let tenv = tenv_of side.pname in
+        EdgeMap.update
+          (node_of tenv side.held, node_of tenv side.acquired)
+          (fun edge_sides -> Some (side :: Option.value edge_sides ~default:[]))
+          graph )
+    |> EdgeMap.map (List.sort ~compare:compare_side)
+
+
+  (** Calls [on_cycle] on at most one cycle through each edge: the first one found, taking the third
+      locks in node order and the sides of each edge in [compare_side] order, so the same one
+      whatever the order of the participants. It starts from a side of the edge that is not in a
+      valid inversion with a side of the reverse edge, when [is_reported_inversion] says that an
+      inversion on the two locks of the side is reported. *)
+  let find_cycles ~tenv_of ~step ~is_reported_inversion ~on_cycle graph =
+    let neighbours_of edge_end =
+      EdgeMap.fold
+        (fun edge _ neighbours ->
+          let node, neighbour = edge_end edge in
+          IInt.Map.update node
+            (fun set -> Some (IInt.Set.add neighbour (Option.value set ~default:IInt.Set.empty)))
+            neighbours )
+        graph IInt.Map.empty
+      |> IInt.Map.map (fun set -> (set, IInt.Set.cardinal set))
+    in
+    let successors = neighbours_of Fn.id and predecessors = neighbours_of (fun (u, v) -> (v, u)) in
+    let neighbours map node =
+      IInt.Map.find_opt node map |> Option.value ~default:(IInt.Set.empty, 0)
+    in
+    let sides_of_edge edge = EdgeMap.find_opt edge graph |> Option.value ~default:[] in
+    (* [s1] acquires the lock that [s2] holds, in a mode that [s2]'s hold excludes *)
+    let joins s1 s2 = Domain.LockMode.must_conflict s2.held_mode s1.acquired_mode in
+    (* no lock both hold serialises them: both hold it in modes certainly not excluding each other *)
+    let no_gate s1 s2 =
+      let tenv = tenv_of s1.pname in
+      Domain.Acquisitions.for_all
+        (fun (acquisition1 : Domain.Acquisition.t) ->
+          Domain.Acquisitions.for_all
+            (fun (acquisition2 : Domain.Acquisition.t) ->
+              step () ;
+              not
+                ( Domain.LockMode.may_conflict acquisition1.elem.mode acquisition2.elem.mode
+                && Domain.Lock.may_alias_across_threads tenv acquisition1.elem.lock
+                     acquisition2.elem.lock ) )
+            s2.pair.elem.acquisitions )
+        s1.pair.elem.acquisitions
+    in
+    let follows s1 s2 =
+      step () ;
+      joins s1 s2 && Domain.CriticalPair.can_run_in_parallel s1.pair s2.pair && no_gate s1 s2
+    in
+    (* an inversion of [s1] with a side of the reverse edge, valid by the same rules as a cycle and
+       on two locks that an inversion is reported on, covers [s1] already *)
+    let is_covered (u, v) s1 =
+      is_reported_inversion s1
+      && List.exists
+           (sides_of_edge (v, u))
+           ~f:(fun reverse -> follows s1 reverse && follows reverse s1)
+    in
+    EdgeMap.iter
+      (fun (u, v) sides_uv ->
+        (* the [w] with edges [v -> w] and [w -> u], scanning the smaller of the two sets *)
+        let thirds =
+          let ((_, succ_v_size) as succ_v) = neighbours successors v
+          and ((_, pred_u_size) as pred_u) = neighbours predecessors u in
+          let (scanned, _), (searched, _) =
+            if succ_v_size <= pred_u_size then (succ_v, pred_u) else (pred_u, succ_v)
+          in
+          IInt.Set.filter
+            (fun w ->
+              step () ;
+              (not (Int.equal w u)) && IInt.Set.mem w searched )
+            scanned
+          |> IInt.Set.elements
+        in
+        if not (List.is_empty thirds) then
+          let starts = List.filter sides_uv ~f:(fun s1 -> not (is_covered (u, v) s1)) in
+          let witness =
+            List.find_map thirds ~f:(fun w ->
+                let sides_vw = sides_of_edge (v, w) and sides_wu = sides_of_edge (w, u) in
+                List.find_map starts ~f:(fun s1 ->
+                    List.find_map sides_vw ~f:(fun s2 ->
+                        if follows s1 s2 then
+                          List.find_map sides_wu ~f:(fun s3 ->
+                              Option.some_if (follows s2 s3 && follows s3 s1) [s1; s2; s3] )
+                        else None ) ) )
+          in
+          Option.iter witness ~f:on_cycle )
+      graph
+
+
+  (** [a], [a and b], [a, b and c] *)
+  let pp_enumeration pp fmt items =
+    match List.rev items with
+    | [] ->
+        ()
+    | [item] ->
+        pp fmt item
+    | last :: rev_others ->
+        F.fprintf fmt "%a and %a"
+          (F.pp_print_list ~pp_sep:(fun fmt () -> F.pp_print_string fmt ", ") pp)
+          (List.rev rev_others) pp last
+
+
+  let add_cycle ~tenv_of report_map cycle =
+    match (cycle, Option.bind (List.hd cycle) ~f:(fun first -> Attributes.load first.pname)) with
+    | first :: _, Some pattrs ->
+        if Config.starvation_whole_program then
+          (* see [StarvationGlobalAnalysis.report]: this runs outside the analysis callbacks *)
+          Language.set_language (Procname.get_language first.pname) ;
+        let locks = List.map cycle ~f:(fun side -> side.held) in
+        let pp_side fmt (i, side) = F.fprintf fmt "%a (Trace %d)" pname_pp side.pname (i + 1) in
+        let error_message =
+          F.asprintf
+            "%a acquire locks %a in a cycle: each holds one of them while it acquires the next."
+            (pp_enumeration pp_side)
+            (List.mapi cycle ~f:(fun i side -> (i, side)))
+            (pp_enumeration Domain.Lock.describe)
+            locks
+        in
+        let canonical_key = CanonicalKey.cycle locks in
+        let canonical_message =
+          F.asprintf "%s Reported once for %a in this file." error_message
+            CanonicalKey.describe_scope canonical_key
+        in
+        let ltr =
+          List.concat_mapi cycle ~f:(fun i side ->
+              Domain.CriticalPair.make_trace
+                ~header:(F.asprintf "[Trace %d] " (i + 1))
+                side.pname side.pair )
+        in
+        ReportMap.add_deadlock (tenv_of first.pname) pattrs canonical_key ~canonical_message
+          first.locs ltr error_message report_map
+    | _ ->
+        report_map
+
+
+  module KeySet = Stdlib.Set.Make (CanonicalKey)
+
+  let report ~tenv_of participants report_map =
+    let suppressed = ref Procname.Map.empty in
+    let is_suppressed pname =
+      match Procname.Map.find_opt pname !suppressed with
+      | Some is_suppressed ->
+          is_suppressed
+      | None ->
+          let is_suppressed =
+            Attributes.load pname
+            |> Option.exists ~f:(fun attrs ->
+                Reporting.is_suppressed (tenv_of pname) attrs IssueType.deadlock )
+          in
+          suppressed := Procname.Map.add pname is_suppressed !suppressed ;
+          is_suppressed
+    in
+    let budget = ref max_steps in
+    let step () = if !budget > 0 then decr budget else raise_notrace Exhausted in
+    let reported_inversions =
+      lazy
+        (ReportMap.fold_deadlock_keys report_map ~init:KeySet.empty ~f:(fun key keys ->
+             match (key : CanonicalKey.t) with Inversion _ -> KeySet.add key keys | _ -> keys ) )
+    in
+    let is_reported_inversion side =
+      KeySet.mem (CanonicalKey.inversion side.held side.acquired) (Lazy.force reported_inversions)
+    in
+    let cycles = ref [] in
+    ( try
+        (* a side of a procedure where deadlocks are suppressed does not count, so that a cycle is
+           reported when it has a witness all of whose sides are unsuppressed, whichever comes
+           first. The sides are made within the budget, as a pair holding many locks while it takes
+           many yields their product, and then sorted so that the search, and so where it stops,
+           does not depend on the order of the participants, which in the whole-program mode is
+           that of a hash set. *)
+        let sides =
+          List.fold participants ~init:[] ~f:(fun sides ((pname, _) as participant) ->
+              if is_suppressed pname then sides
+              else sides_of ~step (tenv_of pname) sides participant )
+          |> List.sort ~compare:compare_side
+        in
+        make_graph ~tenv_of ~step sides
+        |> find_cycles ~tenv_of ~step ~is_reported_inversion ~on_cycle:(fun cycle ->
+            cycles := cycle :: !cycles )
+      with Exhausted ->
+        Stats.incr_starvation_lock_cycle_limit_hit () ;
+        L.debug Analysis Quiet
+          "starvation: the lock-order cycle search stopped after %d steps, so some cycles may be \
+           missing@\n"
+          max_steps ) ;
+    (* each cycle read from its first report site *)
+    List.map !cycles ~f:(fun cycle ->
+        CanonicalKey.rotations cycle
+        |> List.min_elt ~compare:compare_cycle
+        |> Option.value ~default:cycle )
+    |> List.dedup_and_sort ~compare:compare_cycle
+    |> List.fold ~init:report_map ~f:(add_cycle ~tenv_of)
+end
+
+let report_lock_cycles participants report_map =
+  let tenv_of = Exe_env.get_proc_tenv in
+  let participants =
+    List.filter participants ~f:(fun (pname, _) ->
+        (not (is_global_initializer pname))
+        && Attributes.load pname |> Option.exists ~f:(fun attrs -> not (is_private attrs)) )
+  in
+  LockCycles.report ~tenv_of participants report_map
+
+
 let reporting {InterproceduralAnalysis.procedures; analyze_file_dependency} =
   if Config.starvation_whole_program then IssueLog.empty
   else
@@ -1894,4 +2316,10 @@ let reporting {InterproceduralAnalysis.procedures; analyze_file_dependency} =
               if should_report attributes then report_on_proc tenv attributes report_map summary
               else report_map )
     in
-    List.fold procedures ~init:ReportMap.empty ~f:report_procedure |> ReportMap.issue_log_of
+    let participants =
+      FilePeers.fold_pairs file_peers ~init:[] ~f:(fun pname pair participants ->
+          (pname, pair) :: participants )
+    in
+    List.fold procedures ~init:ReportMap.empty ~f:report_procedure
+    |> LockCycles.report ~tenv_of:Exe_env.get_proc_tenv participants
+    |> ReportMap.issue_log_of

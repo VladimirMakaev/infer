@@ -234,6 +234,7 @@ type t =
   ; ondemand_double_analysis_prevented: IntCounter.t Atomic.t
   ; ondemand_recursion_cycle_restart_limit_hit: IntCounter.t Atomic.t
   ; ondemand_callchain_limit_hit: IntCounter.t Atomic.t
+  ; starvation_lock_cycle_limit_hit: IntCounter.t Atomic.t
   ; proc_locker_lock_time: TimeCounter.t Atomic.t
   ; proc_locker_unlock_time: TimeCounter.t Atomic.t
   ; restart_scheduler_useful_time: TimeCounter.t Atomic.t
@@ -314,6 +315,7 @@ let pp fmt stats =
     ~ondemand_double_analysis_prevented:(pp_int_field fmt)
     ~ondemand_recursion_cycle_restart_limit_hit:(pp_int_field fmt)
     ~ondemand_callchain_limit_hit:(pp_int_field fmt)
+    ~starvation_lock_cycle_limit_hit:(pp_int_field fmt)
     ~proc_locker_lock_time:(pp_time_counter_field fmt)
     ~proc_locker_unlock_time:(pp_time_counter_field fmt) ~process_times:(pp_time_counter_field fmt)
     ~pulse_aliasing_contradictions:(pp_int_field fmt)
@@ -476,6 +478,8 @@ let incr_ondemand_recursion_cycle_restart_limit_hit () =
 
 
 let incr_ondemand_callchain_limit_hit () = incr Fields.ondemand_callchain_limit_hit
+
+let incr_starvation_lock_cycle_limit_hit () = incr Fields.starvation_lock_cycle_limit_hit
 
 let add_to_proc_locker_lock_time execution_duration =
   add_exe_duration Fields.proc_locker_lock_time execution_duration

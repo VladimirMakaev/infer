@@ -30,6 +30,11 @@ val report_on_pair :
   -> ReportMap.t
   -> ReportMap.t
 
+val report_lock_cycles :
+  (Procname.t * StarvationDomain.CriticalPair.t) list -> ReportMap.t -> ReportMap.t
+(** report the deadlocks on lock-order cycles of three locks among the given critical pairs, which
+    no comparison of two of them finds; for use in the whole-program mode *)
+
 val report_on_parallel_composition :
      should_report_starvation:bool
   -> Tenv.t

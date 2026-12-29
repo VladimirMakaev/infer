@@ -29,6 +29,20 @@ type thread = BackgroundThread | MainThread | MainThreadIfTrue | UnknownThread
 val get_lock_effect : Procname.t -> HilExp.t list -> lock_effect
 (** describe how this procedure behaves with respect to locking *)
 
+(** how a lock is held *)
+type lock_mode =
+  | Exclusive  (** no other thread holds the lock meanwhile *)
+  | Shared  (** other threads may hold it [Shared] or [Upgrade] meanwhile, as readers do *)
+  | Upgrade  (** other threads may hold it [Shared] meanwhile, but not [Upgrade] *)
+  | UnknownMode  (** the model does not say which *)
+[@@deriving compare, equal]
+
+val get_lock_mode : Procname.t -> lock_mode
+(** the mode in which the locks that a call acquires according to [get_lock_effect] are held: the
+    call itself, the construction of the guard, or a guard method that locks it again. A lock effect
+    read from thread-safety attributes has [UnknownMode], as the attributes we read do not tell
+    exclusive from shared acquisitions. *)
+
 val get_scoped_capability_lock_effect : Tenv.t -> Procname.t -> HilExp.t list -> lock_effect
 (** the effect that the constructor or destructor of a [scoped_lockable] class declares through its
     thread-safety attribute, believed even when the function is defined because the class exists to

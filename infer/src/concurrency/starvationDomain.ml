@@ -415,6 +415,7 @@ module Event = struct
     | Ipc of {callee: Procname.t; thread: ThreadDomain.t}
     | LockAcquire of
         { locks: Lock.t list
+        ; mode: ConcurrencyModels.lock_mode [@ignore]
         ; thread: ThreadDomain.t
               (* callsite and call_context indicate that this lock was acquired
                * through an interprocedrual call, otherwise they are None/[] *)
@@ -505,11 +506,13 @@ module Event = struct
         Some (with_thread event thread)
 
 
-  let make_acquire locks thread = LockAcquire {locks; thread; call_context= []; callsite= None}
+  let make_acquire locks mode thread =
+    LockAcquire {locks; mode; thread; call_context= []; callsite= None}
 
-  let make_interprocedural_acquire callsite locks thread call_context =
+
+  let make_interprocedural_acquire callsite locks mode thread call_context =
     let callsite = Some callsite in
-    LockAcquire {callsite; locks; thread; call_context}
+    LockAcquire {callsite; locks; mode; thread; call_context}
 
 
   let make_arbitrary_code_exec callee thread = MustNotOccurUnderLock {callee; thread}
@@ -560,7 +563,11 @@ end
     acquired by a callee that returned with it held, these are the call site and the caller. The
     location & procname are *ignored* for comparisons, and are only for reporting. *)
 module AcquisitionElem = struct
-  type t = {lock: Lock.t; loc: Location.t [@ignore]; procname: Procname.t [@ignore]}
+  type t =
+    { lock: Lock.t
+    ; mode: ConcurrencyModels.lock_mode [@ignore]
+    ; loc: Location.t [@ignore]
+    ; procname: Procname.t [@ignore] }
   [@@deriving compare]
 
   let pp fmt {lock; loc; procname} =
@@ -570,9 +577,14 @@ module AcquisitionElem = struct
 
   let describe fmt {lock} = Lock.pp_locks fmt lock
 
-  let make ~procname ~loc lock = {lock; loc; procname}
+  let make ~procname ~loc ~mode lock = {lock; mode; loc; procname}
 
-  let make_dummy lock = {lock; loc= Location.dummy; procname= Procname.from_string_c_fun ""}
+  let make_dummy lock =
+    { lock
+    ; mode= ConcurrencyModels.UnknownMode
+    ; loc= Location.dummy
+    ; procname= Procname.from_string_c_fun "" }
+
 
   let apply_subst subst acquisition =
     match Lock.apply_subst subst acquisition.lock with
@@ -590,7 +602,7 @@ module Acquisition = struct
 
   let make_dummy lock = make (AcquisitionElem.make_dummy lock) Location.dummy
 
-  let make ~procname ~loc lock = make (AcquisitionElem.make ~procname ~loc lock) loc
+  let make ~procname ~loc ~mode lock = make (AcquisitionElem.make ~procname ~loc ~mode lock) loc
 
   let compare lhs rhs = AcquisitionElem.compare lhs.elem rhs.elem
 
@@ -612,11 +624,64 @@ module Acquisition = struct
   let with_callsite_at_proc ~procname acq callsite =
     with_callsite acq callsite
     |> map ~f:(fun (elem : AcquisitionElem.t) -> {elem with procname; loc= CallSite.loc callsite})
+
+
+  (** [acq], in [UnknownMode] if [other], an acquisition of the same lock, has another mode: one
+      element now stands for both, and neither mode is certain for it *)
+  let merge_mode (acq : t) (other : t) =
+    if ConcurrencyModels.equal_lock_mode acq.elem.mode other.elem.mode then acq
+    else
+      map acq ~f:(fun (elem : AcquisitionElem.t) -> {elem with mode= ConcurrencyModels.UnknownMode})
+end
+
+module LockMode = struct
+  open ConcurrencyModels
+
+  let conflict (mode1 : lock_mode) (mode2 : lock_mode) =
+    match (mode1, mode2) with Shared, (Shared | Upgrade) | Upgrade, Shared -> false | _ -> true
+
+
+  let is_unknown = equal_lock_mode UnknownMode
+
+  let may_conflict mode1 mode2 = is_unknown mode1 || is_unknown mode2 || conflict mode1 mode2
+
+  let must_conflict mode1 mode2 =
+    (not (is_unknown mode1 || is_unknown mode2)) && conflict mode1 mode2
 end
 
 (** Set of acquisitions; due to order over acquisitions, each lock appears at most once. *)
 module Acquisitions = struct
   include PrettyPrintable.MakePPSet (Acquisition)
+
+  (* The mode of an acquisition is not compared, so where two acquisitions of one lock in two
+     modes meet, the element kept is the one the set operation keeps anyway, in [UnknownMode]. *)
+
+  (** [acqs], with [Acquisition.merge_mode] applied to the locks that [others] also holds *)
+  let merge_modes acqs others =
+    if is_empty others || phys_equal acqs others then acqs
+    else
+      map
+        (fun acq ->
+          match find_opt acq others with
+          | Some other ->
+              Acquisition.merge_mode acq other
+          | None ->
+              acq )
+        acqs
+
+
+  let add acq acqs =
+    match find_opt acq acqs with
+    | None ->
+        add acq acqs
+    | Some kept ->
+        let merged = Acquisition.merge_mode kept acq in
+        if phys_equal merged kept then acqs else add merged (remove kept acqs)
+
+
+  let union acqs1 acqs2 = merge_modes (merge_modes (union acqs1 acqs2) acqs1) acqs2
+
+  let inter acqs1 acqs2 = merge_modes (merge_modes (inter acqs1 acqs2) acqs1) acqs2
 
   (* use the fact that location/procname are ignored in comparisons *)
   let lock_is_held lock acquisitions = mem (Acquisition.make_dummy lock) acquisitions
@@ -691,7 +756,10 @@ end
 module LockState : sig
   include AbstractDomain.WithTop
 
-  val acquire : procname:Procname.t -> loc:Location.t -> Lock.t -> t -> t
+  val acquire :
+    procname:Procname.t -> loc:Location.t -> mode:ConcurrencyModels.lock_mode -> Lock.t -> t -> t
+
+  val get_held_mode : t -> Lock.t -> ConcurrencyModels.lock_mode
 
   val integrate_summary :
     procname:Procname.t -> callsite:CallSite.t -> subst:AbstractAddress.subst -> other:t -> t -> t
@@ -803,6 +871,16 @@ end = struct
   let leq ~lhs ~rhs =
     HeldMap.leq ~lhs:lhs.held ~rhs:rhs.held
     && MayUnlockedSet.leq ~lhs:lhs.may_unlocked ~rhs:rhs.may_unlocked
+    &&
+    (* joining would not make the mode of a held lock unknown *)
+    Acquisitions.for_all
+      (fun kept ->
+        match Acquisitions.find_opt kept lhs.acquisitions with
+        | Some acq ->
+            phys_equal (Acquisition.merge_mode kept acq) kept
+        | None ->
+            true )
+      rhs.acquisitions
 
 
   let top =
@@ -843,9 +921,17 @@ end = struct
     {held; unlocked; may_unlocked; acquisitions}
 
 
-  let acquire ~procname ~loc lock =
-    let maybe_added_acquisition = Acquisition.make ~procname ~loc lock in
+  let acquire ~procname ~loc ~mode lock =
+    let maybe_added_acquisition = Acquisition.make ~procname ~loc ~mode lock in
     acquire' maybe_added_acquisition lock
+
+
+  let get_held_mode {acquisitions} lock =
+    match Acquisitions.find_opt (Acquisition.make_dummy lock) acquisitions with
+    | Some acquisition ->
+        acquisition.elem.mode
+    | None ->
+        ConcurrencyModels.UnknownMode
 
 
   let release lock {held; unlocked; may_unlocked; acquisitions} =
@@ -1056,7 +1142,7 @@ module CriticalPair = struct
       so as to remove reentrant locks that are already in [held_locks] *)
   let filter_out_reentrant_relocks tenv_opt held_locks pair =
     match (tenv_opt, pair.elem.event) with
-    | Some (tenv, procname), LockAcquire {locks; thread} -> (
+    | Some (tenv, procname), LockAcquire {locks; mode; thread} -> (
         let filtered_locks =
           IList.filter_changed locks ~f:(fun lock ->
               (not (Acquisitions.lock_is_held lock held_locks))
@@ -1068,7 +1154,8 @@ module CriticalPair = struct
         | _ when phys_equal filtered_locks locks ->
             Some pair
         | locks ->
-            Some (map pair ~f:(fun elem -> {elem with event= Event.make_acquire locks thread})) )
+            Some (map pair ~f:(fun elem -> {elem with event= Event.make_acquire locks mode thread}))
+        )
     | _, _ ->
         Some pair
 
@@ -1181,9 +1268,78 @@ module CriticalPair = struct
   let is_uithread t = ThreadDomain.is_uithread (get_thread t)
 
   let can_run_in_parallel t1 t2 = ThreadDomain.can_run_in_parallel (get_thread t1) (get_thread t2)
+
+  (** [pair], in [UnknownMode] wherever [other], a pair equal to it but for modes, acquires or holds
+      a lock in another mode *)
+  let merge_modes (pair : t) (other : t) =
+    let event =
+      match (pair.elem.event, other.elem.event) with
+      | LockAcquire ({mode} as acquire), LockAcquire {mode= other_mode}
+        when not (ConcurrencyModels.equal_lock_mode mode other_mode) ->
+          Event.LockAcquire {acquire with mode= ConcurrencyModels.UnknownMode}
+      | event, _ ->
+          event
+    in
+    let acquisitions = Acquisitions.merge_modes pair.elem.acquisitions other.elem.acquisitions in
+    if phys_equal event pair.elem.event && phys_equal acquisitions pair.elem.acquisitions then pair
+    else map pair ~f:(fun elem -> {elem with event; acquisitions})
 end
 
-module CriticalPairs = CriticalPair.FiniteSet
+(** Sets whose elements do not compare modes. Where two elements that differ only in modes meet, the
+    one the set operation keeps anyway gets [UnknownMode] wherever their modes differ. *)
+module MergeModes
+    (S : AbstractDomain.FiniteSetS)
+    (M : sig
+      val merge_modes : S.elt -> S.elt -> S.elt
+    end) =
+struct
+  include S
+
+  let add elt set =
+    match find_opt elt set with
+    | None ->
+        add elt set
+    | Some kept ->
+        let merged = M.merge_modes kept elt in
+        if phys_equal merged kept then set else add merged (remove kept set)
+
+
+  let union set1 set2 =
+    if is_empty set1 then set2
+    else if is_empty set2 || phys_equal set1 set2 then set1
+    else
+      let small, large = if cardinal set1 <= cardinal set2 then (set1, set2) else (set2, set1) in
+      let united = union set1 set2 in
+      fold
+        (fun elt united ->
+          match find_opt elt large with
+          | None ->
+              united
+          | Some other ->
+              let kept = find elt united in
+              let merged = M.merge_modes (M.merge_modes kept elt) other in
+              if phys_equal merged kept then united else S.add merged (remove kept united) )
+        small united
+
+
+  let join = union
+
+  let widen ~prev ~next ~num_iters:_ = join prev next
+
+  (* joining [lhs] into [rhs] must not lose a mode either *)
+  let leq ~lhs ~rhs =
+    leq ~lhs ~rhs
+    && for_all
+         (fun elt ->
+           match find_opt elt rhs with
+           | Some kept ->
+               phys_equal (M.merge_modes kept elt) kept
+           | None ->
+               false )
+         lhs
+end
+
+module CriticalPairs = MergeModes (CriticalPair.FiniteSet) (CriticalPair)
 module NullLocs = AbstractDomain.InvertedSet (HilExp.AccessExpression)
 module LazilyInitialized = AbstractDomain.FiniteSet (HilExp.AccessExpression)
 
@@ -1195,10 +1351,15 @@ module NullLocsCriticalPair = struct
 
   let pp fmt {null_locs; pair} =
     F.fprintf fmt "@[null_checks= %a; pair= %a@]" NullLocs.pp null_locs CriticalPair.pp pair
+
+
+  let merge_modes ({pair} as elt) other =
+    let merged = CriticalPair.merge_modes pair other.pair in
+    if phys_equal merged pair then elt else {elt with pair= merged}
 end
 
 module NullLocsCriticalPairs = struct
-  include AbstractDomain.FiniteSet (NullLocsCriticalPair)
+  include MergeModes (AbstractDomain.FiniteSet (NullLocsCriticalPair)) (NullLocsCriticalPair)
 
   let with_callsite astate ~tenv ~procname ~subst ~ignore_blocking_calls lock_state null_locs
       call_site thread =
@@ -1392,7 +1553,7 @@ let interproc_acquire ~tenv ~procname ~callsite ~subst ~release_held_locks summa
         |> Option.value_map ~default:acc ~f:(fun lock ->
             let loc = CallSite.loc callsite in
             let event =
-              Event.make_interprocedural_acquire callsite [lock] astate.thread
+              Event.make_interprocedural_acquire callsite [lock] acquisition.elem.mode astate.thread
                 (Acquisition.make_loc_trace acquisition)
             in
             add_critical_pair
@@ -1410,20 +1571,20 @@ let interproc_acquire ~tenv ~procname ~callsite ~subst ~release_held_locks summa
   {astate with critical_pairs; lock_state}
 
 
-let acquire ~tenv ({lock_state; critical_pairs; null_locs} as astate) ~procname ~loc locks =
+let acquire ~tenv ({lock_state; critical_pairs; null_locs} as astate) ~procname ~loc ~mode locks =
   { astate with
     critical_pairs=
-      (let event = Event.make_acquire locks astate.thread in
+      (let event = Event.make_acquire locks mode astate.thread in
        add_critical_pair
          ~tenv_opt:(Some (tenv, procname))
          lock_state null_locs event ~loc critical_pairs )
   ; lock_state=
       List.fold locks ~init:lock_state ~f:(fun acc lock ->
-          LockState.acquire ~procname ~loc lock acc ) }
+          LockState.acquire ~procname ~loc ~mode lock acc ) }
 
 
-let acquire_or_restore ~tenv astate ~procname ~loc lock =
-  let astate' = acquire ~tenv astate ~procname ~loc [lock] in
+let acquire_or_restore ~tenv astate ~procname ~loc ~mode lock =
+  let astate' = acquire ~tenv astate ~procname ~loc ~mode [lock] in
   LockState.restore lock astate.lock_state
   |> Option.value_map ~default:astate' ~f:(fun lock_state -> {astate' with lock_state})
 
@@ -1491,9 +1652,9 @@ let release ({lock_state} as astate) locks =
     lock_state= List.fold locks ~init:lock_state ~f:(fun acc l -> LockState.release l acc) }
 
 
-let add_guard ~acquire_now ~procname ~loc tenv astate guard locks =
+let add_guard ~acquire_now ~procname ~loc ~mode tenv astate guard locks =
   let astate = {astate with guard_map= GuardToLockMap.add_guard ~guard ~locks astate.guard_map} in
-  if acquire_now then acquire ~tenv astate ~procname ~loc locks else astate
+  if acquire_now then acquire ~tenv astate ~procname ~loc ~mode locks else astate
 
 
 let remove_guard astate guard =
@@ -1534,7 +1695,8 @@ let remove_reverse_guard ~tenv ~procname ~loc astate guard =
          would then drop every critical pair that mentions it *)
       let astate =
         List.fold locks ~init:astate ~f:(fun astate lock ->
-            acquire_or_restore ~tenv astate ~procname ~loc lock )
+            (* the mode in which the lock was held before is not kept *)
+            acquire_or_restore ~tenv astate ~procname ~loc ~mode:ConcurrencyModels.UnknownMode lock )
       in
       {astate with reverse_guard_map= GuardToLockMap.remove_guard astate.reverse_guard_map guard} )
 
@@ -1553,10 +1715,11 @@ let unlock_guard astate guard =
       FlatLocks.get locks_opt |> Option.value ~default:[] |> release astate )
 
 
-let lock_guard ~procname ~loc tenv astate guard =
+let lock_guard ~procname ~loc ~mode tenv astate guard =
   GuardToLockMap.find_opt guard astate.guard_map
   |> Option.value_map ~default:astate ~f:(fun locks_opt ->
-      FlatLocks.get locks_opt |> Option.value ~default:[] |> acquire ~tenv astate ~procname ~loc )
+      FlatLocks.get locks_opt |> Option.value ~default:[]
+      |> acquire ~tenv astate ~procname ~loc ~mode )
 
 
 let schedule_work loc thread_constraint astate procname =

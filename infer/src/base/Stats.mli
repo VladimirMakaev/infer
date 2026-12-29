@@ -29,6 +29,10 @@ val incr_ondemand_recursion_cycle_restart_limit_hit : unit -> unit
 
 val incr_ondemand_callchain_limit_hit : unit -> unit
 
+val incr_starvation_lock_cycle_limit_hit : unit -> unit
+(** the search for lock-order cycles in one file, or in the whole program, stopped early at its
+    budget, so some cycles may not be reported *)
+
 val add_to_proc_locker_lock_time : ExecutionDuration.t -> unit
 
 val add_to_proc_locker_unlock_time : ExecutionDuration.t -> unit

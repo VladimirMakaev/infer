@@ -611,6 +611,17 @@ deadlocks, the lock acquisitions may be separated by deeply nested call chains.
 Here, `lockA` and `lockB` refer to the same objects in both methods. Acquiring
 unrelated lock objects in the two threads does not form this cycle.
 
+Longer cycles deadlock in the same way: three threads taking `lockA` then
+`lockB`, `lockB` then `lockC`, and `lockC` then `lockA` can each hold one lock
+while waiting for the next, although no two of them take the same two locks in
+reverse orders. Infer also reports such cycles of three locks, when each lock of
+the cycle is identified exactly rather than through a possible alias, and each
+thread holds its lock in a mode that excludes the next thread's acquisition:
+readers sharing a lock do not wait for each other. They are
+found among the procedures of one file, or of the whole program with
+`--starvation-whole-program`, which is also the only mode that finds them in
+Java. Cycles of four or more locks are not reported.
+
 The standard solution to a deadlock is to fix an order of lock acquisition and
 adhere to that order in all cases. Another solution may be to shrink the
 critical sections (i.e., the code executing under lock) to the minimum required.

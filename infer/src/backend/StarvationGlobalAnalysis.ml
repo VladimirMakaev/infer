@@ -107,7 +107,9 @@ let report work_set =
                   lock other_procname other_pair acc )
               work_set acc ) )
   in
+  let participants = WorkHashSet.fold (fun item items -> item :: items) work_set [] in
   WorkHashSet.fold wrap_report work_set Starvation.ReportMap.empty
+  |> Starvation.report_lock_cycles participants
   |> Starvation.ReportMap.store_multi_file ;
   TaskBar.finish task_bar
 

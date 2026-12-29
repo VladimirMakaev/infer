@@ -90,6 +90,9 @@ module Event : sig
     | Ipc of {callee: Procname.t; thread: ThreadDomain.t}
     | LockAcquire of
         { locks: Lock.t list
+        ; mode: ConcurrencyModels.lock_mode [@ignore]
+              (** how [locks] are held; not compared, so where two pairs that differ only in modes
+                  meet, the one pair kept has [UnknownMode] wherever their modes differ *)
         ; thread: ThreadDomain.t
         ; callsite: CallSite.t option
         ; call_context: Errlog.loc_trace [@ignore] }
@@ -107,7 +110,11 @@ end
 
 (** a lock acquisition with location information *)
 module AcquisitionElem : sig
-  type t = private {lock: Lock.t; loc: Location.t [@ignore]; procname: Procname.t [@ignore]}
+  type t = private
+    { lock: Lock.t
+    ; mode: ConcurrencyModels.lock_mode [@ignore]  (** how [lock] is held; not compared *)
+    ; loc: Location.t [@ignore]
+    ; procname: Procname.t [@ignore] }
   [@@deriving compare]
 end
 
@@ -121,6 +128,9 @@ module LockState : sig
   val get_single_held_lock : t -> Lock.t option
   (** the lock held, if exactly one lock is held once and no lock is released *)
 
+  val get_held_mode : t -> Lock.t -> ConcurrencyModels.lock_mode
+  (** the mode in which a held lock was acquired, [UnknownMode] if it is not held *)
+
   val get_single_unlocked_lock : t -> Lock.t option
   (** the lock released, if exactly one lock is released once and no lock is held *)
 
@@ -130,7 +140,16 @@ module LockState : sig
       destructor is the releasing half of a scoped guard: the release itself is applied elsewhere *)
 end
 
-(** A set of lock acquisitions with source locations and procnames. *)
+(** Whether two threads holding one lock in given modes exclude each other: an [UnknownMode] may,
+    but need not. *)
+module LockMode : sig
+  val may_conflict : ConcurrencyModels.lock_mode -> ConcurrencyModels.lock_mode -> bool
+
+  val must_conflict : ConcurrencyModels.lock_mode -> ConcurrencyModels.lock_mode -> bool
+end
+
+(** A set of lock acquisitions with source locations and procnames. Where two acquisitions of one
+    lock in two modes meet, the one element kept is in [UnknownMode]. *)
 module Acquisitions : sig
   include PrettyPrintable.PPSet with type elt = Acquisition.t
 
@@ -256,13 +275,27 @@ include AbstractDomain.S with type t := t
 val initial : t
 (** initial domain state *)
 
-val acquire : tenv:Tenv.t -> t -> procname:Procname.t -> loc:Location.t -> Lock.t list -> t
-(** simultaneously acquire a number of locks, no-op if list is empty *)
+val acquire :
+     tenv:Tenv.t
+  -> t
+  -> procname:Procname.t
+  -> loc:Location.t
+  -> mode:ConcurrencyModels.lock_mode
+  -> Lock.t list
+  -> t
+(** simultaneously acquire a number of locks in the given mode, no-op if list is empty *)
 
 val release : t -> Lock.t list -> t
 (** simultaneously release a number of locks, no-op if list is empty *)
 
-val acquire_or_restore : tenv:Tenv.t -> t -> procname:Procname.t -> loc:Location.t -> Lock.t -> t
+val acquire_or_restore :
+     tenv:Tenv.t
+  -> t
+  -> procname:Procname.t
+  -> loc:Location.t
+  -> mode:ConcurrencyModels.lock_mode
+  -> Lock.t
+  -> t
 (** acquire a lock that cannot be held twice, eg through a guard: if it was released without being
     held, this only cancels the release *)
 
@@ -284,6 +317,7 @@ val add_guard :
      acquire_now:bool
   -> procname:Procname.t
   -> loc:Location.t
+  -> mode:ConcurrencyModels.lock_mode
   -> Tenv.t
   -> t
   -> HilExp.t
@@ -292,7 +326,14 @@ val add_guard :
 (** Install a mapping from the guard expression to the locks provided, and optionally lock them
     simultaneously. *)
 
-val lock_guard : procname:Procname.t -> loc:Location.t -> Tenv.t -> t -> HilExp.t -> t
+val lock_guard :
+     procname:Procname.t
+  -> loc:Location.t
+  -> mode:ConcurrencyModels.lock_mode
+  -> Tenv.t
+  -> t
+  -> HilExp.t
+  -> t
 (** Acquire the locks the guard was constructed with. *)
 
 val transfer_guard : t -> guard:HilExp.t -> from:HilExp.t -> t
