@@ -2419,7 +2419,7 @@ let is_retained_standard_fd (allocator : Attribute.allocator) addr astate =
       false
 
 
-let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
+let check_memory_leaks ~live_addresses ~unreachable_addresses ~recovered astate =
   let reaches_into addr addrs astate =
     CanonValue.Set.mem addr addrs
     || GraphVisit.fold_from_addresses (Seq.return addr) astate `Post ~init:()
@@ -2537,7 +2537,7 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
         | Ok () ->
             find_leak ~filtered_out addrs
         | Error ((_, allocator, _) as leak) when is_filtered_out allocator ->
-            let filtered_out = Option.value filtered_out ~default:leak in
+            let filtered_out = Option.value filtered_out ~default:(addr, leak) in
             if has_live_offset addr then (
               L.d_printfln ~color:Orange
                 "not reported: the issue type of the leak of %a is disabled; it ends the search"
@@ -2547,10 +2547,25 @@ let check_memory_leaks ~live_addresses ~unreachable_addresses astate =
               L.d_printfln ~color:Orange
                 "not reported: the issue type of the leak of %a is disabled" CanonValue.pp addr ;
               find_leak ~filtered_out:(Some filtered_out) addrs )
-        | Error _ as error ->
-            error )
+        | Error leak ->
+            Error (addr, leak) )
   in
-  find_leak ~filtered_out:None unreachable_addresses
+  (* The addresses that [discard_unreachable_] keeps for the callers, [recovered], are checked here
+     as before, but only the allocations of the [parents] can still be reported: the leak found is
+     the one reported before unless it is held by a parent. Then it is not a leak, and the leak
+     that it hid, if any, is searched for without what is kept, so a parent hidden by it is not
+     reported either. *)
+  let recovered, parents = recovered in
+  match find_leak ~filtered_out:None unreachable_addresses with
+  | Error (addr, _) when CanonValue.Set.mem addr recovered && not (CanonValue.Set.mem addr parents)
+    ->
+      L.d_printfln ~color:Orange
+        "not a leak: %a is held by an object a live address is an offset of" CanonValue.pp addr ;
+      List.filter unreachable_addresses ~f:(fun addr ->
+          not (CanonValue.Set.mem (CanonValue.canon' astate addr) recovered) )
+      |> find_leak ~filtered_out:None |> Result.map_error ~f:snd
+  | result ->
+      Result.map_error result ~f:snd
 
 
 let get_all_addrs_marked_as_always_reachable {post} =
@@ -2603,30 +2618,151 @@ let get_reachable astate =
   (pre_addresses, post_addresses, always_reachable_trans_closure)
 
 
+(** The objects that a [live] address is an offset of: from the address of a field or of an array
+    element the program can get back to the whole object by pointer arithmetic, e.g. with
+    [container_of], so what the object holds is not lost while that address is live. The objects,
+    the [parents], are found by following the edges to declared fields and array elements backwards
+    from [live], transitively. Returns [(recovered, parents)], where [recovered] is what the parents
+    reach outside of [live], the parents included.
+
+    Only the groups of parents that matter to a leak are kept: what they reach, besides the parents
+    themselves, holds an allocation, or a value of the precondition, which callers may own. Parents
+    whose storage has ended, as for the [locals] and invalid addresses, recover nothing. *)
+let get_recoverable_parents astate ~pre_addresses ~locals live =
+  let is_offset_access (access : BaseMemory.Access.t) =
+    match access with
+    | FieldAccess field ->
+        (* the fields that the models add hold values, which may be cells of another object *)
+        not
+          ( Fieldname.is_internal field
+          || Typ.Name.equal (Fieldname.get_class_name field) Fieldname.pulse_model_class )
+    | ArrayAccess _ ->
+        true
+    | Dereference ->
+        false
+  in
+  (* the edges from the addresses outside of [live] to their offsets, reversed *)
+  let offset_parents =
+    BaseMemory.fold
+      (fun src edges parents ->
+        if CanonValue.Set.mem src live then parents
+        else
+          SafeBaseMemory.Edges.fold astate edges ~init:parents ~f:(fun parents (access, (dst, _)) ->
+              if is_offset_access access then
+                AbstractValue.Map.update (downcast dst)
+                  (fun srcs -> Some (src :: Option.value srcs ~default:[]))
+                  parents
+              else parents ) )
+      (astate.post :> base_domain).heap AbstractValue.Map.empty
+  in
+  let storage_ended addr =
+    CanonValue.Set.mem addr (Lazy.force locals)
+    || SafeAttributes.find_opt `Post addr astate
+       |> Option.exists
+            ~f:
+              (Attributes.exists ~f:(fun (attr : Attribute.t) ->
+                   match attr with
+                   | Invalid _ | AddressOfStackVariable _ | AddressOfCppTemporary _ ->
+                       true
+                   | _ ->
+                       false ) )
+  in
+  let rec add_ancestors live ancestors addr =
+    AbstractValue.Map.find_opt (downcast addr) offset_parents
+    |> Option.value ~default:[]
+    |> List.fold ~init:ancestors ~f:(fun ancestors parent ->
+        if CanonValue.Set.mem parent live || CanonValue.Set.mem parent ancestors then ancestors
+        else add_ancestors live (CanonValue.Set.add parent ancestors) parent )
+  in
+  let holds_allocation addr = SafeAttributes.get_allocation addr astate |> Option.is_some in
+  let rec close ~live ~recovered ~parents ~seen = function
+    | [] ->
+        (recovered, parents)
+    | addr :: worklist ->
+        let ancestors = add_ancestors live CanonValue.Set.empty addr in
+        if CanonValue.Set.subset ancestors seen then close ~live ~recovered ~parents ~seen worklist
+        else
+          let seen = CanonValue.Set.union ancestors seen in
+          let live', matters =
+            if CanonValue.Set.exists storage_ended ancestors then (live, false)
+            else
+              GraphVisit.fold_from_addresses (CanonValue.Set.to_seq ancestors) astate `Post
+                ~already_visited:live ~init:false ~finish:Fn.id
+                ~f:(fun matters addr' _ ->
+                  Continue
+                    ( matters
+                    || ((not (CanonValue.Set.mem addr' ancestors)) && holds_allocation addr') ) )
+                ~f_revisit:(fun matters addr' rev_accesses ->
+                  (* an array index is visited from no edge: it is not held by the parents *)
+                  matters
+                  || ((not (List.is_empty rev_accesses)) && CanonValue.Set.mem addr' pre_addresses) )
+          in
+          if matters then
+            let added = CanonValue.Set.diff live' live in
+            close ~live:live'
+              ~recovered:(CanonValue.Set.union added recovered)
+              ~parents:(CanonValue.Set.union ancestors parents)
+              ~seen
+              (CanonValue.Set.elements added @ worklist)
+          else close ~live ~recovered ~parents ~seen worklist
+  in
+  if AbstractValue.Map.is_empty offset_parents then (CanonValue.Set.empty, CanonValue.Set.empty)
+  else
+    CanonValue.Set.filter (fun addr -> AbstractValue.Map.mem (downcast addr) offset_parents) live
+    |> CanonValue.Set.elements
+    |> close ~live ~recovered:CanonValue.Set.empty ~parents:CanonValue.Set.empty
+         ~seen:CanonValue.Set.empty
+
+
 let topl_view {pre; post; path_condition} =
   let pulse_pre = (pre :> BaseDomain.t) in
   let pulse_post = (post :> BaseDomain.t) in
   {PulseTopl.pulse_pre; pulse_post; path_condition}
 
 
-let discard_unreachable_ ~for_summary ({pre; post} as astate) =
+let discard_unreachable_ ~for_summary ~locals ({pre; post} as astate) =
   let pre_addresses, post_addresses, always_reachable_trans_closure = get_reachable astate in
+  let recovered, recovered_parents =
+    if Language.supports_pointer_arithmetic (Language.get_language ()) then
+      get_recoverable_parents astate ~pre_addresses ~locals always_reachable_trans_closure
+    else (CanonValue.Set.empty, CanonValue.Set.empty)
+  in
+  let is_reachable address =
+    CanonValue.Set.mem address pre_addresses
+    || CanonValue.Set.mem address post_addresses
+    || CanonValue.Set.mem address always_reachable_trans_closure
+  in
   let pre_new = filter_pre_addr ~f:(fun address -> CanonValue.Set.mem address pre_addresses) pre in
   let post_new, dead_addresses =
     (* keep attributes of dead addresses unless we are creating a summary *)
     filter_post_addr_with_discarded_addrs ~heap_only:(not for_summary)
-      ~f:(fun address ->
-        CanonValue.Set.mem address pre_addresses
-        || CanonValue.Set.mem address post_addresses
-        || CanonValue.Set.mem address always_reachable_trans_closure )
+      ~f:(fun address -> is_reachable address || CanonValue.Set.mem address recovered)
       post
+  in
+  let post_new, dead_addresses =
+    if (not for_summary) || CanonValue.Set.is_empty recovered then (post_new, dead_addresses)
+    else
+      (* The recovered addresses are kept for the callers only: the leak check still gets them as
+         dead addresses, see [check_memory_leaks], and the callers do not track the allocations of
+         the parents, which are decided here as before. *)
+      let attrs =
+        CanonValue.Set.fold BaseAddressAttributes.remove_allocation_attr recovered_parents
+          (post_new :> BaseDomain.t).attrs
+      in
+      let dead_addresses =
+        BaseAddressAttributes.fold
+          (fun address _ dead_addresses ->
+            if is_reachable address then dead_addresses else downcast address :: dead_addresses )
+          (post :> BaseDomain.t).attrs []
+      in
+      (PostDomain.update post_new ~attrs, dead_addresses)
   in
   (* note: we don't call {!Formula.simplify} *)
   let astate =
     if phys_equal pre_new pre && phys_equal post_new post then astate
     else {astate with pre= pre_new; post= post_new}
   in
-  (astate, pre_addresses, post_addresses, dead_addresses)
+  (astate, pre_addresses, post_addresses, dead_addresses, (recovered, recovered_parents))
 
 
 let pre_cell_values (pre : PreDomain.t) =
@@ -2670,6 +2806,15 @@ let filter_for_summary proc_name location astate0 =
   let* astate_before_filter = canonicalize location astate0 in
   let pp_state = Pp.html_collapsible_block ~name:"Show/hide canonicalized state" HTML pp in
   L.d_printfln "%a" pp_state astate_before_filter ;
+  let locals =
+    lazy
+      (SafeStack.fold `Post
+         (fun var vo locals ->
+           if Var.is_pvar var && is_local var astate_before_filter then
+             CanonValue.Set.add (ValueOrigin.value vo) locals
+           else locals )
+         astate_before_filter CanonValue.Set.empty )
+  in
   (* Remove the stack from the post as it's not used: the values of formals are the same as in the
      pre. Moreover, formals can be treated as local variables inside the function's body so we need
      to restore their initial values at the end of the function. Removing them altogether achieves
@@ -2677,8 +2822,8 @@ let filter_for_summary proc_name location astate0 =
   let astate = restore_formals_for_summary astate_before_filter in
   (* NOTE: the [topl_view] needs to be on the state *before* discarding unreachable addresses *)
   let astate = {astate with topl= PulseTopl.simplify (topl_view astate) astate.topl} in
-  let astate, pre_live_addresses, post_live_addresses, dead_addresses =
-    discard_unreachable_ ~for_summary:true astate
+  let astate, pre_live_addresses, post_live_addresses, dead_addresses, recovered =
+    discard_unreachable_ ~for_summary:true ~locals astate
   in
   let precondition_vocabulary =
     if PatternMatch.is_entry_point proc_name then
@@ -2703,6 +2848,7 @@ let filter_for_summary proc_name location astate0 =
   , live_addresses
   , (* we could filter out the [live_addresses] if needed; right now they might overlap *)
     dead_addresses
+  , recovered
   , new_eqs )
 
 
@@ -3004,7 +3150,7 @@ module Summary = struct
     (* do not store the decompiler in the summary and make sure we only use the original one by
        marking it invalid *)
     let astate = {astate with decompiler= Decompiler.invalid} in
-    let* astate, live_addresses, dead_addresses, new_eqs =
+    let* astate, live_addresses, dead_addresses, recovered, new_eqs =
       filter_for_summary (ProcAttributes.get_proc_name proc_attrs) location astate
     in
     let+ astate, error = incorporate_new_eqs astate new_eqs in
@@ -3014,7 +3160,7 @@ module Summary = struct
          on with the astate after the leak and we don't want to accidentally skip modifications of
          the state because of the error monad *)
       match
-        check_memory_leaks ~live_addresses ~unreachable_addresses:dead_addresses
+        check_memory_leaks ~live_addresses ~unreachable_addresses:dead_addresses ~recovered
           astate_before_filter
       with
       | Ok () ->
