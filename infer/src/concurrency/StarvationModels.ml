@@ -483,6 +483,121 @@ let is_lazy_coroutine_task_type (typ : Typ.t) =
       false
 
 
+let is_optional_method ~methods =
+  (* libc++ defines [has_value] in a base class of [std::optional] *)
+  let matcher =
+    QualifiedCppName.Match.of_fuzzy_qual_names
+      (List.concat_map methods ~f:(fun meth ->
+           ["std::optional::" ^ meth; "std::__optional_storage_base::" ^ meth] ) )
+  in
+  fun procname ->
+    match (procname : Procname.t) with
+    | ObjC_Cpp _ ->
+        List.mem methods (Procname.get_method procname) ~equal:String.equal
+        && QualifiedCppName.Match.match_qualifiers matcher (Procname.get_qualifiers procname)
+    | _ ->
+        false
+
+
+let is_optional_has_value = is_optional_method ~methods:["has_value"; "operator_bool"]
+
+let is_optional_class =
+  let matcher = QualifiedCppName.Match.of_fuzzy_qual_names ["std::optional"] in
+  fun name -> QualifiedCppName.Match.match_qualifiers matcher (Typ.Name.qual_name name)
+
+
+let is_optional_destructor procname =
+  Procname.is_destructor procname
+  && Procname.get_class_type_name procname |> Option.exists ~f:is_optional_class
+
+
+type optional_construction = HoldsValue | IsEmpty | CopiesSource | Unknown
+
+let get_optional_construction =
+  (* an object formal is passed by address, and typed either as the object or as a pointer to it *)
+  let object_name (typ : Typ.t) =
+    match typ.desc with Tstruct name | Tptr ({desc= Tstruct name}, _) -> Some name | _ -> None
+  in
+  let is_named qual_name =
+    let matcher = QualifiedCppName.Match.of_fuzzy_qual_names [qual_name] in
+    fun name -> QualifiedCppName.Match.match_qualifiers matcher (Typ.Name.qual_name name)
+  in
+  let is_nullopt = is_named "std::nullopt_t" in
+  let is_in_place = is_named "std::in_place_t" in
+  let is_reference_wrapper = is_named "std::reference_wrapper" in
+  let names is_name typ = object_name typ |> Option.exists ~f:is_name in
+  (* Constructing or copying a value of these types runs no code of the program, which could
+     otherwise keep the address of the optional, or of its value, and change it later. *)
+  let inert_value_type (optional : Typ.Name.t) =
+    match optional with
+    | CppClass {template_spec_info= Template {args= TType value :: _}} -> (
+      match value.desc with
+      | Tint _ | Tfloat _ | Tptr _ ->
+          Some value
+      | Tstruct name when is_reference_wrapper name ->
+          Some value
+      | _ ->
+          None )
+    | _ ->
+        None
+  in
+  (* the formal of the constructor that takes the value to hold: a reference to that type *)
+  let refers_to value (formal : Typ.t) =
+    match formal.desc with
+    | Tptr (referent, (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+        Typ.equal_ignore_quals referent value
+    | _ ->
+        false
+  in
+  fun procname ->
+    match (procname : Procname.t) with
+    | ObjC_Cpp {kind= CPPConstructor _; class_name} when is_optional_class class_name ->
+        (* the overload the call selected, from its declared formals: the types of the actuals may
+           be those of a class derived from the formal's *)
+        let formals =
+          Attributes.load procname
+          |> Option.bind ~f:(fun (attrs : ProcAttributes.t) ->
+              match attrs.formals with
+              | _this :: formals ->
+                  Some (List.map formals ~f:snd3)
+              | [] ->
+                  None )
+        in
+        let construction =
+          match (formals, inert_value_type class_name) with
+          | Some [], _ ->
+              IsEmpty
+          | Some [arg], _ when names is_nullopt arg ->
+              IsEmpty
+          | Some [arg], Some _ when names (Typ.Name.equal class_name) arg ->
+              (* the copy and move constructors; moving from an optional leaves it holding a value
+                 if it held one *)
+              CopiesSource
+          | Some [arg], Some value when refers_to value arg ->
+              HoldsValue
+          | Some (tag :: _), Some _ when names is_in_place tag ->
+              HoldsValue
+          | _ ->
+              (* among others, from an optional of another type, whose value it may or may not
+                 construct *)
+              Unknown
+        in
+        Some construction
+    | _ ->
+        None
+
+
+let is_stable_call_target callee =
+  match (callee : Procname.t) with
+  | C _ ->
+      true
+  | ObjC_Cpp {kind= CPPMethod _ | CPPConstructor _ | CPPDestructor _} ->
+      Attributes.load callee
+      |> Option.exists ~f:(fun (attrs : ProcAttributes.t) -> not attrs.is_cpp_virtual)
+  | _ ->
+      false
+
+
 (** [folly::coro::blockingWait] runs the task to completion on the calling thread, so whatever the
     body locks IS held here. *)
 let is_coroutine_blocking_wait procname =

@@ -80,7 +80,7 @@ class ForwardingService {
 //
 // `drain_bad` holds entries_ at the lock_guard below, then calls `finish_bad`,
 // which takes state_ in the opposite order from `begin_bad` (the inversion) and
-// may take entries_ again through `remove_entry` (the self deadlock). Both
+// takes entries_ again through `remove_entry` (the self deadlock). Both
 // reports anchor on that one lock_guard line.
 class InversionAndSelfOnOneLine {
  public:
@@ -98,7 +98,7 @@ class InversionAndSelfOnOneLine {
   }
   int drain_bad(int id) {
     std::lock_guard<std::mutex> lock(entries_);
-    return finish_bad(id, false);
+    return finish_bad(id, true);
   }
 
  private:

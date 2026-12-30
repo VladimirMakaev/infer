@@ -185,6 +185,21 @@ end
 
 module CriticalPairs : AbstractDomain.FiniteSetS with type elt = CriticalPair.t
 
+(** What a test in a procedure found about the [std::optional] one of its formals refers to: empty
+    or holding a value on entry. *)
+module EntryFact : sig
+  type t = IsEmpty | IsEngaged
+end
+
+module EntryFacts : AbstractDomain.WithTop
+
+(** The entry facts each critical pair of a summary depends on. *)
+module PairConditions : sig
+  type t
+end
+
+module OptionalStates : AbstractDomain.WithTop
+
 module NullLocsCriticalPairs : AbstractDomain.FiniteSetS
 
 module GuardToLockMap : AbstractDomain.WithTop
@@ -206,6 +221,9 @@ module Attribute : sig
     | WorkScheduler of StarvationModels.scheduler_thread_constraint
         (** exp is something that schedules work on the given thread *)
     | Looper of StarvationModels.scheduler_thread_constraint  (** Android looper on given thread *)
+    | FormalHasValue of int
+        (** is boolean equivalent to whether the [std::optional] the given formal refers to holds a
+            value *)
 
   include AbstractDomain.WithTop with type t := t
 end
@@ -249,7 +267,9 @@ type t =
   ; field_aliases: FieldAliases.t
   ; null_locs: NullLocs.t
   ; lazily_initalized: LazilyInitialized.t
-  ; return_alias: ReturnAliasDomain.t }
+  ; return_alias: ReturnAliasDomain.t
+  ; entry_facts: EntryFacts.t
+  ; optional_states: OptionalStates.t }
 
 include AbstractDomain.S with type t := t
 
@@ -330,6 +350,9 @@ type summary =
             one procedure, so its critical pairs are the BODY's and a caller that merely creates the
             task does not run them *)
   ; critical_pairs: CriticalPairs.t
+  ; pair_conditions: PairConditions.t
+        (** the entry facts on every path that takes a critical pair, for callers to drop the pairs
+            their arguments rule out *)
   ; thread: ThreadDomain.t
   ; scheduled_work: ScheduledWorkDomain.t
   ; lock_state: LockState.t
@@ -344,6 +367,7 @@ val pp_summary : F.formatter -> summary -> unit
 
 val integrate_summary :
      ?release_held_locks:bool
+  -> ?actual_facts:EntryFact.t option list Lazy.t
   -> tenv:Tenv.t
   -> procname:Procname.t
   -> lhs:HilExp.AccessExpression.t
@@ -355,7 +379,9 @@ val integrate_summary :
   -> t
 (** apply a callee summary to the current abstract state; [lhs] is the expression assigned the
     returned value, if any; with [release_held_locks], the locks that the callee leaves held are
-    released right after being acquired *)
+    released right after being acquired; [actual_facts] are whether each argument, by position, is
+    known to be an empty or an engaged optional, forced only if a critical pair of the callee
+    depends on such a fact, and the pairs that need an argument to be otherwise are not applied *)
 
 val bind_return_alias :
   callee:Procname.t -> lhs:HilExp.AccessExpression.t -> HilExp.t list -> summary -> t -> t
@@ -378,3 +404,15 @@ val null_check : FormalMap.t -> HilExp.t -> t -> t
 
 val set_non_null : FormalMap.t -> HilExp.AccessExpression.t -> t -> t
 (** if expression is a heap location, mark it as set to non-null in this branch *)
+
+val add_entry_fact : formal:int -> EntryFact.t -> t -> t
+(** a test on this path found the fact about the value the formal had on entry *)
+
+val get_optional_state : Var.t -> t -> bool option
+(** whether the [std::optional] in the local variable holds a value, if known *)
+
+val has_optional_states : t -> bool
+(** is that known of any local variable *)
+
+val set_optional_state : Var.t -> bool option -> t -> t
+(** record whether the [std::optional] in the local variable holds a value, [None] if not known *)

@@ -14,12 +14,20 @@ module Domain = StarvationDomain
 let pname_pp = MF.wrap_monospaced Procname.pp
 
 (* [escaped_formals]: the formals whose value or address the procedure stores in memory or passes
-   to calls other than methods of their own class *)
+   to calls other than methods of their own class. [observed_optional_formals]: the formals
+   referring to an object that the procedure never writes and only hands to the tests of whether a
+   [std::optional] holds a value, or copies from; a test of such a formal tells whether the
+   optional held a value on entry. Asking for the value is not such a use: it returns a reference
+   into the optional, through which the optional can be reached. [private_optional_locals]: the
+   local variables whose address the procedure only hands to the constructor, the destructor and
+   those tests of [std::optional], or copies from, so that nothing else can reach them. *)
 type analysis_data =
   { interproc: StarvationDomain.summary InterproceduralAnalysis.t
   ; formals: FormalMap.t
   ; escaped_formals: Var.Set.t Lazy.t
-  ; restoring_guard_formals: Var.Set.t Lazy.t }
+  ; restoring_guard_formals: Var.Set.t Lazy.t
+  ; observed_optional_formals: Var.Set.t Lazy.t
+  ; private_optional_locals: Pvar.Set.t Lazy.t }
 
 let get_escaped_formals proc_desc =
   let formals = Procdesc.get_pvar_formals proc_desc in
@@ -167,6 +175,111 @@ let get_restoring_guard_formals proc_desc =
         else restoring )
 
 
+(* does the call only read the optional at this argument position: as the receiver of a test of
+   whether it holds a value, or as the source of a copy of an optional of an inert value *)
+let only_reads_optional call_exp index =
+  match (call_exp : Exp.t) with
+  | Const (Cfun callee) -> (
+    match index with
+    | 0 ->
+        StarvationModels.is_optional_has_value callee
+    | 1 ->
+        Option.exists (StarvationModels.get_optional_construction callee) ~f:(function
+          | StarvationModels.CopiesSource ->
+              true
+          | _ ->
+              false )
+    | _ ->
+        false )
+  | _ ->
+      false
+
+
+let add_program_vars set exp =
+  Sequence.fold (Exp.program_vars exp) ~init:set ~f:(fun set pvar -> Pvar.Set.add pvar set)
+
+
+let get_observed_optional_formals proc_desc =
+  let formals = Procdesc.get_pvar_formals proc_desc in
+  let is_formal pvar = List.Assoc.mem formals ~equal:Pvar.equal pvar in
+  let loaded =
+    Procdesc.fold_instrs proc_desc ~init:Ident.Map.empty ~f:(fun loaded _ (instr : Sil.instr) ->
+        match instr with
+        | Load {id; e= Lvar pvar} when is_formal pvar ->
+            Ident.Map.add id pvar loaded
+        | _ ->
+            loaded )
+  in
+  (* the formals whose value, a pointer, [exp] holds *)
+  let add_loaded_formals set exp =
+    Sequence.fold (Exp.free_vars exp) ~init:set ~f:(fun set id ->
+        Ident.Map.find_opt id loaded
+        |> Option.value_map ~default:set ~f:(fun p -> Pvar.Set.add p set) )
+  in
+  (* [changed]: formals written, or whose address is used other than to read them; [handed_out]:
+     formals whose value goes anywhere but to an optional method that only reads it *)
+  let changed, handed_out =
+    Procdesc.fold_instrs proc_desc ~init:(Pvar.Set.empty, Pvar.Set.empty)
+      ~f:(fun ((changed, handed_out) as acc) _ (instr : Sil.instr) ->
+        match instr with
+        | Load {e= Lvar _} | Metadata _ ->
+            acc
+        | Load {e} | Prune (e, _, _, _) ->
+            (add_program_vars changed e, handed_out)
+        | Store {e1; e2} ->
+            ( add_program_vars (add_program_vars changed e1) e2
+            , add_loaded_formals (add_loaded_formals handed_out e1) e2 )
+        | Call (_, call_exp, actuals, _, _) ->
+            List.foldi actuals
+              ~init:(add_program_vars changed call_exp, add_loaded_formals handed_out call_exp)
+              ~f:(fun index (changed, handed_out) (actual, _) ->
+                ( add_program_vars changed actual
+                , if only_reads_optional call_exp index then handed_out
+                  else add_loaded_formals handed_out actual ) ) )
+  in
+  List.fold formals ~init:Var.Set.empty ~f:(fun optionals (pvar, _) ->
+      if Pvar.Set.mem pvar changed || Pvar.Set.mem pvar handed_out then optionals
+      else Var.Set.add (Var.of_pvar pvar) optionals )
+
+
+let get_private_optional_locals proc_desc =
+  let formals = Procdesc.get_pvar_formals proc_desc in
+  let is_local pvar =
+    (not (Pvar.is_global pvar)) && not (List.Assoc.mem formals ~equal:Pvar.equal pvar)
+  in
+  let constructs_or_destroys call_exp =
+    match (call_exp : Exp.t) with
+    | Const (Cfun callee) ->
+        StarvationModels.is_optional_destructor callee
+        || Option.is_some (StarvationModels.get_optional_construction callee)
+    | _ ->
+        false
+  in
+  let seen, escaped =
+    Procdesc.fold_instrs proc_desc ~init:(Pvar.Set.empty, Pvar.Set.empty)
+      ~f:(fun ((seen, escaped) as acc) _ (instr : Sil.instr) ->
+        match instr with
+        | Metadata _ ->
+            acc
+        | Load {e} | Prune (e, _, _, _) ->
+            (seen, add_program_vars escaped e)
+        | Store {e1; e2} ->
+            (seen, add_program_vars (add_program_vars escaped e1) e2)
+        | Call (_, call_exp, actuals, _, _) ->
+            List.foldi actuals
+              ~init:(seen, add_program_vars escaped call_exp)
+              ~f:(fun index (seen, escaped) (actual, _) ->
+                match actual with
+                | Exp.Lvar pvar
+                  when only_reads_optional call_exp index
+                       || (Int.equal index 0 && constructs_or_destroys call_exp) ->
+                    (Pvar.Set.add pvar seen, escaped)
+                | _ ->
+                    (seen, add_program_vars escaped actual) ) )
+  in
+  Pvar.Set.filter (fun pvar -> is_local pvar && not (Pvar.Set.mem pvar escaped)) seen
+
+
 module TransferFunctions (CFG : ProcCfg.S) = struct
   module CFG = CFG
   module Domain = Domain
@@ -269,6 +382,62 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         astate
 
 
+  (* [Some (e, holds_if_zero)] if the condition tests whether [e] is zero and nothing else *)
+  let rec zero_test (exp : HilExp.t) =
+    match exp with
+    | AccessExpression access_exp ->
+        Some (access_exp, false)
+    | UnaryOperator (LNot, exp, _) ->
+        zero_test exp |> Option.map ~f:(fun (access_exp, if_zero) -> (access_exp, not if_zero))
+    | BinaryOperator (((Eq | Ne) as op), exp1, exp2) ->
+        let tested =
+          if HilExp.is_int_zero exp2 then Some exp1
+          else if HilExp.is_int_zero exp1 then Some exp2
+          else None
+        in
+        Option.bind tested ~f:zero_test
+        |> Option.map ~f:(fun (access_exp, if_zero) ->
+            (access_exp, match op with Eq -> not if_zero | _ -> if_zero) )
+    | _ ->
+        None
+
+
+  (** A prune on whether the [std::optional] a formal refers to held a value records what it found:
+      the critical pairs from here on depend on it. Only an SSA identifier is trusted to carry the
+      test, a variable could have been assigned something else since. *)
+  let do_entry_test assume_exp (astate : Domain.t) =
+    let open Domain in
+    match zero_test assume_exp with
+    | Some ((Base (LogicalVar _, _) as access_exp), if_zero) -> (
+      match AttributeDomain.find_opt access_exp astate.attributes with
+      | Some (FormalHasValue formal) ->
+          add_entry_fact ~formal (if if_zero then EntryFact.IsEmpty else EntryFact.IsEngaged) astate
+      | _ ->
+          astate )
+    | _ ->
+        astate
+
+
+  (** Whether each argument of a call is the address of an optional of [optional_states], that no
+      other argument names, known to hold a value or not. *)
+  let get_actual_facts (astate : Domain.t) actuals =
+    let open Domain in
+    let roots =
+      List.concat_map actuals ~f:(fun actual ->
+          HilExp.get_access_exprs actual
+          |> List.map ~f:(fun access_exp -> fst (HilExp.AccessExpression.get_base access_exp)) )
+    in
+    List.map actuals ~f:(fun (actual : HilExp.t) ->
+        match actual with
+        | AccessExpression (AddressOf (Base (var, _)))
+          when Int.equal 1 (List.count roots ~f:(Var.equal var)) ->
+            get_optional_state var astate
+            |> Option.map ~f:(fun engaged ->
+                if engaged then EntryFact.IsEngaged else EntryFact.IsEmpty )
+        | _ ->
+            None )
+
+
   (* get attribute of an expression, and if there is none, check if the expression can
      be implicitly ascribed a property (runnable/executor). *)
   let get_exp_attributes tenv exp (astate : Domain.t) =
@@ -324,9 +493,12 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     else Domain.set_non_null formals lhs_access_exp astate
 
 
-  let do_call ?(ignore_lock_state = false) ?release_held_locks
-      {interproc= {proc_desc; tenv; analyze_dependency}; formals} lhs callee actuals loc
-      (astate : Domain.t) =
+  (** [static_target]: the call is not flagged as dynamically dispatched. The facts the callee's
+      summary depends on are checked on the arguments only if, in addition, the callee is known to
+      be the procedure the call runs ([StarvationModels.is_stable_call_target]). *)
+  let do_call ?(ignore_lock_state = false) ?release_held_locks ?(static_target = false)
+      {interproc= {proc_desc; tenv; analyze_dependency}; formals; observed_optional_formals} lhs
+      callee actuals loc (astate : Domain.t) =
     let open Domain in
     let procname = Procdesc.get_proc_name proc_desc in
     let make_ret_attr return_attribute = {empty_summary with return_attribute} in
@@ -397,6 +569,16 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       if StarvationModels.is_getMainLooper tenv callee actuals then
         Some (make_ret_attr (Looper ForUIThread))
       else None
+    in
+    let get_optional_has_value_summary () =
+      match actuals with
+      | HilExp.AccessExpression (Base (((ProgramVar _ as var), _) as base)) :: _
+        when StarvationModels.is_optional_has_value callee
+             && Var.Set.mem var (Lazy.force observed_optional_formals) ->
+          FormalMap.get_formal_index base formals
+          |> Option.map ~f:(fun formal -> make_ret_attr (FormalHasValue formal))
+      | _ ->
+          None
     in
     let get_callee_summary () =
       analyze_dependency callee |> AnalysisResult.to_option
@@ -539,6 +721,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         ; get_thread_assert_summary
         ; get_future_is_done_summary
         ; get_mainLooper_summary
+        ; get_optional_has_value_summary
         ; get_callee_summary ]
       |> Option.map ~f:(fun summary ->
           let subst =
@@ -546,8 +729,15 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
               actuals
           in
           let callsite = CallSite.make callee loc in
-          Domain.integrate_summary ?release_held_locks ~tenv ~procname ~lhs ~subst formals callsite
-            astate summary
+          let actual_facts =
+            Option.some_if static_target
+              ( lazy
+                ( if StarvationModels.is_stable_call_target callee then
+                    get_actual_facts astate actuals
+                  else [] ) )
+          in
+          Domain.integrate_summary ?release_held_locks ?actual_facts ~tenv ~procname ~lhs ~subst
+            formals callsite astate summary
           |> Domain.bind_return_alias ~callee ~lhs actuals summary )
     in
     IList.eval_until_first_some
@@ -582,7 +772,8 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       through the guard, unlocks (or locks) the guard. *)
   let do_call_with_inferred_guards
       ({interproc= {proc_desc; tenv; analyze_dependency}; formals} as analysis_data)
-      ~assign_last_arg lhs callee actuals loc (astate : Domain.t) =
+      ~assign_last_arg ~static_target lhs callee actuals loc (astate : Domain.t) =
+    let do_call = do_call ~static_target in
     let procname = Procdesc.get_proc_name proc_desc in
     let get_lock_state pname =
       analyze_dependency pname |> AnalysisResult.to_option
@@ -813,7 +1004,61 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     astate
 
 
-  let exec_instr (astate : Domain.t)
+  (** Keep [optional_states] to the [std::optional] objects the procedure constructed that nothing
+      but the procedure can reach: temporaries the frontend made, which the program cannot name, and
+      [private_optional_locals]. A constructor of one sets its state, anything else that is given
+      the object, or its address, forgets it, except a test of whether it holds a value or a copy
+      from it. Asking for its value hands out a reference into it, so that forgets it too. *)
+  let track_local_optionals {private_optional_locals} (instr : Sil.instr) (astate : Domain.t) =
+    let forget exp astate =
+      Sequence.fold (Exp.program_vars exp) ~init:astate ~f:(fun astate pvar ->
+          Domain.set_optional_state (Var.of_pvar pvar) None astate )
+    in
+    match instr with
+    | Store {e1; e2} ->
+        if Domain.has_optional_states astate then forget e1 astate |> forget e2 else astate
+    | Call (_, call_exp, actuals, _, _) -> (
+        let callee = match call_exp with Const (Cfun callee) -> Some callee | _ -> None in
+        let construction = Option.bind callee ~f:StarvationModels.get_optional_construction in
+        if Option.is_none construction && not (Domain.has_optional_states astate) then astate
+        else
+          let is_test = Option.exists callee ~f:StarvationModels.is_optional_has_value in
+          let astate =
+            List.foldi actuals ~init:(forget call_exp astate) ~f:(fun index astate (actual, _) ->
+                let read_only =
+                  match (index, construction) with
+                  | 0, None ->
+                      is_test
+                  | 1, Some CopiesSource ->
+                      true
+                  | _ ->
+                      false
+                in
+                if read_only then astate else forget actual astate )
+          in
+          match (construction, actuals) with
+          | Some construction, (Lvar receiver, _) :: args
+            when Pvar.is_frontend_tmp receiver
+                 || Pvar.Set.mem receiver (Lazy.force private_optional_locals) ->
+              let engaged =
+                match (construction, args) with
+                | HoldsValue, _ ->
+                    Some true
+                | IsEmpty, _ ->
+                    Some false
+                | CopiesSource, (Lvar source, _) :: _ ->
+                    Domain.get_optional_state (Var.of_pvar source) astate
+                | _ ->
+                    None
+              in
+              Domain.set_optional_state (Var.of_pvar receiver) engaged astate
+          | _ ->
+              astate )
+    | _ ->
+        astate
+
+
+  let exec_instr' (astate : Domain.t)
       ( {interproc= {proc_desc; tenv}; formals; escaped_formals; restoring_guard_formals} as
         analysis_data ) _ _ instr =
     let open ConcurrencyModels in
@@ -848,7 +1093,7 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         do_metadata metadata astate
     | Prune (exp, _loc, _then_branch, _if_kind) ->
         let hil_exp = hilexp_of_sil ~add_deref:false astate exp StdTyp.boolean in
-        do_assume formals hil_exp astate
+        do_assume formals hil_exp astate |> do_entry_test hil_exp
     | Load {id} when Ident.is_none id ->
         astate
     | Load {id; e; typ} ->
@@ -875,7 +1120,12 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
     | Call ((id, typ), Const (Cfun callee), fn_ptr :: fn_args, loc, _)
       when Procname.equal callee BuiltinDecl.__call_c_function_ptr ->
         do_function_pointer_call analysis_data loc id typ fn_ptr fn_args astate
-    | Call ((id, typ), Const (Cfun callee), sil_actuals, loc, {CallFlags.cf_assign_last_arg}) -> (
+    | Call
+        ( (id, typ)
+        , Const (Cfun callee)
+        , sil_actuals
+        , loc
+        , {CallFlags.cf_assign_last_arg; cf_virtual; cf_interface} ) -> (
         let ret_base = (Var.of_id id, typ) in
         let actuals = hilexp_of_sils ~add_deref:false astate sil_actuals in
         let astate = forget_field_aliases_reachable_from tenv actuals astate in
@@ -945,11 +1195,16 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
         | NoEffect ->
             (* in C++/Obj C we only care about deadlocks, not starvation errors *)
             let ret_exp = HilExp.AccessExpression.base ret_base in
-            do_call_with_inferred_guards analysis_data ~assign_last_arg:cf_assign_last_arg ret_exp
-              callee actuals loc astate )
+            let static_target = not (cf_virtual || cf_interface) in
+            do_call_with_inferred_guards analysis_data ~assign_last_arg:cf_assign_last_arg
+              ~static_target ret_exp callee actuals loc astate )
     | Call ((id, _), _, _, _, _) ->
         (* call havocs LHS *)
         Domain.remove_dead_vars astate [Var.of_id id]
+
+
+  let exec_instr astate analysis_data node idx instr =
+    exec_instr' astate analysis_data node idx instr |> track_local_optionals analysis_data instr
 
 
   let pp_session_name _node fmt = F.pp_print_string fmt "starvation"
@@ -1026,7 +1281,16 @@ let analyze_procedure ({InterproceduralAnalysis.proc_desc; tenv} as interproc) =
     let formals = FormalMap.make (Procdesc.get_attributes proc_desc) in
     let escaped_formals = lazy (get_escaped_formals proc_desc) in
     let restoring_guard_formals = lazy (get_restoring_guard_formals proc_desc) in
-    let proc_data = {interproc; formals; escaped_formals; restoring_guard_formals} in
+    let observed_optional_formals = lazy (get_observed_optional_formals proc_desc) in
+    let private_optional_locals = lazy (get_private_optional_locals proc_desc) in
+    let proc_data =
+      { interproc
+      ; formals
+      ; escaped_formals
+      ; restoring_guard_formals
+      ; observed_optional_formals
+      ; private_optional_locals }
+    in
     let loc = Procdesc.get_loc proc_desc in
     let locks_for_synchronized_proc =
       if Procdesc.is_java_synchronized proc_desc || Procdesc.is_csharp_synchronized proc_desc then

@@ -1187,44 +1187,107 @@ module CriticalPairs = CriticalPair.FiniteSet
 module NullLocs = AbstractDomain.InvertedSet (HilExp.AccessExpression)
 module LazilyInitialized = AbstractDomain.FiniteSet (HilExp.AccessExpression)
 
+module EntryFact = struct
+  type t = IsEmpty | IsEngaged [@@deriving compare, equal]
+
+  let pp fmt fact =
+    F.pp_print_string fmt (match fact with IsEmpty -> "empty" | IsEngaged -> "engaged")
+
+
+  let contradicts fact fact' = not (equal fact fact')
+end
+
+module FormalFact = struct
+  type t = {formal: int; fact: EntryFact.t} [@@deriving compare]
+
+  let pp fmt {formal; fact} = F.fprintf fmt "#%d %a" formal EntryFact.pp fact
+end
+
+(** What the tests on the current path established about whether the optionals the formals refer to
+    held a value on entry. A test only says that of an optional the procedure never changes, which
+    is the transfer functions' business to check before recording it. *)
+module EntryFacts = AbstractDomain.InvertedSet (FormalFact)
+
+module CriticalPairMap = PrettyPrintable.MakePPMap (CriticalPair)
+
+(** The entry facts under which a summary's critical pairs happen: a pair absent from the map, or
+    mapped to no fact, happens whatever the arguments. A pair found on several paths keeps the facts
+    that hold on all of them. *)
+module PairConditions = struct
+  type t = EntryFacts.t CriticalPairMap.t
+
+  let empty = CriticalPairMap.empty
+
+  let pp = CriticalPairMap.pp ~pp_value:EntryFacts.pp
+
+  let find pair conditions =
+    CriticalPairMap.find_opt pair conditions |> Option.value ~default:EntryFacts.empty
+end
+
 (** A critical pair qualified by the set of locations known to be [null] at pair creation time. A
     blocking call pair will be dropped from the summary if any of these locations are lazily
-    initialised. *)
+    initialised. [entry_facts] are those that hold at creation time, the conditions the pair keeps
+    in the summary. *)
 module NullLocsCriticalPair = struct
-  type t = {null_locs: NullLocs.t; pair: CriticalPair.t} [@@deriving compare]
+  type t = {null_locs: NullLocs.t; entry_facts: EntryFacts.t; pair: CriticalPair.t}
+  [@@deriving compare]
 
-  let pp fmt {null_locs; pair} =
-    F.fprintf fmt "@[null_checks= %a; pair= %a@]" NullLocs.pp null_locs CriticalPair.pp pair
+  let pp fmt {null_locs; entry_facts; pair} =
+    F.fprintf fmt "@[null_checks= %a;@ entry_facts= %a;@ pair= %a@]" NullLocs.pp null_locs
+      EntryFacts.pp entry_facts CriticalPair.pp pair
 end
 
 module NullLocsCriticalPairs = struct
   include AbstractDomain.FiniteSet (NullLocsCriticalPair)
 
-  let with_callsite astate ~tenv ~procname ~subst ~ignore_blocking_calls lock_state null_locs
-      call_site thread =
+  let with_callsite astate ~tenv ~procname ~subst ~ignore_blocking_calls ~is_infeasible lock_state
+      null_locs entry_facts call_site thread =
     CriticalPairs.fold
       (fun pair acc ->
-        CriticalPair.integrate_summary_opt ~subst ~tenv ~procname ~ignore_blocking_calls lock_state
-          call_site thread pair
-        |> Option.value_map ~default:acc ~f:(fun pair -> add {null_locs; pair} acc) )
+        if is_infeasible pair then acc
+        else
+          CriticalPair.integrate_summary_opt ~subst ~tenv ~procname ~ignore_blocking_calls
+            lock_state call_site thread pair
+          |> Option.value_map ~default:acc ~f:(fun pair -> add {null_locs; entry_facts; pair} acc) )
       astate empty
 
 
   let to_critical_pairs still_held_lock lazily_initialized set =
-    fold
-      (fun {null_locs; pair} acc ->
-        if
-          (not (CriticalPair.is_balanced still_held_lock pair))
-          || CriticalPair.is_blocking_call pair
-             &&
-             (* drop a blocking call if it's qualified by a [null] location that was lazily
+    let is_kept ({null_locs; pair} : NullLocsCriticalPair.t) =
+      CriticalPair.is_balanced still_held_lock pair
+      && not
+           ( CriticalPair.is_blocking_call pair
+           &&
+           (* drop a blocking call if it's qualified by a [null] location that was lazily
                    initialised at some point in this function *)
-             NullLocs.exists
-               (fun acc_exp -> LazilyInitialized.mem acc_exp lazily_initialized)
-               null_locs
-        then acc
-        else CriticalPairs.add pair acc )
-      set CriticalPairs.empty
+           NullLocs.exists
+             (fun acc_exp -> LazilyInitialized.mem acc_exp lazily_initialized)
+             null_locs )
+    in
+    if for_all (fun ({entry_facts} : NullLocsCriticalPair.t) -> EntryFacts.is_empty entry_facts) set
+    then
+      ( fold
+          (fun ({pair} as elt : NullLocsCriticalPair.t) pairs ->
+            if is_kept elt then CriticalPairs.add pair pairs else pairs )
+          set CriticalPairs.empty
+      , CriticalPairMap.empty )
+    else
+      fold
+        (fun ({entry_facts; pair} as elt : NullLocsCriticalPair.t) ((pairs, conditions) as acc) ->
+          if not (is_kept elt) then acc
+          else
+            ( CriticalPairs.add pair pairs
+            , CriticalPairMap.update pair
+                (function
+                  | None ->
+                      Some entry_facts
+                  | Some facts ->
+                      Some (EntryFacts.join facts entry_facts) )
+                conditions ) )
+        set
+        (CriticalPairs.empty, CriticalPairMap.empty)
+      |> fun (pairs, conditions) ->
+      (pairs, CriticalPairMap.filter (fun _ facts -> not (EntryFacts.is_empty facts)) conditions)
 end
 
 module FlatLocks = AbstractDomain.Flat (struct
@@ -1251,6 +1314,7 @@ module Attribute = struct
     | LazyCoroutine of Procname.t * HilExp.t list
     | WorkScheduler of StarvationModels.scheduler_thread_constraint
     | Looper of StarvationModels.scheduler_thread_constraint
+    | FormalHasValue of int
   [@@deriving equal]
 
   let top = Nothing
@@ -1280,6 +1344,8 @@ module Attribute = struct
         F.fprintf fmt "WorkScheduler(%a)" pp_constr c
     | Looper c ->
         F.fprintf fmt "Looper(%a)" pp_constr c
+    | FormalHasValue formal ->
+        F.fprintf fmt "FormalHasValue(#%d)" formal
 
 
   let join lhs rhs = if equal lhs rhs then lhs else Nothing
@@ -1321,6 +1387,17 @@ end
 module ScheduledWorkDomain = AbstractDomain.FiniteSet (ScheduledWorkItem)
 module IgnoreBlockingCalls = AbstractDomain.BooleanOr
 
+module Engaged = AbstractDomain.Flat (struct
+  type t = bool [@@deriving equal]
+
+  let pp = F.pp_print_bool
+end)
+
+(** Whether [std::optional] objects in local variables hold a value, for those that only the
+    procedure can reach, which constructed them and has not handed them to anything that may change
+    that since. *)
+module OptionalStates = AbstractDomain.SafeInvertedMap (Var) (Engaged)
+
 type t =
   { ignore_blocking_calls: IgnoreBlockingCalls.t
   ; guard_map: GuardToLockMap.t
@@ -1334,7 +1411,9 @@ type t =
   ; field_aliases: FieldAliases.t
   ; null_locs: NullLocs.t
   ; lazily_initalized: LazilyInitialized.t
-  ; return_alias: ReturnAliasDomain.t }
+  ; return_alias: ReturnAliasDomain.t
+  ; entry_facts: EntryFacts.t
+  ; optional_states: OptionalStates.t }
 [@@deriving abstract_domain]
 
 let initial =
@@ -1350,7 +1429,9 @@ let initial =
   ; field_aliases= FieldAliases.top
   ; null_locs= NullLocs.empty
   ; lazily_initalized= LazilyInitialized.empty
-  ; return_alias= ReturnAliasDomain.bottom }
+  ; return_alias= ReturnAliasDomain.bottom
+  ; entry_facts= EntryFacts.empty
+  ; optional_states= OptionalStates.empty }
 
 
 let pp fmt astate =
@@ -1366,20 +1447,24 @@ let pp fmt astate =
      null_locs= %a\n\
      lazily_initialized= %a\n\
      return_alias= %a\n\
+     entry_facts= %a\n\
+     optional_states= %a\n\
     \     @]}"
     GuardToLockMap.pp astate.guard_map LockState.pp astate.lock_state NullLocsCriticalPairs.pp
     astate.critical_pairs AttributeDomain.pp astate.attributes ThreadDomain.pp astate.thread
     ScheduledWorkDomain.pp astate.scheduled_work VarDomain.pp astate.var_state FieldAliases.pp
     astate.field_aliases NullLocs.pp astate.null_locs LazilyInitialized.pp astate.lazily_initalized
-    ReturnAliasDomain.pp astate.return_alias
+    ReturnAliasDomain.pp astate.return_alias EntryFacts.pp astate.entry_facts OptionalStates.pp
+    astate.optional_states
 
 
-let add_critical_pair ~tenv_opt lock_state null_locs event ~loc acc =
+let add_critical_pair ~tenv_opt lock_state null_locs entry_facts event ~loc acc =
   let acquisitions = LockState.get_acquisitions lock_state in
   let released = LockState.get_unlocked lock_state in
   let critical_pair = CriticalPair.make ~loc ~released acquisitions event in
   CriticalPair.filter_out_reentrant_relocks tenv_opt acquisitions critical_pair
-  |> Option.value_map ~default:acc ~f:(fun pair -> NullLocsCriticalPairs.add {null_locs; pair} acc)
+  |> Option.value_map ~default:acc ~f:(fun pair ->
+      NullLocsCriticalPairs.add {null_locs; entry_facts; pair} acc )
 
 
 let interproc_acquire ~tenv ~procname ~callsite ~subst ~release_held_locks summary_lock_state astate
@@ -1397,7 +1482,7 @@ let interproc_acquire ~tenv ~procname ~callsite ~subst ~release_held_locks summa
             in
             add_critical_pair
               ~tenv_opt:(Some (tenv, procname))
-              astate.lock_state astate.null_locs event ~loc acc ) )
+              astate.lock_state astate.null_locs astate.entry_facts event ~loc acc ) )
       new_acquisitions astate.critical_pairs
   in
   let summary_lock_state =
@@ -1410,13 +1495,14 @@ let interproc_acquire ~tenv ~procname ~callsite ~subst ~release_held_locks summa
   {astate with critical_pairs; lock_state}
 
 
-let acquire ~tenv ({lock_state; critical_pairs; null_locs} as astate) ~procname ~loc locks =
+let acquire ~tenv ({lock_state; critical_pairs; null_locs; entry_facts} as astate) ~procname ~loc
+    locks =
   { astate with
     critical_pairs=
       (let event = Event.make_acquire locks astate.thread in
        add_critical_pair
          ~tenv_opt:(Some (tenv, procname))
-         lock_state null_locs event ~loc critical_pairs )
+         lock_state null_locs entry_facts event ~loc critical_pairs )
   ; lock_state=
       List.fold locks ~init:lock_state ~f:(fun acc lock ->
           LockState.acquire ~procname ~loc lock acc ) }
@@ -1433,8 +1519,8 @@ let make_call_with_event new_event ~loc astate =
   else
     { astate with
       critical_pairs=
-        add_critical_pair ~tenv_opt:None astate.lock_state astate.null_locs new_event ~loc
-          astate.critical_pairs }
+        add_critical_pair ~tenv_opt:None astate.lock_state astate.null_locs astate.entry_facts
+          new_event ~loc astate.critical_pairs }
 
 
 let blocking_call ~callee ~loc astate =
@@ -1576,6 +1662,7 @@ let schedule_work loc thread_constraint astate procname =
 type summary =
   { is_lazy_coroutine: bool
   ; critical_pairs: CriticalPairs.t
+  ; pair_conditions: PairConditions.t
   ; thread: ThreadDomain.t
   ; scheduled_work: ScheduledWorkDomain.t
   ; lock_state: LockState.t
@@ -1586,6 +1673,7 @@ type summary =
 let empty_summary : summary =
   { is_lazy_coroutine= false
   ; critical_pairs= CriticalPairs.bottom
+  ; pair_conditions= PairConditions.empty
   ; thread= ThreadDomain.bottom
   ; scheduled_work= ScheduledWorkDomain.bottom
   ; lock_state= LockState.top
@@ -1595,16 +1683,21 @@ let empty_summary : summary =
 
 
 let pp_summary fmt (summary : summary) =
+  let pp_pair_conditions fmt conditions =
+    if not (CriticalPairMap.is_empty conditions) then
+      F.fprintf fmt "pair_conditions= %a;@;" PairConditions.pp conditions
+  in
   F.fprintf fmt
     "{@[<v>is_lazy_coroutine= %b; thread= %a; return_attributes= %a; return_alias= %a;@;\
      critical_pairs=%a;@;\
-     scheduled_work= %a;@;\
+     %ascheduled_work= %a;@;\
      lock_state= %a;@;\
      attributes= %a@]}"
     summary.is_lazy_coroutine ThreadDomain.pp summary.thread Attribute.pp summary.return_attribute
     (Pp.option HilExp.AccessExpression.pp)
-    summary.return_alias CriticalPairs.pp summary.critical_pairs ScheduledWorkDomain.pp
-    summary.scheduled_work LockState.pp summary.lock_state AttributeDomain.pp summary.attributes
+    summary.return_alias CriticalPairs.pp summary.critical_pairs pp_pair_conditions
+    summary.pair_conditions ScheduledWorkDomain.pp summary.scheduled_work LockState.pp
+    summary.lock_state AttributeDomain.pp summary.attributes
 
 
 let is_heap_loc formals acc_exp =
@@ -1623,11 +1716,26 @@ let set_non_null formals acc_exp astate =
   else astate
 
 
-let integrate_summary ?(release_held_locks = false) ~tenv ~procname ~lhs ~subst formals callsite
-    (astate : t) (summary : summary) =
+let integrate_summary ?(release_held_locks = false) ?actual_facts ~tenv ~procname ~lhs ~subst
+    formals callsite (astate : t) (summary : summary) =
+  (* a pair the callee only takes when one of its optionals held a value, or did not, is not
+     taken at a call whose argument is known to be the other way *)
+  let is_infeasible =
+    match actual_facts with
+    | Some actual_facts when not (CriticalPairMap.is_empty summary.pair_conditions) ->
+        fun pair ->
+          EntryFacts.exists
+            (fun {FormalFact.formal; fact} ->
+              List.nth (Lazy.force actual_facts) formal
+              |> Option.join
+              |> Option.exists ~f:(EntryFact.contradicts fact) )
+            (PairConditions.find pair summary.pair_conditions)
+    | _ ->
+        fun _ -> false
+  in
   let critical_pairs' =
-    NullLocsCriticalPairs.with_callsite summary.critical_pairs ~tenv ~procname ~subst
-      astate.lock_state astate.null_locs callsite astate.thread
+    NullLocsCriticalPairs.with_callsite summary.critical_pairs ~tenv ~procname ~subst ~is_infeasible
+      astate.lock_state astate.null_locs astate.entry_facts callsite astate.thread
       ~ignore_blocking_calls:astate.ignore_blocking_calls
   in
   (* apply summary held locks *)
@@ -1688,8 +1796,12 @@ let summary_of_astate : Procdesc.t -> t -> summary =
       HilExp.AccessExpression.base
         (Var.of_pvar (Pvar.get_ret_pvar proc_name), Procdesc.get_ret_type proc_desc)
     in
-    AttributeDomain.find_opt return_var_exp astate.attributes
-    |> Option.value ~default:Attribute.Nothing
+    match AttributeDomain.find_opt return_var_exp astate.attributes with
+    | None | Some (FormalHasValue _) ->
+        (* a formal's index means nothing to the caller *)
+        Attribute.Nothing
+    | Some attribute ->
+        attribute
   in
   (* Interprocedural handling of guards is not implemented, so we remove guarded locks from
      summary *)
@@ -1722,10 +1834,13 @@ let summary_of_astate : Procdesc.t -> t -> summary =
         | _ ->
             false )
   in
+  let critical_pairs, pair_conditions =
+    NullLocsCriticalPairs.to_critical_pairs astate.lock_state astate.lazily_initalized
+      astate.critical_pairs
+  in
   { is_lazy_coroutine
-  ; critical_pairs=
-      NullLocsCriticalPairs.to_critical_pairs astate.lock_state astate.lazily_initalized
-        astate.critical_pairs
+  ; critical_pairs
+  ; pair_conditions
   ; thread= astate.thread
   ; scheduled_work= astate.scheduled_work
   ; lock_state= astate_without_guard.lock_state
@@ -1735,6 +1850,10 @@ let summary_of_astate : Procdesc.t -> t -> summary =
 
 
 let remove_dead_vars (astate : t) deadvars =
+  let optional_states =
+    List.fold deadvars ~init:astate.optional_states ~f:(fun states var ->
+        OptionalStates.remove var states )
+  in
   let deadvars =
     (* The liveness analysis will kill any variable (such as [this]) immediately after its
        last use. This is bad for attributes that need to live until the end of the method,
@@ -1744,7 +1863,7 @@ let remove_dead_vars (astate : t) deadvars =
   in
   let var_state = VarDomain.exit_scope astate.var_state deadvars in
   let attributes = AttributeDomain.exit_scope deadvars astate.attributes in
-  {astate with var_state; attributes}
+  {astate with var_state; attributes; optional_states}
 
 
 let set_ignore_blocking_calls_flag astate = {astate with ignore_blocking_calls= true}
@@ -1759,3 +1878,24 @@ let null_check formals exp astate =
       {astate with null_locs= NullLocs.add acc_exp astate.null_locs}
   | _ ->
       astate
+
+
+let add_entry_fact ~formal fact astate =
+  {astate with entry_facts= EntryFacts.add {formal; fact} astate.entry_facts}
+
+
+let get_optional_state var astate =
+  OptionalStates.find_opt var astate.optional_states |> Option.bind ~f:Engaged.get
+
+
+let has_optional_states astate = not (OptionalStates.is_empty astate.optional_states)
+
+let set_optional_state var engaged astate =
+  let optional_states =
+    match engaged with
+    | None ->
+        OptionalStates.remove var astate.optional_states
+    | Some engaged ->
+        OptionalStates.add var (Engaged.v engaged) astate.optional_states
+  in
+  if phys_equal optional_states astate.optional_states then astate else {astate with optional_states}

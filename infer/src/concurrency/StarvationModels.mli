@@ -95,3 +95,26 @@ val is_lazy_coroutine_task_type : Typ.t -> bool
 
 val is_coroutine_blocking_wait : Procname.t -> bool
 (** [folly::coro::blockingWait], which runs the task on the calling thread *)
+
+val is_optional_has_value : Procname.t -> bool
+(** the [std::optional] methods that tell whether it holds a value. The methods returning its value
+    are not among the ones that only read it: the reference they return reaches the optional. *)
+
+val is_optional_destructor : Procname.t -> bool
+
+type optional_construction =
+  | HoldsValue
+  | IsEmpty
+  | CopiesSource  (** holds a value if and only if the second argument does *)
+  | Unknown
+
+val get_optional_construction : Procname.t -> optional_construction option
+(** how a constructor of [std::optional], identified by its declared formals, leaves the object;
+    [None] if the procedure is not such a constructor. Only an optional of a scalar or of a
+    [std::reference_wrapper] is known to hold a value, or to copy its source's state: constructing
+    or copying any other value may run code that keeps the optional's address. *)
+
+val is_stable_call_target : Procname.t -> bool
+(** a call of the procedure runs it and no other: a C function, or a C++ method, constructor or
+    destructor declared not virtual. A call of a virtual operator is captured without the virtual
+    flag, so the flag alone does not show that. *)

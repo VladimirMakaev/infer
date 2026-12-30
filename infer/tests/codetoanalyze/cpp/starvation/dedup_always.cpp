@@ -77,7 +77,7 @@ class SelfAndInversionOnOneLine {
   }
   int drain_bad(int id) {
     std::lock_guard<std::mutex> lock(entries_);
-    return finish_bad(id, false);
+    return finish_bad(id, true);
   }
 
  private:
