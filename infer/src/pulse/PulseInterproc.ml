@@ -1012,13 +1012,123 @@ let forget_must_be_initialized_below_unknown_effects call_state =
     {call_state with callee_pre= {call_state.callee_pre with attrs}}
 
 
+(** the cells of the caller's constant objects, which the callee cannot change unless it is the
+    constructor or the destructor of one of them, or the initializer of a global *)
+let constant_object_cells ~actuals {astate; callee_proc_name} =
+  if Option.is_some (Procname.get_global_name_of_initializer callee_proc_name) then
+    AbstractValue.Set.empty
+  else
+    let except =
+      if Procname.is_constructor callee_proc_name || Procname.is_destructor callee_proc_name then
+        List.hd actuals |> Option.map ~f:(fun ((this, _), _) -> this)
+      else None
+    in
+    AbductiveDomain.constant_object_cells ?except astate
+
+
+(** the value of the caller's cell [addr_caller] at the callee's [access], if the caller has one *)
+let caller_edge_opt call_state addr_caller (access : Access.t) =
+  let open Option.Monad_infix in
+  ( match access with
+    | ArrayAccess (typ, index) -> (
+        to_caller_value call_state index >>| fun (index, _) : Access.t -> ArrayAccess (typ, index) )
+    | FieldAccess _ | Dereference ->
+        Some access )
+  >>= fun access ->
+  UnsafeMemory.find_opt addr_caller (call_state.astate.AbductiveDomain.post :> BaseDomain.t).heap
+  >>= UnsafeMemory.Edges.find_opt access
+  >>| fun (addr, hist) ->
+  ((AbductiveDomain.CanonValue.canon' call_state.astate addr :> AbstractValue.t), hist)
+
+
+(** The callee cannot have changed the caller's constant objects, but its post can have new values
+    in their cells, eg it called an unknown function where it did not know they were constant. Map
+    each such value to the one the caller has in that cell, before the callee's path condition and
+    post are translated, so that its return value, its arithmetic and the writes through these
+    values are about the caller's values. A new callee value is mapped only with everything the
+    callee reaches from it, and only when these are all values stored in constant cells or constant
+    sub-objects, so that the caller's cells get no edge from it where they have one: another callee
+    cell can map to the same caller cell, and the caller's cell would then get the edges of both.
+    The sub-objects that can change and the array elements keep the callee's values, as the cells of
+    any other object do. *)
+let rebind_constant_cells ~actuals call_state =
+  let constants = constant_object_cells ~actuals call_state in
+  let post_edges addr_callee =
+    UnsafeMemory.find_opt addr_callee call_state.callee_post.BaseDomain.heap
+    |> Option.value ~default:UnsafeMemory.Edges.empty
+  in
+  (* the substitution extended with the new callee value [addr_post], found at [access] of the
+     caller's constant cell [addr_caller], and with what the callee reaches from it, or [None] if
+     one of these is not the caller's value at the same access *)
+  let rec bind_value ~depth addr_caller (access : Access.t) addr_post subst =
+    let open Option.Monad_infix in
+    caller_edge_opt call_state addr_caller access
+    >>= fun ((addr_dest, _) as addr_hist_dest) ->
+    let is_constant = AbstractValue.Set.mem addr_dest constants in
+    let is_value_or_constant =
+      match access with
+      | Dereference ->
+          true
+      | FieldAccess _ ->
+          is_constant
+      | ArrayAccess _ ->
+          false
+    in
+    let edges = post_edges addr_post in
+    let is_leaf = UnsafeMemory.Edges.is_empty edges in
+    if (not is_value_or_constant) || ((not is_leaf) && not (is_constant && depth < 16)) then None
+    else
+      let subst = add_to_caller_subst addr_post addr_hist_dest subst in
+      UnsafeMemory.Edges.fold edges ~init:(Some subst) ~f:(fun subst_opt (access, (addr, _)) ->
+          subst_opt
+          >>= fun subst ->
+          match caller_edge_opt call_state addr_dest access with
+          | None ->
+              (* the caller's cell gets this edge from the callee only *)
+              Some subst
+          | Some (addr_dest_value, _) -> (
+            match to_caller_value {call_state with subst} addr with
+            | Some (addr_caller_value, _) ->
+                Option.some_if (AbstractValue.equal addr_dest_value addr_caller_value) subst
+            | None ->
+                bind_value ~depth:(depth + 1) addr_dest access addr subst ) )
+  in
+  let rebind_cell addr_callee addr_caller call_state =
+    UnsafeMemory.Edges.fold (post_edges addr_callee) ~init:call_state
+      ~f:(fun call_state (access, (addr_post, _)) ->
+        if Option.is_some (to_caller_value call_state addr_post) then call_state
+        else
+          match bind_value ~depth:0 addr_caller access addr_post call_state.subst with
+          | Some subst ->
+              {call_state with subst}
+          | None ->
+              call_state )
+  in
+  let is_modified addr_callee =
+    Option.is_none (UnsafeMemory.find_opt addr_callee call_state.callee_pre.BaseDomain.heap)
+    || UnsafeAttributes.find_opt addr_callee call_state.callee_post.BaseDomain.attrs
+       |> Option.exists ~f:Attributes.is_modified
+  in
+  if AbstractValue.Set.is_empty constants then call_state
+  else
+    UnsafeMemory.fold
+      (fun addr_callee _edges_post call_state ->
+        match to_caller_value call_state addr_callee with
+        | Some (addr_caller, _)
+          when AbstractValue.Set.mem addr_caller constants && is_modified addr_callee ->
+            rebind_cell addr_callee addr_caller call_state
+        | _ ->
+            call_state )
+      call_state.callee_post.BaseDomain.heap call_state
+
+
 let materialize_pre path ~captured_formals ~captured_actuals ~formals ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call pre" ())) ;
   let r =
     (* first make as large a mapping as we can between callee values and caller values... *)
     materialize_pre_for_parameters ~formals ~actuals call_state
     >>= materialize_pre_for_captured_vars ~captured_formals ~captured_actuals
-    >>= materialize_pre_for_globals path
+    >>= materialize_pre_for_globals path >>| rebind_constant_cells ~actuals
     >>=
     (* ...then relational arithmetic constraints in the callee's attributes will make sense in
            terms of the caller's values *)
@@ -1071,8 +1181,31 @@ let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
         (subst, post_edges) )
 
 
-let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
+let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post ~is_constant
     (addr_caller, hist_caller) call_state =
+  let edges_callee_post, edges_pre_opt =
+    if is_constant then
+      (* where [rebind_constant_cells] mapped the callee's value to the one the caller already has
+         in its constant cell, the caller keeps its edge and its history *)
+      let is_caller_value (access, (addr_callee, _)) =
+        match
+          (caller_edge_opt call_state addr_caller access, to_caller_value call_state addr_callee)
+        with
+        | Some (addr_dest, _), Some (addr, _) ->
+            AbstractValue.equal addr_dest addr
+        | _ ->
+            false
+      in
+      let is_kept edge = not (is_caller_value edge) in
+      let is_dropped access =
+        UnsafeMemory.Edges.find_opt access edges_callee_post
+        |> Option.exists ~f:(fun addr_hist -> is_caller_value (access, addr_hist))
+      in
+      ( UnsafeMemory.Edges.filter edges_callee_post ~f:is_kept
+      , Option.map edges_pre_opt
+          ~f:(UnsafeMemory.Edges.filter ~f:(fun (access, _) -> not (is_dropped access))) )
+    else (edges_callee_post, edges_pre_opt)
+  in
   let subst, translated_post_edges =
     UnsafeMemory.Edges.fold
       ~init:
@@ -1116,7 +1249,7 @@ let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post
   ; astate= AbductiveDomain.set_post_edges addr_caller edges_post_caller call_state.astate }
 
 
-let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
+let rec record_post_for_address path ~constants ~addr_callee ~addr_hist_caller call_state =
   L.d_printf "visiting %a<->%a.. " AbstractValue.pp addr_callee AbstractValue.pp
     (fst addr_hist_caller) ;
   if AddressSet.mem addr_callee call_state.visited then Ok call_state
@@ -1136,7 +1269,15 @@ let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
           if is_cell_read_only ~edges_pre_opt ~cell_post:cell_callee_post then (
             L.d_printfln "cell at %a is read-only, not modifying@\n" AbstractValue.pp addr_callee ;
             call_state )
-          else record_post_cell path ~edges_pre_opt addr_hist_caller ~edges_callee_post call_state
+          else
+            let is_constant =
+              AbstractValue.Set.mem
+                ( AbductiveDomain.CanonValue.canon' call_state.astate (fst addr_hist_caller)
+                  :> AbstractValue.t )
+                (Lazy.force constants)
+            in
+            record_post_cell path ~edges_pre_opt addr_hist_caller ~edges_callee_post ~is_constant
+              call_state
         in
         UnsafeMemory.Edges.fold ~init:(Ok call_state_after_post) edges_callee_post
           ~f:(fun call_state (_access, (addr_callee_dest, _)) ->
@@ -1145,23 +1286,23 @@ let rec record_post_for_address path ~addr_callee ~addr_hist_caller call_state =
               call_state_subst_find_or_new call_state addr_callee_dest
                 ~default_hist_caller:(snd addr_hist_caller)
             in
-            record_post_for_address path ~addr_callee:addr_callee_dest
+            record_post_for_address path ~constants ~addr_callee:addr_callee_dest
               ~addr_hist_caller:addr_hist_curr_dest call_state )
 
 
-let apply_post_from_callee_pre path call_state =
+let apply_post_from_callee_pre path ~constants call_state =
   UnsafeMemory.fold
     (fun addr_callee _edges_callee_pre call_state ->
       let* call_state in
       match to_caller_value call_state addr_callee with
       | Some addr_hist_caller ->
-          record_post_for_address path ~addr_callee ~addr_hist_caller call_state
+          record_post_for_address path ~constants ~addr_callee ~addr_hist_caller call_state
       | None ->
           Ok call_state )
     call_state.callee_pre.heap (Ok call_state)
 
 
-let apply_post_from_callee_post path call_state =
+let apply_post_from_callee_post path ~constants call_state =
   UnsafeMemory.fold
     (fun addr_callee _edges_callee call_state_result ->
       if AddressSet.mem addr_callee call_state.visited then call_state_result
@@ -1171,7 +1312,7 @@ let apply_post_from_callee_post path call_state =
           call_state_subst_find_or_new call_state addr_callee
             ~default_hist_caller:ValueHistory.epoch
         in
-        record_post_for_address path ~addr_callee ~addr_hist_caller call_state )
+        record_post_for_address path ~constants ~addr_callee ~addr_hist_caller call_state )
     (AbductiveDomain.Summary.get_post call_state.callee_summary).heap (Ok call_state)
 
 
@@ -1687,12 +1828,14 @@ let invalidate_interiors_of_freed_objects interiors call_state =
     {call_state with astate}
 
 
-let apply_post analysis_data path ~caller_astate call_state =
+let apply_post analysis_data path ~caller_astate ~actuals call_state =
   PerfEvent.(log (fun logger -> log_begin_event logger ~name:"pulse call post" ())) ;
   let elems, interiors = collect_before_post ~caller_astate call_state in
   let r =
-    call_state |> apply_unknown_effects |> apply_post_from_callee_pre path
-    >>= apply_post_from_callee_post path
+    let call_state = apply_unknown_effects call_state in
+    let constants = lazy (constant_object_cells ~actuals call_state) in
+    apply_post_from_callee_pre path ~constants call_state
+    >>= apply_post_from_callee_post path ~constants
     >>| add_attributes `Post path (AbductiveDomain.Summary.get_post call_state.callee_summary).attrs
     >>| invalidate_elements_of_reallocated_arrays elems
     >>| invalidate_interiors_of_freed_objects interiors
@@ -2016,7 +2159,7 @@ let apply_summary analysis_data path ~callee_proc_name call_location ~callee_sum
           let call_state = {call_state with astate; visited= AddressSet.empty} in
           (* apply the postcondition *)
           let* call_state, return_caller =
-            apply_post analysis_data path ~caller_astate call_state
+            apply_post analysis_data path ~caller_astate ~actuals call_state
           in
           let astate =
             if Topl.is_active () then

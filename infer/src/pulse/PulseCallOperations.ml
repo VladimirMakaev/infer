@@ -508,8 +508,15 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
                       (Attributes.singleton (UnknownEffect (reason, hist)))
                       astate ) )
         in
+        let constructed =
+          Option.some_if
+            ( Int.equal index 0
+            && Option.exists callee_pname_opt ~f:(fun p ->
+                Procname.is_constructor p || Procname.is_destructor p ) )
+            actual
+        in
         let astate =
-          AbductiveDomain.apply_unknown_effect hist actual astate
+          AbductiveDomain.apply_unknown_effect ?constructed hist actual astate
           (* record the [UnknownEffect] attribute so callers of the current procedure can apply the
              above effects too in calling contexts where more is reachable from [actual] than here *)
           |> AddressAttributes.add_all actual (Attributes.singleton (UnknownEffect (reason, hist)))

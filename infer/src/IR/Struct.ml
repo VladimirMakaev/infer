@@ -64,6 +64,11 @@ let has_dense_scalar_layout (struct_ : t) =
   List.exists struct_.annots ~f:(Annot.equal dense_scalar_layout)
 
 
+(* a field annotation, so that the tenv keeps its layout *)
+let mutable_field = {Annot.class_name= "__infer_mutable_field"; parameters= []}
+
+let is_mutable_field annot = List.exists annot ~f:(Annot.equal mutable_field)
+
 let name_of_tenv_method m = m.name
 
 let mk_tenv_method ?llvm_offset name = {name; llvm_offset}
