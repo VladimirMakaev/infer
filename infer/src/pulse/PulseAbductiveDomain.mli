@@ -385,15 +385,22 @@ end
 
 val should_havoc_if_unknown : unit -> [> `ShouldHavoc | `ShouldOnlyHavocResources]
 
+val constant_object_cells : ?except:AbstractValue.t -> t -> AbstractValue.Set.t
+(** the cells of the immutable globals ([Pvar.is_immutable_global]) and of their sub-objects, except
+    [mutable] and [volatile] members, arrays, members of unions and [except] (the object a
+    constructor or a destructor is called on): no code can change them *)
+
 val apply_unknown_effect :
      ?havoc_filter:(AbstractValue.t -> PulseAccess.t -> AbstractValue.t * ValueHistory.t -> bool)
+  -> ?constructed:AbstractValue.t
   -> ValueHistory.t
   -> AbstractValue.t
   -> t
   -> t
 (** do as much as possible to assume "the best" happened at that location: deallocate and initialize
     everything reachable from the address, then havoc all the edges starting from the address
-    passing [havoc_filter] (by default everything passes the filter) *)
+    passing [havoc_filter] (by default everything passes the filter). The cells of constant objects
+    ([constant_object_cells ?except:constructed]) are left as they are. *)
 
 val transfer_ownership : AbstractValue.t -> t -> t
 (** release this procedure from the obligation to free anything reachable from the address, and do

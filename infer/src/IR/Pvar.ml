@@ -337,9 +337,23 @@ let is_compile_constant pvar =
   match pvar.pv_kind with Global_var {is_constexpr} -> is_constexpr | _ -> false
 
 
+let is_global_constant pvar =
+  is_global pvar
+  && (is_const pvar || is_compile_constant pvar)
+  && (not (is_volatile pvar))
+  && not (is_weak pvar)
+
+
 let is_ice pvar = match pvar.pv_kind with Global_var {is_ice} -> is_ice | _ -> false
 
 let is_pod pvar = match pvar.pv_kind with Global_var {is_pod} -> is_pod | _ -> true
+
+let is_immutable_global pvar =
+  is_global_constant pvar
+  && (is_compile_constant pvar || is_ice pvar)
+  && is_pod pvar
+  && not (is_constant_array pvar)
+
 
 let get_initializer_pname {pv_name; pv_kind} =
   match pv_kind with
