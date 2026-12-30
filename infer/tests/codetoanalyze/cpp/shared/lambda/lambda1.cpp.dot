@@ -408,10 +408,10 @@ digraph cfg {
 	
 
 	 "ref_init_capture_by_value#2039100.6db03403e4946224_12" -> "ref_init_capture_by_value#2039100.6db03403e4946224_11" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_1" [label="1: Start struct_capture\nFormals: \nLocals:  f:lambda_lambda1.cpp:77_53b2556e 0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e y:SomeStruct x:SomeStruct \n  " color=yellow style=filled]
+"struct_capture#777350784751027428.f3db763dc0b20b24_1" [label="1: Start struct_capture\nFormals: \nLocals:  f:lambda_lambda1.cpp:77_53b2556e 0$?%__sil_tmp__capture_copy_n$11:SomeStruct 0$?%__sil_tmp__capture_copy_n$13:SomeStruct 0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e y:SomeStruct x:SomeStruct \n  " color=yellow style=filled]
 	
 
-	 "struct_capture#777350784751027428.f3db763dc0b20b24_1" -> "struct_capture#777350784751027428.f3db763dc0b20b24_9" ;
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_1" -> "struct_capture#777350784751027428.f3db763dc0b20b24_12" ;
 "struct_capture#777350784751027428.f3db763dc0b20b24_2" [label="2: Exit struct_capture \n  " color=yellow style=filled]
 	
 
@@ -423,26 +423,38 @@ digraph cfg {
 	
 
 	 "struct_capture#777350784751027428.f3db763dc0b20b24_4" -> "struct_capture#777350784751027428.f3db763dc0b20b24_2" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e); [line 77, column 12]\n  n$12=*&x:SomeStruct& [line 77, column 12]\n  n$11=*&y:SomeStruct& [line 77, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e=(_fun_lambda_lambda1.cpp:77_53b2556e::operator(),([by value]n$12 &x:SomeStruct&),([by value]n$11 &y:SomeStruct&)) [line 77, column 12]\n " shape="box"]
+"struct_capture#777350784751027428.f3db763dc0b20b24_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp__capture_copy_n$11:SomeStruct); [line 77, column 12]\n  n$12=_fun_SomeStruct::SomeStruct(&0$?%__sil_tmp__capture_copy_n$11:SomeStruct*,&y:SomeStruct&) [line 77, column 16]\n " shape="box"]
 	
 
-	 "struct_capture#777350784751027428.f3db763dc0b20b24_5" -> "struct_capture#777350784751027428.f3db763dc0b20b24_6" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_6" [label="6:  Destruction(temporaries cleanup) \n   n$22=*&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e& [line 77, column 12]\n  *&f:lambda_lambda1.cpp:77_53b2556e*=n$22 [line 77, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e [line 77, column 41]\n  n$15=_fun_lambda_lambda1.cpp:77_53b2556e::lambda_lambda1.cpp:77_52e1a36c(&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e*) injected [line 77, column 41]\n " shape="box"]
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_5" -> "struct_capture#777350784751027428.f3db763dc0b20b24_8" ;
+"struct_capture#777350784751027428.f3db763dc0b20b24_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp__capture_copy_n$13:SomeStruct); [line 77, column 12]\n  n$14=_fun_SomeStruct::SomeStruct(&0$?%__sil_tmp__capture_copy_n$13:SomeStruct*,&x:SomeStruct&) [line 77, column 13]\n " shape="box"]
 	
 
-	 "struct_capture#777350784751027428.f3db763dc0b20b24_6" -> "struct_capture#777350784751027428.f3db763dc0b20b24_3" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:77_53b2556e); [line 77, column 3]\n " shape="box"]
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_6" -> "struct_capture#777350784751027428.f3db763dc0b20b24_5" ;
+"struct_capture#777350784751027428.f3db763dc0b20b24_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e); [line 77, column 12]\n " shape="box"]
 	
 
-	 "struct_capture#777350784751027428.f3db763dc0b20b24_7" -> "struct_capture#777350784751027428.f3db763dc0b20b24_5" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(y:SomeStruct); [line 76, column 3]\n  n$16=_fun_SomeStruct::SomeStruct(&y:SomeStruct*) [line 76, column 14]\n " shape="box"]
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_7" -> "struct_capture#777350784751027428.f3db763dc0b20b24_6" ;
+"struct_capture#777350784751027428.f3db763dc0b20b24_8" [label="8:  DeclStmt \n   *&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e=(_fun_lambda_lambda1.cpp:77_53b2556e::operator(),([by value]&0$?%__sil_tmp__capture_copy_n$13 &x:SomeStruct&),([by value]&0$?%__sil_tmp__capture_copy_n$11 &y:SomeStruct&)) [line 77, column 12]\n " shape="box"]
 	
 
-	 "struct_capture#777350784751027428.f3db763dc0b20b24_8" -> "struct_capture#777350784751027428.f3db763dc0b20b24_7" ;
-"struct_capture#777350784751027428.f3db763dc0b20b24_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(x:SomeStruct); [line 75, column 3]\n  n$17=_fun_SomeStruct::SomeStruct(&x:SomeStruct*) [line 75, column 14]\n " shape="box"]
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_8" -> "struct_capture#777350784751027428.f3db763dc0b20b24_9" ;
+"struct_capture#777350784751027428.f3db763dc0b20b24_9" [label="9:  Destruction(temporaries cleanup) \n   n$22=*&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e& [line 77, column 12]\n  *&f:lambda_lambda1.cpp:77_53b2556e*=n$22 [line 77, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e [line 77, column 41]\n  n$17=_fun_lambda_lambda1.cpp:77_53b2556e::lambda_lambda1.cpp:77_52e1a36c(&0$?%__sil_tmpSIL_materialize_temp__n$9:lambda_lambda1.cpp:77_53b2556e*) injected [line 77, column 41]\n " shape="box"]
 	
 
-	 "struct_capture#777350784751027428.f3db763dc0b20b24_9" -> "struct_capture#777350784751027428.f3db763dc0b20b24_8" ;
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_9" -> "struct_capture#777350784751027428.f3db763dc0b20b24_3" ;
+"struct_capture#777350784751027428.f3db763dc0b20b24_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:77_53b2556e); [line 77, column 3]\n " shape="box"]
+	
+
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_10" -> "struct_capture#777350784751027428.f3db763dc0b20b24_7" ;
+"struct_capture#777350784751027428.f3db763dc0b20b24_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(y:SomeStruct); [line 76, column 3]\n  n$18=_fun_SomeStruct::SomeStruct(&y:SomeStruct*) [line 76, column 14]\n " shape="box"]
+	
+
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_11" -> "struct_capture#777350784751027428.f3db763dc0b20b24_10" ;
+"struct_capture#777350784751027428.f3db763dc0b20b24_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(x:SomeStruct); [line 75, column 3]\n  n$19=_fun_SomeStruct::SomeStruct(&x:SomeStruct*) [line 75, column 14]\n " shape="box"]
+	
+
+	 "struct_capture#777350784751027428.f3db763dc0b20b24_12" -> "struct_capture#777350784751027428.f3db763dc0b20b24_11" ;
 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_1" [label="1: Start struct_capture_by_ref\nFormals: \nLocals:  f:lambda_lambda1.cpp:121_adee64af 0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:121_adee64af xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
 	
 
@@ -478,10 +490,10 @@ digraph cfg {
 	
 
 	 "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_9" -> "struct_capture_by_ref#12577537422.ebc118d2dbc2f2f5_8" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_1" [label="1: Start struct_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:114_8f63c59e 0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
+"struct_capture_by_value#116991472.903e0c9fb8b98128_1" [label="1: Start struct_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:114_8f63c59e 0$?%__sil_tmp__capture_copy_n$9:SomeStruct 0$?%__sil_tmp__capture_copy_n$12:SomeStruct 0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
 	
 
-	 "struct_capture_by_value#116991472.903e0c9fb8b98128_1" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_9" ;
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_1" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_12" ;
 "struct_capture_by_value#116991472.903e0c9fb8b98128_2" [label="2: Exit struct_capture_by_value \n  " color=yellow style=filled]
 	
 
@@ -493,26 +505,38 @@ digraph cfg {
 	
 
 	 "struct_capture_by_value#116991472.903e0c9fb8b98128_4" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_2" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e); [line 114, column 12]\n  n$10=*&x:SomeStruct& [line 114, column 12]\n  n$9=*&xref:SomeStruct& [line 114, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e=(_fun_lambda_lambda1.cpp:114_8f63c59e::operator(),([by value]n$10 &x:SomeStruct&),([by value]n$9 &xref:SomeStruct&)) [line 114, column 12]\n " shape="box"]
+"struct_capture_by_value#116991472.903e0c9fb8b98128_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp__capture_copy_n$9:SomeStruct); [line 114, column 12]\n  n$10=*&xref:SomeStruct& [line 114, column 16]\n  n$11=_fun_SomeStruct::SomeStruct(&0$?%__sil_tmp__capture_copy_n$9:SomeStruct*,n$10:SomeStruct&) [line 114, column 16]\n " shape="box"]
 	
 
-	 "struct_capture_by_value#116991472.903e0c9fb8b98128_5" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_6" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_6" [label="6:  Destruction(temporaries cleanup) \n   n$20=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e& [line 114, column 12]\n  *&f:lambda_lambda1.cpp:114_8f63c59e*=n$20 [line 114, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e [line 114, column 47]\n  n$13=_fun_lambda_lambda1.cpp:114_8f63c59e::lambda_lambda1.cpp:114_3411cb22(&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e*) injected [line 114, column 47]\n " shape="box"]
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_5" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_8" ;
+"struct_capture_by_value#116991472.903e0c9fb8b98128_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp__capture_copy_n$12:SomeStruct); [line 114, column 12]\n  n$13=_fun_SomeStruct::SomeStruct(&0$?%__sil_tmp__capture_copy_n$12:SomeStruct*,&x:SomeStruct&) [line 114, column 13]\n " shape="box"]
 	
 
-	 "struct_capture_by_value#116991472.903e0c9fb8b98128_6" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_3" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:114_8f63c59e); [line 114, column 3]\n " shape="box"]
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_6" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_5" ;
+"struct_capture_by_value#116991472.903e0c9fb8b98128_7" [label="7:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e); [line 114, column 12]\n " shape="box"]
 	
 
-	 "struct_capture_by_value#116991472.903e0c9fb8b98128_7" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_5" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_8" [label="8:  DeclStmt \n   VARIABLE_DECLARED(xref:SomeStruct&); [line 113, column 3]\n  *&xref:SomeStruct&=&x [line 113, column 3]\n " shape="box"]
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_7" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_6" ;
+"struct_capture_by_value#116991472.903e0c9fb8b98128_8" [label="8:  DeclStmt \n   *&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e=(_fun_lambda_lambda1.cpp:114_8f63c59e::operator(),([by value]&0$?%__sil_tmp__capture_copy_n$12 &x:SomeStruct&),([by value]&0$?%__sil_tmp__capture_copy_n$9 &xref:SomeStruct&)) [line 114, column 12]\n " shape="box"]
 	
 
-	 "struct_capture_by_value#116991472.903e0c9fb8b98128_8" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_7" ;
-"struct_capture_by_value#116991472.903e0c9fb8b98128_9" [label="9:  DeclStmt \n   VARIABLE_DECLARED(x:SomeStruct); [line 112, column 3]\n  n$14=_fun_SomeStruct::SomeStruct(&x:SomeStruct*) [line 112, column 14]\n " shape="box"]
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_8" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_9" ;
+"struct_capture_by_value#116991472.903e0c9fb8b98128_9" [label="9:  Destruction(temporaries cleanup) \n   n$20=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e& [line 114, column 12]\n  *&f:lambda_lambda1.cpp:114_8f63c59e*=n$20 [line 114, column 12]\n  _=*&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e [line 114, column 47]\n  n$16=_fun_lambda_lambda1.cpp:114_8f63c59e::lambda_lambda1.cpp:114_3411cb22(&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:114_8f63c59e*) injected [line 114, column 47]\n " shape="box"]
 	
 
-	 "struct_capture_by_value#116991472.903e0c9fb8b98128_9" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_8" ;
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_9" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_3" ;
+"struct_capture_by_value#116991472.903e0c9fb8b98128_10" [label="10:  DeclStmt \n   VARIABLE_DECLARED(f:lambda_lambda1.cpp:114_8f63c59e); [line 114, column 3]\n " shape="box"]
+	
+
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_10" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_7" ;
+"struct_capture_by_value#116991472.903e0c9fb8b98128_11" [label="11:  DeclStmt \n   VARIABLE_DECLARED(xref:SomeStruct&); [line 113, column 3]\n  *&xref:SomeStruct&=&x [line 113, column 3]\n " shape="box"]
+	
+
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_11" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_10" ;
+"struct_capture_by_value#116991472.903e0c9fb8b98128_12" [label="12:  DeclStmt \n   VARIABLE_DECLARED(x:SomeStruct); [line 112, column 3]\n  n$17=_fun_SomeStruct::SomeStruct(&x:SomeStruct*) [line 112, column 14]\n " shape="box"]
+	
+
+	 "struct_capture_by_value#116991472.903e0c9fb8b98128_12" -> "struct_capture_by_value#116991472.903e0c9fb8b98128_11" ;
 "struct_init_capture_by_ref#920509.142e205b831e508a_1" [label="1: Start struct_init_capture_by_ref\nFormals: \nLocals:  f:lambda_lambda1.cpp:140_41385ab3 0$?%__sil_tmpSIL_materialize_temp__n$5:lambda_lambda1.cpp:140_41385ab3 xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
 	
 
@@ -560,7 +584,7 @@ digraph cfg {
 	
 
 	 "struct_init_capture_by_ref#920509.142e205b831e508a_12" -> "struct_init_capture_by_ref#920509.142e205b831e508a_11" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_1" [label="1: Start struct_init_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:131_815acded 0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_1" [label="1: Start struct_init_capture_by_value\nFormals: \nLocals:  f:lambda_lambda1.cpp:131_815acded 0$?%__sil_tmp__capture_copy_n$9:SomeStruct 0$?%__sil_tmp__capture_copy_n$12:SomeStruct 0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded xref:SomeStruct& x:SomeStruct \n  " color=yellow style=filled]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_1" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_12" ;
@@ -575,11 +599,11 @@ digraph cfg {
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_4" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_2" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(xreflambda:SomeStruct); [line 131, column 12]\n  n$9=*&xref:SomeStruct& [line 131, column 39]\n  n$10=_fun_SomeStruct::SomeStruct(&xreflambda:SomeStruct*,n$9:SomeStruct&) [line 131, column 39]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_5" [label="5:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp__capture_copy_n$9:SomeStruct); [line 131, column 12]\n  n$10=*&xref:SomeStruct& [line 131, column 39]\n  n$11=_fun_SomeStruct::SomeStruct(&0$?%__sil_tmp__capture_copy_n$9:SomeStruct*,n$10:SomeStruct&) [line 131, column 39]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_5" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_8" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(xlambda:SomeStruct); [line 131, column 12]\n  n$12=_fun_SomeStruct::SomeStruct(&xlambda:SomeStruct*,&x:SomeStruct&) [line 131, column 23]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_6" [label="6:  DeclStmt \n   VARIABLE_DECLARED(0$?%__sil_tmp__capture_copy_n$12:SomeStruct); [line 131, column 12]\n  n$13=_fun_SomeStruct::SomeStruct(&0$?%__sil_tmp__capture_copy_n$12:SomeStruct*,&x:SomeStruct&) [line 131, column 23]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_6" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_5" ;
@@ -587,7 +611,7 @@ digraph cfg {
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_7" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_6" ;
-"struct_init_capture_by_value#3463.b06cb2db506297a6_8" [label="8:  DeclStmt \n   n$13=*&xlambda:SomeStruct& [line 131, column 12]\n  n$11=*&xreflambda:SomeStruct& [line 131, column 12]\n  *&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded=(_fun_lambda_lambda1.cpp:131_815acded::operator(),([by value]n$13 &xlambda:SomeStruct&),([by value]n$11 &xreflambda:SomeStruct&)) [line 131, column 12]\n " shape="box"]
+"struct_init_capture_by_value#3463.b06cb2db506297a6_8" [label="8:  DeclStmt \n   *&0$?%__sil_tmpSIL_materialize_temp__n$7:lambda_lambda1.cpp:131_815acded=(_fun_lambda_lambda1.cpp:131_815acded::operator(),([by value]&0$?%__sil_tmp__capture_copy_n$12 &xlambda:SomeStruct&),([by value]&0$?%__sil_tmp__capture_copy_n$9 &xreflambda:SomeStruct&)) [line 131, column 12]\n " shape="box"]
 	
 
 	 "struct_init_capture_by_value#3463.b06cb2db506297a6_8" -> "struct_init_capture_by_value#3463.b06cb2db506297a6_9" ;

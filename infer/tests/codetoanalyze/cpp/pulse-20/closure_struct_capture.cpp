@@ -61,10 +61,9 @@ struct Runner {
   Handle<Engine> handle_;
   Engine* raw_;
 
-  // A struct captured by value reaches the closure as an object of its own, not as the copy of
-  // [handle_]: the accessor's null branch is then taken on a target nothing constrains, and the
-  // guard's destructor dereferences that null target.
-  int FP_guard_uses_handle_captured_by_value_ok() {
+  // the closure holds a copy of [handle_]: the accessor of that copy checks the target of
+  // [handle_], not an unrelated one, when the guard runs it on either return
+  int guard_uses_handle_captured_by_value_ok() {
     Engine* raw = raw_;
     auto guard = make_guard([&, handle = handle_]() {
       bool finished = false;
@@ -107,8 +106,7 @@ struct Box {
   int* p;
 };
 
-// the closure does not see the fields of a struct captured by value
-int FN_null_field_of_struct_captured_by_value_bad() {
+int null_field_of_struct_captured_by_value_bad() {
   Box box{nullptr};
   auto read = [box]() { return *box.p; };
   return read();
@@ -117,6 +115,65 @@ int FN_null_field_of_struct_captured_by_value_bad() {
 int null_field_of_struct_captured_by_reference_bad() {
   Box box{nullptr};
   auto read = [&box]() { return *box.p; };
+  return read();
+}
+
+int null_field_of_struct_init_captured_bad() {
+  Box box{nullptr};
+  auto read = [copy = box]() { return *copy.p; };
+  return read();
+}
+
+int null_field_of_referenced_struct_captured_by_value_bad(Box& box) {
+  box.p = nullptr;
+  auto read = [box]() { return *box.p; };
+  return read();
+}
+
+// capturing a reference by value copies the object it refers to
+int referenced_struct_changed_after_capture_ok(Box& box) {
+  int x = 0;
+  box.p = &x;
+  auto read = [box]() { return *box.p; };
+  box.p = nullptr;
+  return read();
+}
+
+// a mutable closure changes its own copy
+int mutable_closure_changes_its_copy_ok() {
+  int x = 0;
+  Box box{&x};
+  auto clear = [box]() mutable { box.p = nullptr; };
+  clear();
+  return *box.p;
+}
+
+int null_field_through_closure_captured_by_value_bad() {
+  Box box{nullptr};
+  auto read = [box]() { return *box.p; };
+  auto outer = [read]() { return read(); };
+  return outer();
+}
+
+// the copy outlives the scope of the variable it was made from
+auto make_reader(int* p) {
+  Box box{p};
+  return [box]() { return *box.p; };
+}
+
+auto make_init_reader(int* p) {
+  return [box = Box{p}]() { return *box.p; };
+}
+
+int returned_closure_reads_its_copy_ok() {
+  int x = 0;
+  auto read = make_reader(&x);
+  auto init_read = make_init_reader(&x);
+  return read() + init_read();
+}
+
+int returned_closure_reads_null_copy_bad() {
+  auto read = make_reader(nullptr);
   return read();
 }
 

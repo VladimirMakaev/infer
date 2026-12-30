@@ -5403,8 +5403,42 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       let trans_results = mk_trans_result (exp, typ) {empty_control with instrs= [instr]} in
       (trans_results, (exp, pvar, typ, mode))
     in
+    let captured_object_typ typ =
+      match typ.Typ.desc with
+      | Tstruct _ ->
+          Some typ
+      | Tptr (({desc= Tstruct _} as object_typ), (Pk_lvalue_reference | Pk_rvalue_reference)) ->
+          Some object_typ
+      | _ ->
+          None
+    in
+    let is_object_capture_by_value (mode : CapturedVar.capture_mode) typ =
+      match mode with ByValue -> Option.is_some (captured_object_typ typ) | ByReference -> false
+    in
+    let translate_object_capture_by_value pvar typ init_expr (trans_results_acc, captured_vars_acc)
+        =
+      (* An object captured by value is an object of the closure's own, built from the capture's
+         initializer: build it in a temporary and capture the temporary's address, which is what
+         the body expects of a capture typed as a reference. Loading the variable instead would
+         read its storage as if it held a reference. Nothing destroys the temporary: the closure's
+         destructor does not reach it, and copies of the closure share it. *)
+      let object_typ = Option.value (captured_object_typ typ) ~default:typ in
+      let copy = CVar_decl.mk_temp_sil_var context.procdesc ~name:"__capture_copy_" in
+      Procdesc.append_locals context.procdesc [ProcAttributes.default_var_data copy object_typ] ;
+      let init_trans_result =
+        init_expr_trans trans_state (Exp.Lvar copy, object_typ) stmt_info (Some init_expr)
+      in
+      let typ =
+        match typ.Typ.desc with Tstruct _ -> Typ.mk (Tptr (typ, Pk_lvalue_reference)) | _ -> typ
+      in
+      ( init_trans_result :: trans_results_acc
+      , (Exp.Lvar copy, pvar, typ, CapturedVar.ByValue) :: captured_vars_acc )
+    in
     let translate_capture_init mode (pvar, typ) init_decl (trans_results_acc, captured_vars_acc) =
       match init_decl with
+      | Clang_ast_t.VarDecl (_, _, _, {vdi_init_expr= Some init_expr})
+        when is_object_capture_by_value mode typ ->
+          translate_object_capture_by_value pvar typ init_expr (trans_results_acc, captured_vars_acc)
       | Clang_ast_t.VarDecl (_, _, _, {vdi_init_expr}) ->
           let init_trans_results =
             init_expr_trans trans_state (Exp.Lvar pvar, typ) stmt_info vdi_init_expr
@@ -5438,7 +5472,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
       | ByValue -> (
           let init, exp, typ_new =
             match typ.Typ.desc with
-            (* TODO: Structs are missing copy constructor instructions when passed by value *)
+            (* objects with a capture initializer are copied by [translate_object_capture_by_value] *)
             | Tptr (typ_no_ref, Pk_lvalue_reference) when not (Typ.is_struct typ_no_ref) ->
                 let return = (var_exp, typ) in
                 (* We need to dereference ref variable as usual when we read its value *)
@@ -5508,6 +5542,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           , Some (`ArrayInitLoopExpr (_, _, init_expr_info) as array_init) )
           when is_unrolled_array_init init_expr_info ->
             translate_array_capture_by_value pvar array_init acc
+        | Some (pvar, typ), _, Some init_expr when is_object_capture_by_value mode typ ->
+            translate_object_capture_by_value pvar typ init_expr acc
         | Some pvar_typ, _, _ -> (
           match CVar_decl.binding_expr_of_decl_ref context captured_var_decl_ref with
           | Some binding_expr ->

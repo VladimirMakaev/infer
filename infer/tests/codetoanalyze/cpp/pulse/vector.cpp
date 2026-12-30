@@ -840,9 +840,9 @@ void deref_vector_element_after_move_and_push_back_in_callee_bad(
   std::cout << *elt << "\n";
 }
 
-// the capture by value does not call the copy constructor, so the lambda's copy
-// shares the elements of vec
-void FP_deref_vector_element_after_push_back_on_captured_copy_ok(
+// the capture by value copies vec, so pushing into the lambda's copy leaves the
+// elements of vec in place
+void deref_vector_element_after_push_back_on_captured_copy_ok(
     std::vector<int>& vec) {
   int* elt = &vec[1];
   auto f = [vec]() mutable { vec.push_back(42); };

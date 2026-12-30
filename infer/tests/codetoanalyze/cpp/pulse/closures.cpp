@@ -373,7 +373,7 @@ void struct_capture_by_val_bad() {
   delete p;
 }
 
-void struct_capture_by_val_ok_FP() {
+void struct_capture_by_val_ok() {
   S s;
   auto f = [s]() -> int* { return new int(s.f); };
   s.f = 5;
