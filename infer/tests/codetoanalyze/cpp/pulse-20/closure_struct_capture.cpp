@@ -61,9 +61,10 @@ struct Runner {
   Handle<Engine> handle_;
   Engine* raw_;
 
-  // A struct captured by value reaches the closure as an object of its own, not as the copy of
-  // [handle_]: the accessor's null branch is then taken on a target nothing constrains, and the
-  // guard's destructor dereferences that null target.
+  // A struct with a destructor captured by value reaches the closure as an object of its own, not
+  // as the copy of [handle_]: the accessor's null branch is then taken on a target nothing
+  // constrains, and the guard's destructor dereferences that null target. Only objects without a
+  // destructor are copied, as nothing would destroy the copy.
   int FP_guard_uses_handle_captured_by_value_ok() {
     Engine* raw = raw_;
     auto guard = make_guard([&, handle = handle_]() {
@@ -107,8 +108,7 @@ struct Box {
   int* p;
 };
 
-// the closure does not see the fields of a struct captured by value
-int FN_null_field_of_struct_captured_by_value_bad() {
+int null_field_of_struct_captured_by_value_bad() {
   Box box{nullptr};
   auto read = [box]() { return *box.p; };
   return read();
@@ -117,6 +117,185 @@ int FN_null_field_of_struct_captured_by_value_bad() {
 int null_field_of_struct_captured_by_reference_bad() {
   Box box{nullptr};
   auto read = [&box]() { return *box.p; };
+  return read();
+}
+
+int null_field_of_struct_init_captured_bad() {
+  Box box{nullptr};
+  auto read = [copy = box]() { return *copy.p; };
+  return read();
+}
+
+int null_field_of_referenced_struct_captured_by_value_bad(Box& box) {
+  box.p = nullptr;
+  auto read = [box]() { return *box.p; };
+  return read();
+}
+
+// capturing a reference by value copies the object it refers to
+int referenced_struct_changed_after_capture_ok(Box& box) {
+  int x = 0;
+  box.p = &x;
+  auto read = [box]() { return *box.p; };
+  box.p = nullptr;
+  return read();
+}
+
+// a mutable closure changes its own copy
+int mutable_closure_changes_its_copy_ok() {
+  int x = 0;
+  Box box{&x};
+  auto clear = [box]() mutable { box.p = nullptr; };
+  clear();
+  return *box.p;
+}
+
+int null_field_through_closure_captured_by_value_bad() {
+  Box box{nullptr};
+  auto read = [box]() { return *box.p; };
+  auto outer = [read]() { return read(); };
+  return outer();
+}
+
+// the copy outlives the scope of the variable it was made from
+auto make_reader(int* p) {
+  Box box{p};
+  return [box]() { return *box.p; };
+}
+
+auto make_init_reader(int* p) {
+  return [box = Box{p}]() { return *box.p; };
+}
+
+int returned_closure_reads_its_copy_ok() {
+  int x = 0;
+  auto read = make_reader(&x);
+  auto init_read = make_init_reader(&x);
+  return read() + init_read();
+}
+
+int returned_closure_reads_null_copy_bad() {
+  auto read = make_reader(nullptr);
+  return read();
+}
+
+// FP: copies of a closure share the objects it captured by value, so clearing the field of
+// [first]'s copy clears the field [second] reads
+int FP_copied_closure_keeps_its_own_field_ok() {
+  int value = 1;
+  Box box{&value};
+  auto first = [box](bool clear) mutable {
+    if (clear) {
+      box.p = nullptr;
+      return 0;
+    }
+    return *box.p;
+  };
+  auto second = first;
+  first(true);
+  return second(false);
+}
+
+// FN: copies of a closure share the objects it captured by value, so setting the field of
+// [first]'s copy sets the field [second] reads
+int FN_copied_closure_keeps_its_own_null_field_bad() {
+  int value = 1;
+  Box box{nullptr};
+  auto first = [box](int* reset) mutable {
+    if (reset) {
+      box.p = reset;
+      return 0;
+    }
+    return *box.p;
+  };
+  auto second = first;
+  first(&value);
+  return second(nullptr);
+}
+
+// clears the pointer it is copied from and puts it back when destroyed
+struct Restore {
+  int** slot;
+  int* saved;
+
+  explicit Restore(int*& value) : slot(&value), saved(value) {}
+  Restore(const Restore& other) : slot(other.slot), saved(*slot) { *slot = nullptr; }
+  ~Restore() { *slot = saved; }
+};
+
+// the copy in the closure is destroyed with the closure, which puts [p] back
+int capture_destructor_restores_pointer_ok() {
+  int value = 1;
+  int* p = &value;
+  Restore original(p);
+  {
+    auto job = [original]() { return 0; };
+    job();
+  }
+  return *p;
+}
+
+// FP: nothing destroys an init-capture, so [p] is not put back
+int FP_init_capture_destructor_restores_pointer_ok() {
+  int value = 1;
+  int* p = &value;
+  Restore original(p);
+  {
+    auto job = [copy = original]() { return 0; };
+    job();
+  }
+  return *p;
+}
+
+// points the pointer it is copied from to a fallback and puts it back when destroyed
+struct Fill {
+  int** slot;
+  int* fallback;
+  int* saved;
+
+  Fill(int*& value, int& live) : slot(&value), fallback(&live), saved(value) {}
+  Fill(const Fill& other) : slot(other.slot), fallback(other.fallback), saved(*slot) {
+    *slot = fallback;
+  }
+  ~Fill() { *slot = saved; }
+};
+
+int capture_destructor_restores_null_bad() {
+  int value = 1;
+  int* p = nullptr;
+  Fill original(p, value);
+  {
+    auto job = [original]() { return 0; };
+    job();
+  }
+  return *p;
+}
+
+// FN: nothing destroys an init-capture, so [p] keeps the fallback
+int FN_init_capture_destructor_restores_null_bad() {
+  int value = 1;
+  int* p = nullptr;
+  Fill original(p, value);
+  {
+    auto job = [copy = original]() { return 0; };
+    job();
+  }
+  return *p;
+}
+
+// owns a heap cell: copying allocates another one, destroying frees it
+struct Cell {
+  int* data;
+
+  Cell() : data(new int(0)) {}
+  Cell(const Cell& other) : data(new int(*other.data)) {}
+  ~Cell() { delete data; }
+};
+
+// the copy in the closure frees its cell when the closure is destroyed
+int cell_captured_by_value_not_leaked_ok() {
+  Cell cell;
+  auto read = [cell]() { return *cell.data; };
   return read();
 }
 

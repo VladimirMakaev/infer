@@ -866,8 +866,8 @@ module IntraDomElt = struct
             let captured =
               match (captured_exp : Exp.t) with
               | Lvar tmp when Pvar.is_frontend_tmp tmp ->
-                  (* the clang frontend copies arrays captured by value into a temporary and
-                     captures its address *)
+                  (* the clang frontend copies arrays and objects without a destructor captured by
+                     value into a temporary and captures its address *)
                   Captured.add tmp capture_mode captured
               | _ ->
                   captured

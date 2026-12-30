@@ -400,7 +400,10 @@ module Liveness = struct
 
       A capture BY VALUE copies into the closure and is unaffected, which is also how the two are
       told apart here: the frontend records a by-reference capture as the variable's address
-      ([Lvar pvar]) and a by-value one as the temporary holding the copy. *)
+      ([Lvar pvar]) and a by-value one as the temporary holding the copy. An array or an object
+      without a destructor captured by value is the exception: the frontend copies it into a
+      temporary and captures the temporary's address, which the closure goes on reading just the
+      same. *)
   let captured_by_ref_pvars proc_desc =
     Procdesc.fold_instrs proc_desc ~init:Pvar.Set.empty ~f:(fun acc _node instr ->
         List.fold (Sil.exps_of_instr instr) ~init:acc ~f:(fun acc exp ->
