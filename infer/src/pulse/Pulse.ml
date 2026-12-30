@@ -2326,14 +2326,7 @@ module PulseTransferFunctions = struct
   let set_global_astates ?(access = `Use) limit path
       ({InterproceduralAnalysis.proc_desc; tenv; analyze_dependency} as analysis_data) exp typ loc
       astate non_disj =
-    (* volatile and weak constants may have values other than the one given by their initializer *)
-    let is_global_constant pvar =
-      Pvar.(
-        is_global pvar
-        && (is_const pvar || is_compile_constant pvar)
-        && (not (is_volatile pvar))
-        && not (is_weak pvar) )
-    in
+    let is_global_constant = Pvar.is_global_constant in
     let is_global_func_pointer pvar =
       Pvar.is_global pvar && Typ.is_pointer_to_function typ
       && Config.pulse_inline_global_init_func_pointer

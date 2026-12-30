@@ -168,9 +168,20 @@ val is_compile_constant : t -> bool
 (** Is the variable's value a compile-time constant? Always (potentially incorrectly) returns
     [false] for non-globals. *)
 
+val is_global_constant : t -> bool
+(** a [const] or [constexpr] global that is neither [volatile] nor weak, so its value is the one its
+    initializer gives it and no code can change it *)
+
 val is_ice : t -> bool
 (** Is the variable's type an integral constant expression? Always (potentially incorrectly) returns
     [false] for non-globals. *)
+
+val is_immutable_global : t -> bool
+(** a global constant ([is_global_constant]) of a plain old data type ([is_pod]), so trivially
+    destructible, initialized by a constant expression: [constexpr], or an integral constant
+    expression. Such an object has no construction or destruction at run time, where [this] could
+    still write to it, so no code can change it. Arrays are excluded: [is_pod] does not describe
+    their elements. *)
 
 val is_pod : t -> bool
 (** Is the variable's type a "Plain Old Data" type (C++)? Always (potentially incorrectly) returns

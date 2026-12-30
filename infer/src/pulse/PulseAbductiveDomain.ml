@@ -2717,8 +2717,62 @@ let should_havoc_if_unknown () =
       `ShouldHavoc
 
 
-let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
+(** The cells of the immutable globals of [astate] ([Pvar.is_immutable_global]) and of their
+    sub-objects. Writing a constant object is undefined behaviour, even after casting its constness
+    away, and these are never under construction or destruction at run time, so no code changes
+    them. What a constant points to is another object, and its [mutable] and [volatile] members can
+    change, as can [except]: the object a constructor or a destructor is called on. Arrays and the
+    members of unions are left out: writing the active member of a union changes what its other
+    members read. *)
+let constant_object_cells ?except astate =
+  let roots =
+    SafeStack.fold `Post
+      (fun var vo roots ->
+        match (var : Var.t) with
+        | ProgramVar pvar when Pvar.is_immutable_global pvar ->
+            ValueOrigin.value vo :: roots
+        | _ ->
+            roots )
+      astate []
+  in
+  match (roots, PulseContext.tenv ()) with
+  | [], _ | _, None ->
+      CanonValue.Set.empty
+  | _ :: _, Some tenv ->
+      let is_constant_member field =
+        let class_name = Fieldname.get_class_name field in
+        (not (Typ.Name.is_union class_name))
+        && Struct.get_field_info ~lookup:(Tenv.lookup tenv) field (Typ.mk_struct class_name)
+           |> Option.exists ~f:(fun {Struct.typ; annotations} ->
+               (not (Typ.is_volatile typ.Typ.quals))
+               && (not (Struct.is_mutable_field annotations))
+               && match typ.Typ.desc with Tarray _ -> false | _ -> true )
+      in
+      let heap = (astate.post :> BaseDomain.t).heap in
+      (* the sub-objects are the destinations of field accesses, not what the object points to *)
+      let rec add_object cells addr =
+        if CanonValue.Set.mem addr cells then cells
+        else
+          SafeBaseMemory.fold_edges astate addr heap ~init:(CanonValue.Set.add addr cells)
+            ~f:(fun cells (access, (dest, _)) ->
+              match (access : BaseMemory.Access.t) with
+              | FieldAccess field when is_constant_member field ->
+                  add_object cells dest
+              | FieldAccess _ | ArrayAccess _ | Dereference ->
+                  cells )
+      in
+      let except = Option.map except ~f:(CanonValue.canon' astate) in
+      let cells =
+        List.fold roots
+          ~init:(Option.value_map except ~default:CanonValue.Set.empty ~f:CanonValue.Set.singleton)
+          ~f:add_object
+      in
+      Option.fold except ~init:cells ~f:(Fn.flip CanonValue.Set.remove)
+
+
+let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) ?constructed hist x astate =
   let x = CanonValue.canon' astate x in
+  let constants = lazy (constant_object_cells ?except:constructed astate) in
   let havoc_accesses hist addr heap =
     match BaseMemory.find_opt addr heap with
     | None ->
@@ -2739,6 +2793,8 @@ let apply_unknown_effect ?(havoc_filter = fun _ _ _ -> true) hist x astate =
       ~already_visited:CanonValue.Set.empty
       ~f:(fun (heap, attrs) addr _edges ->
         match should_havoc_if_unknown () with
+        | `ShouldHavoc when CanonValue.Set.mem addr (Lazy.force constants) ->
+            Continue (heap, attrs)
         | `ShouldHavoc ->
             let attrs =
               BaseAddressAttributes.remove_allocation_attr addr attrs
@@ -3422,6 +3478,10 @@ let reachable_addresses_from ?edge_filter addresses astate pre_or_post =
     (Seq.map (CanonValue.canon' astate) addresses)
     astate pre_or_post
   |> CanonValue.downcast_set
+
+
+let constant_object_cells ?except astate =
+  constant_object_cells ?except astate |> CanonValue.downcast_set
 
 
 module Stack = struct

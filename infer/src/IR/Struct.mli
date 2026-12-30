@@ -69,6 +69,11 @@ val dense_scalar_layout : Annot.t
 
 val has_dense_scalar_layout : t -> bool
 
+val mutable_field : Annot.t
+(** Clang capture: the field is declared [mutable], so it can change inside a constant object *)
+
+val is_mutable_field : Annot.Item.t -> bool
+
 val name_of_tenv_method : tenv_method -> Procname.t
 
 val mk_tenv_method : ?llvm_offset:int -> Procname.t -> tenv_method
