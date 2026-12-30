@@ -187,9 +187,39 @@ val record_closure_call :
   -> t
   -> t
 
-val set_locked : t -> t
+val acquire_lock : DecompilerExpr.source_expr -> t -> t
+(** the object (a guard, or the mutex itself) takes a lock *)
 
-val is_locked : t -> bool
+val release_lock : Timestamp.t -> DecompilerExpr.source_expr -> t -> t
+(** the object releases the locks it and its fields hold, if any *)
+
+val unlock : Timestamp.t -> DecompilerExpr.source_expr -> t -> t
+(** an unlock through the object: it releases the lock it holds; when it holds none, e.g. it is
+    another name for the mutex, any held lock may be released *)
+
+val may_release_locks :
+     Timestamp.t
+  -> roots:DecompilerExpr.source_expr list
+  -> may_reach:(DecompilerExpr.source_expr -> bool)
+  -> t
+  -> t
+(** a call that receives these objects may release the held locks whose holders they are or reach,
+    and take them again: the copies made before are snapshots, the later ones stay protected. So may
+    the other held locks that [may_reach] says the callee can reach some other way. *)
+
+val may_release_any_lock : Timestamp.t -> t -> t
+(** a call may release any held lock and take it again *)
+
+val holds_lock : DecompilerExpr.source_expr -> t -> bool
+
+val transfer_lock : from:DecompilerExpr.source_expr -> to_:DecompilerExpr.source_expr -> t -> t
+(** a guard takes over the lock another one holds, if any *)
+
+val protect_copy : Var.t -> t -> t
+(** the copy in the variable is taken from shared state that the locks held now may protect: it is a
+    snapshot when it is read after one of them is released *)
+
+val is_lock_held : t -> bool
 
 val set_load : Location.t -> Timestamp.t -> Ident.t -> Var.t -> t -> t
 
