@@ -671,11 +671,66 @@ let reverse_begin_or_end ~over_end this ret container ~desc : model_no_non_disj 
   astate
 
 
+(** The types an element of the container is made of: the key and the mapped value of a map-like
+    container, whose element is a pair, the element type itself for every other container. *)
+let element_component_types container callee_procname =
+  match Procname.get_class_type_name callee_procname with
+  | Some (CppClass {template_spec_info= Template {args= TType key_t :: rest}}) -> (
+    match rest with
+    | Typ.TType value_t :: _ when is_map_like container ->
+        [key_t; value_t]
+    | _ ->
+        [key_t] )
+  | _ ->
+      []
+
+
+(** The reference to the value a deque insertion copies into the new element, when the element is
+    that value: the one argument of [push_back], [push_front], [emplace_back] and [emplace_front],
+    and the value of [insert(pos, value)]. Only pointers and integers are such values. An element of
+    class type is built by its own constructor, which may keep nothing of its arguments, and the
+    count, range and initializer-list overloads of [insert] and [emplace(pos, ...)] insert values
+    that are not one argument. *)
+let deque_inserted_value (deque_f : Invalidation.std_container_function) callee_procname args =
+  let is_scalar typ = Typ.is_int typ || Typ.is_pointer typ in
+  let value_arg =
+    match (deque_f, args) with
+    | (PushBack | PushFront | EmplaceBack | EmplaceFront), [value] | Insert, [_; value; _] ->
+        Some value
+    | _ ->
+        None
+  in
+  match (element_component_types Deque callee_procname, value_arg) with
+  | ( [elem_typ]
+    , Some
+        { FuncArg.typ= {Typ.desc= Tptr (value_typ, (Pk_lvalue_reference | Pk_rvalue_reference))}
+        ; arg_payload } )
+    when is_scalar elem_typ && is_scalar value_typ
+         && Bool.equal (Typ.is_pointer elem_typ) (Typ.is_pointer value_typ) ->
+      Some arg_payload
+  | _ ->
+      None
+
+
 (** insertions into a [std::deque] invalidate all its iterators; references to its elements are not
-    invalidated, which is only right for insertions at either end *)
+    invalidated, which is only right for insertions at either end. A deque that outlives the call
+    owns the value [deque_inserted_value] finds. The model does not store it: its iterators could
+    not find it again, and the destructor of whatever holds the deque, which typically deletes the
+    elements through them, would leave it leaked. *)
 let deque_insertion deque_f ~ret ~desc this args : model_no_non_disj =
- fun {path; location; ret= ret_id, _} astate ->
+ fun {path; location; callee_procname; ret= ret_id, _} astate ->
   let event = Hist.call_event path location desc in
+  let astate =
+    match deque_inserted_value deque_f callee_procname args with
+    | Some (value_ref, _) when not (PulseOperations.is_local_object astate (fst this)) ->
+        AbductiveDomain.Memory.find_edge_opt value_ref Dereference astate
+        |> Option.value_map ~default:astate ~f:(fun (value, _) ->
+            PulseOperations.transfer_ownership_to_receiver (Call callee_procname)
+              (Hist.single_call path location desc)
+              value astate )
+    | _ ->
+        astate
+  in
   let<++> astate =
     let astate =
       PulseOperations.invalidate_deref_access path location
@@ -703,20 +758,6 @@ let deque_insertion deque_f ~ret ~desc this args : model_no_non_disj =
         Sat (Ok astate)
   in
   astate
-
-
-(** The types an element of the container is made of: the key and the mapped value of a map-like
-    container, whose element is a pair, the element type itself for every other container. *)
-let element_component_types container callee_procname =
-  match Procname.get_class_type_name callee_procname with
-  | Some (CppClass {template_spec_info= Template {args= TType key_t :: rest}}) -> (
-    match rest with
-    | Typ.TType value_t :: _ when is_map_like container ->
-        [key_t; value_t]
-    | _ ->
-        [key_t] )
-  | _ ->
-      []
 
 
 (** Whether destroying the container reclaims everything its elements hold: every part of an element

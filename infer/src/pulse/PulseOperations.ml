@@ -333,6 +333,39 @@ let forget_file_descriptors_passed_by_value args astate =
           astate )
 
 
+let is_local_object astate addr =
+  let get_repr = Formula.get_var_repr astate.AbductiveDomain.path_condition in
+  let addr = get_repr addr in
+  (* [obj] is [addr] or has it as a subobject, reached through field accesses only; the depth bound
+     is far beyond any real nesting of members *)
+  let rec has_subobject depth obj =
+    AbstractValue.equal (get_repr obj) addr
+    || depth > 0
+       && AbductiveDomain.Memory.fold_edges obj astate ~init:false
+            ~f:(fun found (access, (dest, _)) ->
+              found
+              ||
+              match (access : Access.t) with
+              | FieldAccess _ ->
+                  has_subobject (depth - 1) dest
+              | _ ->
+                  false )
+  in
+  AbductiveDomain.Stack.exists
+    (fun var vo ->
+      match (var : Var.t) with
+      | ProgramVar pvar ->
+          Pvar.is_local pvar && has_subobject 8 (ValueOrigin.value vo)
+      | LogicalVar _ ->
+          false )
+    astate
+
+
+let transfer_ownership_to_receiver call hist value astate =
+  AbductiveDomain.transfer_ownership value astate
+  |> AddressAttributes.add_one value (OwnershipTransferred (call, hist))
+
+
 let eval_access_to_value_origin path ?must_be_valid_reason ?volatile_access mode location addr_hist
     access astate =
   let+ astate =

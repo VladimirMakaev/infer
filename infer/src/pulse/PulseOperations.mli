@@ -108,6 +108,15 @@ val forget_file_descriptors_passed_by_value : (AbstractValue.t * Typ.t) list -> 
 (** Remove the allocation attribute of the file descriptors among the given non-pointer arguments,
     for calls that can take ownership of them. *)
 
+val is_local_object : t -> AbstractValue.t -> bool
+(** whether the object at the address is a local variable of the current procedure or a member of
+    one, i.e. dies with the procedure *)
+
+val transfer_ownership_to_receiver : CallEvent.t -> ValueHistory.t -> AbstractValue.t -> t -> t
+(** the receiver of the call, which outlives it, keeps [value]: release the current procedure from
+    the obligation to free what [value] reaches, and its callers too through the
+    [OwnershipTransferred] attribute on [value] *)
+
 val eval :
      PathContext.t
   -> ?volatile_access:bool

@@ -315,6 +315,108 @@ let is_by_value_owning_formal callee_attrs index formal_typ_opt =
       not (List.mem attrs.ProcAttributes.reference_formals index ~equal:Int.equal) )
 
 
+(** Does the call copy the value behind its one argument into a new element of a standard container,
+    as [std::queue<T*>::push(const T&)] does? Only an element that is a pointer or an integer is
+    that value: one of class type is built by its own constructor, which may keep nothing of its
+    arguments. A call with more arguments, such as a count or a range, may insert nothing. *)
+let inserts_scalar_element callee_pname_opt ~actuals formal_typ_opt =
+  let is_scalar typ = Typ.is_int typ || Typ.is_pointer typ in
+  let single_value_insertions =
+    ["emplace"; "emplace_back"; "emplace_front"; "push"; "push_back"; "push_front"]
+  in
+  Int.equal (List.length actuals) 2
+  && Option.exists callee_pname_opt ~f:(fun pname ->
+      List.mem single_value_insertions (Procname.get_method pname) ~equal:String.equal
+      && is_container_storing_call callee_pname_opt
+      &&
+      match (Procname.get_class_type_name pname, formal_typ_opt) with
+      | ( Some (CppClass {template_spec_info= Template {args= TType element :: _}})
+        , Some {Typ.desc= Tptr (value, (Pk_lvalue_reference | Pk_rvalue_reference))} ) ->
+          is_scalar element && is_scalar value
+          && Bool.equal (Typ.is_pointer element) (Typ.is_pointer value)
+      | _ ->
+          false )
+
+
+let std_variant = QualifiedCppName.Match.of_fuzzy_qual_names ["std::variant"]
+
+let in_place_type_tag = QualifiedCppName.Match.of_fuzzy_qual_names ["std::in_place_type_t"]
+
+let in_place_index_tag = QualifiedCppName.Match.of_fuzzy_qual_names ["std::in_place_index_t"]
+
+let owning_smart_pointers =
+  QualifiedCppName.Match.of_fuzzy_qual_names ["std::shared_ptr"; "std::unique_ptr"]
+
+
+(** The argument a [std::variant] constructor builds an owning alternative from, with [`Scalar] when
+    it is a pointer or an integer behind a reference and [`Object] when it is a smart pointer
+    object. The alternative is the one an [in_place_type_t] or [in_place_index_t] tag names, else
+    the one of the type of the only argument. It owns what the argument reaches when it is that
+    value, a pointer or an integer, or when it is a [std::unique_ptr] or a [std::shared_ptr] built
+    from the same smart pointer, moved or copied, or from the raw pointer it adopts. An alternative
+    of any other class is built by its own constructor, which may keep nothing of its arguments. *)
+let variant_owner_source callee_pname (args : ((AbstractValue.t * _) * Typ.t) list) =
+  let referenced (typ : Typ.t) = match typ.desc with Tptr (t, _) -> Some t | _ -> None in
+  let is_scalar typ = Typ.is_int typ || Typ.is_pointer typ in
+  let same_type (alt : Typ.t) (src : Typ.t) =
+    match (alt.desc, src.desc) with
+    | Tstruct alt_name, Tstruct src_name ->
+        Typ.Name.equal alt_name src_name
+    | _ ->
+        is_scalar alt && is_scalar src && Bool.equal (Typ.is_pointer alt) (Typ.is_pointer src)
+  in
+  let is_smart_pointer (typ : Typ.t) =
+    match typ.desc with
+    | Tstruct (CppClass {name}) ->
+        QualifiedCppName.Match.match_qualifiers owning_smart_pointers name
+    | _ ->
+        false
+  in
+  match Procname.get_class_type_name callee_pname with
+  | Some (CppClass {name; template_spec_info= Template {args= alternatives}})
+    when QualifiedCppName.Match.match_qualifiers std_variant name ->
+      let alternatives =
+        List.filter_map alternatives ~f:(function Typ.TType t -> Some t | _ -> None)
+      in
+      let tagged (tag : Typ.t) =
+        match tag.desc with
+        | Tstruct (CppClass {name; template_spec_info= Template {args= [TType alt]}})
+          when QualifiedCppName.Match.match_qualifiers in_place_type_tag name ->
+            Some alt
+        | Tstruct (CppClass {name; template_spec_info= Template {args= [TInt k]}})
+          when QualifiedCppName.Match.match_qualifiers in_place_index_tag name ->
+            Option.bind (Int64.to_int k) ~f:(List.nth alternatives)
+        | _ ->
+            None
+      in
+      (* a tag is passed by value: the actual is the address of a temporary of the tag's type *)
+      let tag_of (typ : Typ.t) =
+        match typ.desc with Tstruct _ -> Some typ | _ -> referenced typ
+      in
+      let alternative_and_source =
+        match args with
+        | [(_, tag_typ); source] ->
+            Option.bind (tag_of tag_typ) ~f:tagged |> Option.map ~f:(fun alt -> (alt, source))
+        | [((_, source_typ) as source)] -> (
+            let candidates src = List.filter alternatives ~f:(fun alt -> same_type alt src) in
+            match Option.map (referenced source_typ) ~f:candidates with
+            | Some [alt] ->
+                Some (alt, source)
+            | _ ->
+                None )
+        | _ ->
+            None
+      in
+      Option.bind alternative_and_source ~f:(fun (alt, ((source, _), source_typ)) ->
+          Option.bind (referenced source_typ) ~f:(fun src ->
+              if is_scalar alt then Option.some_if (same_type alt src) (source, `Scalar)
+              else if is_smart_pointer alt && same_type alt src then Some (source, `Object)
+              else if is_smart_pointer alt && Typ.is_pointer src then Some (source, `Scalar)
+              else None ) )
+  | _ ->
+      None
+
+
 let matches_iter =
   QualifiedCppName.Match.of_fuzzy_qual_names
     [ "std::__detail::_Node_iterator"
@@ -407,6 +509,16 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
       | [] ->
           false )
   in
+  (* Whether the receiver dies with this procedure: a local variable or a member of one. Storing an
+     owner in it hands the owner over to nothing that outlives the procedure. *)
+  let receiver_is_local_object =
+    lazy
+      ( match actuals with
+      | ((receiver, _), _) :: _ ->
+          PulseOperations.is_local_object astate receiver
+      | [] ->
+          false )
+  in
   let should_havoc ~index actual_typ formal_typ_opt =
     match actual_typ.Typ.desc with
     | _ when not Config.pulse_havoc_arguments ->
@@ -432,6 +544,11 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
            && is_container_storing_call callee_pname_opt
            && not (Lazy.force receiver_is_function_local) ->
         `ShouldShareOwnership
+    | Tptr ({desc= Tptr _ | Tint _}, _)
+      when index > 0
+           && inserts_scalar_element callee_pname_opt ~actuals formal_typ_opt
+           && not (Lazy.force receiver_is_local_object) ->
+        `ShouldTransferToContainer
     | _ ->
         `DoNotHavoc
   in
@@ -443,6 +560,32 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
            astate0 Seq.empty
        in
        AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
+  in
+  (* The receiver outlives the call and keeps what [actual] holds, a pointer or an integer behind a
+     reference ([`Scalar]) or an object ([`Object]), so it owns what that reaches, e.g. an object or
+     a descriptor. Nothing is written, as for [`ShouldTransferOwnership]. A scalar carries the
+     attribute for callers, not the reference to it: the address of a formal is not one of the
+     caller's values. *)
+  let transfer_to_receiver kind actual astate =
+    let carrier =
+      match kind with
+      | `Scalar ->
+          Memory.find_edge_opt actual Dereference astate |> Option.map ~f:fst
+      | `Object ->
+          Some actual
+    in
+    Option.value_map carrier ~default:astate ~f:(fun carrier ->
+        PulseOperations.transfer_ownership_to_receiver reason hist carrier astate )
+  in
+  (* a [std::variant] that outlives the call and is built from an owner owns what it reaches *)
+  let transfer_to_constructed_variant args astate =
+    match callee_pname_opt with
+    | Some callee_pname when not (Lazy.force receiver_is_local_object) ->
+        variant_owner_source callee_pname args
+        |> Option.value_map ~default:astate ~f:(fun (source, kind) ->
+            transfer_to_receiver kind source astate )
+    | _ ->
+        astate
   in
   let havoc_actual_if_ptr ~index ((actual, _), actual_typ) formal_opt astate =
     let fold_on_reachable_from_arg astate f =
@@ -479,6 +622,10 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
               astate
         in
         fold_on_reachable_from_arg astate AddressAttributes.remove_allocation_attr
+    | `ShouldTransferToContainer ->
+        (* a container that outlives the call stored a copy of the pointer or integer behind the
+           reference *)
+        transfer_to_receiver `Scalar actual astate
     | `ShouldHavoc ->
         is_pure := false ;
         (* this will deallocate anything reachable from the [actual] and havoc the values pointed to
@@ -663,11 +810,12 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     callee_pname_opt ;
   let++ astate =
     ( match (actuals, formals_opt) with
-      | actual_typ :: _, _ when Option.exists callee_pname_opt ~f:Procname.is_constructor ->
+      | actual_typ :: args, _ when Option.exists callee_pname_opt ~f:Procname.is_constructor ->
           (* when the callee is an unknown constructor, havoc the first arg (the constructed object)
          only *)
           let formal_opt = Option.bind formals_opt ~f:List.hd in
           havoc_actual_if_ptr ~index:0 actual_typ formal_opt astate
+          |> transfer_to_constructed_variant args
       | _, None ->
           havoc_actuals_without_typ_info astate
       | _, Some formals -> (
