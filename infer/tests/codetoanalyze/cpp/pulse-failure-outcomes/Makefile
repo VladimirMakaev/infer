@@ -18,6 +18,7 @@ INFER_OPTIONS = \
   --pulse-model-return-nullable-list 'mr::VulkanContextProvider::rhi$$' \
   --pulse-model-return-nullable-list 'DesktopView::GetPanelAppHost$$' \
   --pulse-model-return-nullable-list 'headerLookup$$' \
+  --pulse-model-return-nullable-list 'Graph::findNode$$' \
   --pulse-model-abort 'assertions::AssertHandler::handleAssert'
 INFERPRINT_OPTIONS = \
   --issues-tests-fields file,procedure,line_offset,bug_type,bucket,severity,bug_trace,taint_extra,transitive_callees_extra,autofix \

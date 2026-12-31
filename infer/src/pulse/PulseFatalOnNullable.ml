@@ -50,13 +50,28 @@ let nullable_returns origins =
     origins
 
 
+(* fmt reports a malformed format string through a [[noreturn]] function compiled into the
+   library, so only its declaration is visible and the engine stops the path there as a crash.
+   For this rule it is not the crash: it throws [fmt::format_error], or aborts when exceptions are
+   off, and what decides it is the format string, never a value the rule tracks. Blaming a null
+   for it is wrong on every branch that formats a message; a real check on the same branch is the
+   crash to name instead. These are the two names fmt has used; its versioned inline namespace
+   ([fmt::v11::]) is not part of a procedure's name. *)
+let is_format_error_reporter callee =
+  match QualifiedCppName.to_list (Procname.get_qualifiers callee) with
+  | ["fmt"; "report_error"] | ["fmt"; "detail"; "throw_format_error"] ->
+      true
+  | _ ->
+      false
+
+
 (* fatal exits as (state, where it ended, what ended it, what was null when it did). An inline
    record cannot escape its constructor, so the fields are taken apart here. *)
 let fatal_exits_of posts =
   List.filter_map posts ~f:(fun (exec_state, _path) ->
       match (exec_state : ExecutionDomain.t) with
       | Stopped (ExitProgram {astate; exit= {kind= Fatal; location; fatal_callee; failure_origins}})
-        ->
+        when not (Option.exists fatal_callee ~f:is_format_error_reporter) ->
           Some (astate, location, fatal_callee, nullable_returns failure_origins)
       | _ ->
           None )

@@ -16,8 +16,9 @@
 // without that flag sees only the two NULLPTR_DEREFERENCE controls.
 //
 // The ninth keeps its FN_ marker and its reason is recorded at the function itself. A second FN_
-// is the priced cost of the handled-branch clause, recorded the same way. A silence in this file
-// is either a named _ok case or one of those two FN_s, never an unexplained gap.
+// is the priced cost of the handled-branch clause, and a third the cost of not reading fmt's
+// error reporter as a crash, each recorded the same way. A silence in this file is either a named
+// _ok case or one of those FN_s, never an unexplained gap.
 //
 // Nullable returns come from --pulse-model-return-nullable-list in the Makefile, which is how the
 // generated list will supply them. Both listed functions are reductions of real crashes:
@@ -26,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <stdexcept>
 #include <utility>
 
 #include "fatal_on_nullable_callee.h"
@@ -399,6 +401,95 @@ int shared_fatal_site_ok(mr::VulkanContextProvider* p, int mode) {
     ::applog::logFatal("unusable");
   }
   return rhi->x;
+}
+
+// --- fmt's format-error reporter is not a crash -------------------------------------------------
+// fmt reports a malformed format string through a [[noreturn]] function compiled into the
+// library, so only its declaration is visible here, and a declared [[noreturn]] reads as a
+// crash. It is not the crash a null decides: it throws fmt::format_error, or aborts when
+// exceptions are off, and what decides it is the format string. A null branch that formats was
+// blamed for it whenever nothing on that branch returned -- typically an "OrThrow" or "Enforce"
+// accessor. Both of fmt's spellings are here, inside and outside its versioned inline namespace.
+struct Node {
+  int id;
+};
+struct Graph {
+  Node* findNode(int id); // listed nullable in the Makefile
+};
+
+namespace fmt {
+inline namespace v11 {
+[[noreturn]] void report_error(const char* message);
+inline const char* format(const char* spec, int) {
+  if (fmtlike::parse_spec(spec) < 0) {
+    report_error("invalid format string");
+  }
+  return spec;
+}
+} // namespace v11
+namespace detail {
+[[noreturn]] void throw_format_error(const char* message);
+inline const char* vformat(const char* spec) {
+  if (fmtlike::parse_spec(spec) < 0) {
+    throw_format_error("invalid format string");
+  }
+  return spec;
+}
+} // namespace detail
+} // namespace fmt
+
+int get_node_enforce_ok(Graph& g, int id) {
+  Node* node = g.findNode(id);
+  if (node == nullptr) {
+    throw std::runtime_error(fmt::format("no node {}", id));
+  }
+  return node->id;
+}
+
+// The older spelling, on a branch that exits instead of throwing: whatever ends the branch, the
+// reporter is not what the null decided.
+int get_node_or_exit_ok(Graph& g, int id) {
+  Node* node = g.findNode(id);
+  if (node == nullptr) {
+    fmt::detail::vformat("no node");
+    exit(1);
+  }
+  return node->id;
+}
+
+// A real crash on the branch still reports, and it is the frame the report names.
+[[noreturn]] void dispatchFatal(const char* msg);
+int get_or_die_bad(Graph& g, int id) {
+  Node* node = g.findNode(id);
+  if (node == nullptr) {
+    dispatchFatal(fmt::format("no node {}", id));
+  }
+  return node->id;
+}
+
+// A throw on the branch hides no crash beside it, here one inside a helper.
+inline void die_no_node() { ::applog::logFatal("no node and no fallback"); }
+int throw_or_die_in_helper_bad(Graph& g, int id) {
+  Node* node = g.findNode(id);
+  if (node == nullptr) {
+    if (canRecover()) {
+      throw std::runtime_error(fmt::format("no node {}", id));
+    }
+    die_no_node();
+  }
+  return node->id;
+}
+
+// The cost. The function is noexcept, so the throw does end the program, and the reporter was
+// the only crash that said so, for the wrong reason. The same body without fmt was never
+// reported: seeing the real one needs the function's exception specification, which the capture
+// does not record.
+int FN_noexcept_format_throw_bad(Graph& g, int id) noexcept {
+  Node* node = g.findNode(id);
+  if (node == nullptr) {
+    throw std::runtime_error(fmt::format("no node {}", id));
+  }
+  return node->id;
 }
 
 // --- the failing call is in a CALLEE, so the callee is where it is reported -------------------
