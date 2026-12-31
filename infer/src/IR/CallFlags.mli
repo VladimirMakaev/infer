@@ -11,6 +11,18 @@
 open! IStd
 module F = Format
 
+(** The deallocation function of a C++ delete-expression, as the clang frontend found it on the
+    declarations of the destroyed type and of its bases *)
+type deallocation =
+  | UnknownDeallocation
+      (** not a delete-expression, or the declarations do not tell: an incomplete class, or a
+          virtual destructor that lets the dynamic type select the function *)
+  | GlobalDeallocation  (** the global function, which releases the storage of the object *)
+  | ClassDeallocation
+      (** a class-specific [operator delete] (or [operator delete[]] for an array), which may keep
+          the storage *)
+[@@deriving compare, equal, hash, normalize]
+
 (** Flags for a procedure call *)
 type t =
   { cf_assign_last_arg: bool
@@ -34,6 +46,9 @@ type t =
         (** true if the compiler evaluates this call, as in the operand of a C++ [ConstantExpr] such
             as an immediate invocation of a [consteval] function: the program compiled, so the call
             returned normally *)
+  ; cf_deallocation: deallocation
+        (** on the builtin call of a C++ delete-expression, the deallocation function that the clang
+            frontend found the expression to call *)
   ; cf_caller_ret_annots: Annot.Item.t
         (** annotations the caller has decided about the return value of this specific call,
             independent of any annotations on the callee's procdesc. Populated by frontends that

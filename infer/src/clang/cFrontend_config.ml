@@ -115,6 +115,13 @@ let enum_map = ref ClangPointers.Map.empty
 
 let polymorphic_records = ref ClangPointers.Map.empty
 
+type deallocation_facts =
+  {declares_delete: bool; declares_array_delete: bool; has_virtual_destructor: bool}
+
+let deallocation_facts = ref ClangPointers.Map.empty
+
+let records_with_bases = ref Typ.Name.Map.empty
+
 let global_translation_unit_decls : Clang_ast_t.decl list ref = ref []
 
 let log_out = ref Format.std_formatter
@@ -128,6 +135,8 @@ let procedures_failed = ref 0
 let reset_global_state () =
   enum_map := ClangPointers.Map.empty ;
   polymorphic_records := ClangPointers.Map.empty ;
+  deallocation_facts := ClangPointers.Map.empty ;
+  records_with_bases := Typ.Name.Map.empty ;
   global_translation_unit_decls := [] ;
   log_out := Format.std_formatter ;
   sil_types_map := Clang_ast_extend.TypePointerMap.empty ;

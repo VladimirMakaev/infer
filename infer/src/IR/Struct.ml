@@ -275,6 +275,8 @@ let get_field_type_and_annotation ~lookup field_name_to_lookup typ =
 
 let is_dummy {dummy} = dummy
 
+let is_fields_only {dummy; fields} = dummy && not (List.is_empty fields)
+
 let get_source_file {source_file} = source_file
 
 (* is [lhs] included in [rhs] when both are sorted and deduped *)
@@ -417,11 +419,14 @@ let merge typename ~newer ~current =
   | ObjcClass _
   | ObjcProtocol _
   | SwiftClass _
-  | CppClass _
   | ObjcBlock _
   | CFunction _
   | SwiftClosure _ ->
       if not (is_dummy newer) then newer else current
+  | CppClass _ ->
+      (* a dummy listing fields says more than one for a mere declaration *)
+      if (not (is_dummy newer)) || (is_fields_only newer && is_dummy current) then newer
+      else current
   | JavaClass _ when is_dummy newer ->
       current
   | JavaClass _ when is_dummy current ->

@@ -447,6 +447,90 @@ let get_record_definition decl =
       decl
 
 
+(* The records of the bases may be missing from the type environment, e.g. when their header is not
+   translated, but their declarations are in the AST. Each class is visited once per translation
+   unit. *)
+let rec deallocation_facts decl : CFrontend_config.deallocation_facts option =
+  let open Clang_ast_t in
+  let decl = get_record_definition decl in
+  let key = (Clang_ast_proj.get_decl_tuple decl).di_pointer in
+  let remember facts =
+    CFrontend_config.deallocation_facts :=
+      ClangPointers.Map.add key facts !CFrontend_config.deallocation_facts
+  in
+  match ClangPointers.Map.find_opt key !CFrontend_config.deallocation_facts with
+  | Some facts ->
+      facts
+  | None ->
+      (* a class is never its own base; this only guards against a malformed AST *)
+      remember None ;
+      (* A member template is never a usual deallocation function, and [::delete] does not look in
+         the class anyway. A using-declaration names the declaration of a base, read with the
+         base. *)
+      let declares name member =
+        match member with
+        | CXXMethodDecl (_, {ni_name}, _, _, _) ->
+            String.equal ni_name name
+        | _ ->
+            false
+      in
+      let is_virtual_destructor member =
+        match member with
+        | CXXDestructorDecl _ ->
+            CMethodProperties.is_cpp_virtual member
+        | _ ->
+            false
+      in
+      let facts =
+        match decl with
+        | CXXRecordDecl (_, _, _, members, _, _, record_info, class_info)
+        | ClassTemplateSpecializationDecl (_, _, _, members, _, _, record_info, class_info, _, _, _)
+          when record_info.rdi_is_complete_definition && not record_info.rdi_is_dependent_type ->
+            List.fold
+              (class_info.xrdi_bases @ class_info.xrdi_vbases)
+              ~init:
+                (Some
+                   { CFrontend_config.declares_delete=
+                       List.exists members ~f:(declares "operator delete")
+                   ; declares_array_delete= List.exists members ~f:(declares "operator delete[]")
+                   ; has_virtual_destructor= List.exists members ~f:is_virtual_destructor } )
+              ~f:(fun (acc : CFrontend_config.deallocation_facts option) base ->
+                match
+                  (acc, Option.bind (CAst_utils.get_decl_from_typ_ptr base) ~f:deallocation_facts)
+                with
+                | Some acc, Some base ->
+                    Some
+                      { CFrontend_config.declares_delete= acc.declares_delete || base.declares_delete
+                      ; declares_array_delete=
+                          acc.declares_array_delete || base.declares_array_delete
+                      ; has_virtual_destructor=
+                          acc.has_virtual_destructor || base.has_virtual_destructor }
+                | _ ->
+                    None )
+        | _ ->
+            None
+      in
+      remember facts ;
+      facts
+
+
+(* A class-specific deallocation function may keep the storage. A virtual destructor lets the
+   dynamic type select the function of a scalar delete; it does not select that of an array
+   delete. *)
+let deallocation_of_destroyed_class ~is_array decl : CallFlags.deallocation =
+  match deallocation_facts decl with
+  | None ->
+      UnknownDeallocation
+  | Some {declares_array_delete} when is_array ->
+      if declares_array_delete then ClassDeallocation else GlobalDeallocation
+  | Some {declares_delete= true} ->
+      ClassDeallocation
+  | Some {has_virtual_destructor= true} ->
+      UnknownDeallocation
+  | Some _ ->
+      GlobalDeallocation
+
+
 let mk_objc_method class_typename method_name method_kind parameters =
   Procname.ObjC_Cpp
     (Procname.ObjC_Cpp.make class_typename method_name method_kind Typ.NoTemplate parameters)
@@ -988,6 +1072,9 @@ and add_record tenv decl_info definition_decl record_decl_info ?cxx_record_decl_
           sil_typename
         |> ignore ;
         CAst_utils.update_sil_types_map type_ptr sil_desc ;
+        if not (List.is_empty supers) then
+          CFrontend_config.records_with_bases :=
+            Typ.Name.Map.add sil_typename definition_decl !CFrontend_config.records_with_bases ;
         sil_desc )
       else (
         (* There is no definition for that struct in whole translation unit.
@@ -1008,6 +1095,39 @@ and get_record_struct_type tenv definition_decl : Typ.desc =
       add_record tenv decl_info definition_decl record_decl_info ~cxx_record_decl_info type_ptr
   | _ ->
       assert false
+
+
+(* The fields of a record include those of its bases, named by the bases, but the records of the
+   bases reach the type environment only if translated code names their types. A base record added
+   here lists its fields only and is a [dummy], which readers of methods and class information take
+   as missing. It is not cached as the type of its declaration, so that translated code naming the
+   type replaces it with the full record. *)
+let add_base_records tenv name =
+  let open Clang_ast_t in
+  let visited = ref Typ.Name.Set.empty in
+  let rec add_bases decl =
+    List.iter (get_superclass_decls decl) ~f:(fun base_decl ->
+        let base_decl = get_record_definition base_decl in
+        let base_name = get_record_typename ~tenv base_decl in
+        let is_translatable =
+          match base_decl with
+          | CXXRecordDecl (_, _, _, _, _, _, info, _)
+          | ClassTemplateSpecializationDecl (_, _, _, _, _, _, info, _, _, _, _) ->
+              info.rdi_is_complete_definition && not info.rdi_is_dependent_type
+          | _ ->
+              false
+        in
+        if is_translatable && not (Typ.Name.Set.mem base_name !visited) then (
+          visited := Typ.Name.Set.add base_name !visited ;
+          if Option.is_none (Tenv.lookup tenv base_name) then
+            Tenv.mk_struct tenv ~dummy:true
+              ~fields:(get_struct_fields tenv base_decl)
+              ~supers:(get_superclass_list_cpp tenv base_decl)
+              base_name
+            |> ignore ;
+          add_bases base_decl ) )
+  in
+  Typ.Name.Map.find_opt name !CFrontend_config.records_with_bases |> Option.iter ~f:add_bases
 
 
 let method_signature_body_of_decl =

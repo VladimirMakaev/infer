@@ -30,14 +30,32 @@ let mul_overflow = binop_overflow_common (Mult None)
 
 let sub_overflow = binop_overflow_common (MinusA None)
 
+(* the frontend tells it on each delete-expression from the declarations of the destroyed type, else
+   [free_or_delete] reads the records of the type environment *)
+let delete_may_keep_storage {call_flags} =
+  match call_flags.CallFlags.cf_deallocation with
+  | GlobalDeallocation ->
+      Some false
+  | ClassDeallocation ->
+      Some true
+  | UnknownDeallocation ->
+      None
+
+
 let delete deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDelete deleted_arg model_data astate
+ fun model_data astate ->
+  Basic.free_or_delete
+    ?may_keep_storage:(delete_may_keep_storage model_data)
+    `Delete CppDelete deleted_arg model_data astate
 
 
 (* NOTE: [new\[\]] is not yet modelled as allocating an array of objects hence why this model
    deletes only the root address *)
 let delete_array deleted_arg : model =
- fun model_data astate -> Basic.free_or_delete `Delete CppDeleteArray deleted_arg model_data astate
+ fun model_data astate ->
+  Basic.free_or_delete
+    ?may_keep_storage:(delete_may_keep_storage model_data)
+    `Delete CppDeleteArray deleted_arg model_data astate
 
 
 (** Whether [callee_procname], a copy or move constructor, moves from [source]: as its captured

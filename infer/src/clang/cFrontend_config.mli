@@ -114,6 +114,20 @@ val polymorphic_records : bool option ClangPointers.Map.t ref
 (** Map from the pointers of record definitions to whether each is polymorphic, [None] when that is
     unknown *)
 
+(** what a class and its bases declare that selects the deallocation function of a delete *)
+type deallocation_facts =
+  { declares_delete: bool  (** an [operator delete] *)
+  ; declares_array_delete: bool  (** an [operator delete[]] *)
+  ; has_virtual_destructor: bool }
+
+val deallocation_facts : deallocation_facts option ClangPointers.Map.t ref
+(** Map from the pointers of record definitions to their [deallocation_facts], [None] when a
+    definition in the chain is missing *)
+
+val records_with_bases : Clang_ast_t.decl Typ.Name.Map.t ref
+(** Map from the names of the C++ records with bases added to the type environment to their
+    definitions *)
+
 val global_translation_unit_decls : Clang_ast_t.decl list ref
 
 val sil_types_map : Typ.desc Clang_ast_extend.TypePointerMap.t ref

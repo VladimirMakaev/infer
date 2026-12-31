@@ -7,7 +7,7 @@ digraph cfg {
 "deleteInt#11507157942721721842.63c462d9916f225a_2" [label="2: Exit deleteInt \n  " color=yellow style=filled]
 	
 
-"deleteInt#11507157942721721842.63c462d9916f225a_3" [label="3:  Call delete \n   n$0=*&x:int* [line 14, column 33]\n  n$1=_fun___delete(n$0:int*) [line 14, column 26]\n " shape="box"]
+"deleteInt#11507157942721721842.63c462d9916f225a_3" [label="3:  Call delete \n   n$0=*&x:int* [line 14, column 33]\n  n$1=_fun___delete(n$0:int*) global_deallocation [line 14, column 26]\n " shape="box"]
 	
 
 	 "deleteInt#11507157942721721842.63c462d9916f225a_3" -> "deleteInt#11507157942721721842.63c462d9916f225a_2" ;
@@ -18,7 +18,7 @@ digraph cfg {
 "deleteX#8359832236310221055.8e97d527465f9865_2" [label="2: Exit deleteX \n  " color=yellow style=filled]
 	
 
-"deleteX#8359832236310221055.8e97d527465f9865_3" [label="3:  Call delete \n   n$0=*&x:X* [line 12, column 29]\n  n$1=_fun___delete(n$0:X*) [line 12, column 22]\n " shape="box"]
+"deleteX#8359832236310221055.8e97d527465f9865_3" [label="3:  Call delete \n   n$0=*&x:X* [line 12, column 29]\n  n$1=_fun___delete(n$0:X*) global_deallocation [line 12, column 22]\n " shape="box"]
 	
 
 	 "deleteX#8359832236310221055.8e97d527465f9865_3" -> "deleteX#8359832236310221055.8e97d527465f9865_2" ;

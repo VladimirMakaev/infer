@@ -39,6 +39,14 @@ val get_record_typename : ?tenv:Tenv.t -> Clang_ast_t.decl -> Typ.Name.t
 val get_record_definition : Clang_ast_t.decl -> Clang_ast_t.decl
 (** returns the available record definition, or the input declaration if it is unavailable *)
 
+val add_base_records : Tenv.t -> Typ.Name.t -> unit
+(** adds the missing records of the bases of the C++ record of this name, with their fields only,
+    for translated code that writes the record's fields, the bases' included, by its field list *)
+
+val deallocation_of_destroyed_class : is_array:bool -> Clang_ast_t.decl -> CallFlags.deallocation
+(** the deallocation function of a delete-expression whose destroyed type is this class, from the
+    declarations of the class and of its bases *)
+
 val add_types_from_decl_to_tenv : Tenv.t -> Clang_ast_t.decl -> Typ.desc
 
 val add_predefined_types : Tenv.t -> unit

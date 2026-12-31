@@ -22,7 +22,7 @@ digraph cfg {
 "test#18241244337164948030.afc14f193ad97442_2" [label="2: Exit test \n  " color=yellow style=filled]
 	
 
-"test#18241244337164948030.afc14f193ad97442_3" [label="3:  Call delete \n   n$0=*&i:int* [line 12, column 10]\n  n$1=_fun___delete(n$0:int*) [line 12, column 3]\n " shape="box"]
+"test#18241244337164948030.afc14f193ad97442_3" [label="3:  Call delete \n   n$0=*&i:int* [line 12, column 10]\n  n$1=_fun___delete(n$0:int*) global_deallocation [line 12, column 3]\n " shape="box"]
 	
 
 	 "test#18241244337164948030.afc14f193ad97442_3" -> "test#18241244337164948030.afc14f193ad97442_2" ;

@@ -531,7 +531,7 @@ module Basic = struct
         true
 
 
-  let free_or_delete operation invalidation
+  let free_or_delete ?may_keep_storage operation invalidation
       ({FuncArg.arg_payload= deleted_access_path} as deleted_arg) : model =
    fun ({path; location} as model_data) astate non_disj ->
     let ((deleted_addr, deleted_hist) as deleted_access) =
@@ -562,8 +562,12 @@ module Basic = struct
         match operation with
         | `Free ->
             false
-        | `Delete ->
-            delete_may_keep_storage model_data.analysis_data.tenv deleted_arg.FuncArg.typ
+        | `Delete -> (
+          match may_keep_storage with
+          | Some may_keep_storage ->
+              may_keep_storage
+          | None ->
+              delete_may_keep_storage model_data.analysis_data.tenv deleted_arg.FuncArg.typ )
       in
       ( List.concat_map astates ~f:(fun exec_state_result ->
             let<*> exec_state = exec_state_result in

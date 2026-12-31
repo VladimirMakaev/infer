@@ -118,6 +118,11 @@ val get_field_type_and_annotation :
 val merge : Typ.Name.t -> newer:t -> current:t -> t
 (** best effort directed merge of two structs for the same typename *)
 
+val is_fields_only : t -> bool
+(** a [dummy] that lists fields: the clang frontend adds one for a base of a record whose fields it
+    writes through the record's field list when no translated code names the base's type. Readers of
+    methods and class information take it as missing. *)
+
 val is_not_java_interface : t -> bool
 (** check that a struct either defines a non-java type, or a non-java-interface type (abstract or
     normal class) *)

@@ -1179,6 +1179,8 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
                   Typ.Name.pp tn
             | Tstruct tn ->
                 let visited = Typ.Name.Set.add tn visited in
+                (* the fields written below include the bases', named by the bases *)
+                CType_decl.add_base_records tenv tn ;
                 let field_exp_typs =
                   match Tenv.lookup tenv tn with
                   | Some {fields} ->
@@ -4008,6 +4010,14 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let context = trans_state.context in
     let tenv = context.tenv in
     let tname = match init_expr_typ.Typ.desc with Tstruct tname -> tname | _ -> assert false in
+    (* the fields below include the bases', named by the bases *)
+    CType_decl.add_base_records tenv tname ;
+    (* A record listing only fields is not the layout of the base's type: it may come from another
+       specialization of the same name. Translating the base's initializer would also name the
+       base's type and so build its record under that name. *)
+    let has_base_record super =
+      Tenv.lookup tenv super |> Option.exists ~f:(fun s -> not (Struct.is_fields_only s))
+    in
     let field_exps, supers =
       match Tenv.lookup tenv tname with
       | Some {fields; supers} ->
@@ -4046,7 +4056,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
           if Int.equal (List.length field_exps) (List.length stmts) then
             (* There is no fields left to initialize. *)
             []
-          else if Option.is_none (Tenv.lookup tenv super) then
+          else if not (has_base_record super) then
             (* If there is no information of the super type in tenv, give up the translation. This
                can happen when the super class is declared in a deep header chain. *)
             []
@@ -4059,7 +4069,7 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         res_super @ List.map2_exn field_exps stmts ~f:init_field
     | (_ :: _ :: _ as supers), stmts
       when Int.equal (List.length stmts) (List.length supers + List.length own_field_exps)
-           && List.for_all supers ~f:(fun super -> Option.is_some (Tenv.lookup tenv super)) ->
+           && List.for_all supers ~f:has_base_record ->
         (* Aggregate initializers name direct bases before fields. Translating the bases as
            independent statements loses their destination and can leave disconnected CFG nodes
            when a base initializer materializes a lambda. Return each initializer's controls for
@@ -5697,13 +5707,29 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     let trans_state_param = {trans_state_pri with succ_nodes= []; var_exp_typ= None} in
     let result_trans_param = instruction trans_state_param param in
     let ret_id_typ, call_return = mk_fresh_void_return () in
+    (* decided here on the declarations of the destroyed class: the records of its bases may be
+       missing from the type environment, and a record is shared by the types that get its name *)
+    let cf_deallocation : CallFlags.deallocation =
+      match
+        CAst_utils.get_desugared_type delete_expr_info.Clang_ast_t.xdei_destroyed_type.qt_type_ptr
+      with
+      | Some (Clang_ast_t.RecordType (_, decl_ptr)) ->
+          CAst_utils.get_decl decl_ptr
+          |> Option.value_map ~default:CallFlags.UnknownDeallocation
+               ~f:(CType_decl.deallocation_of_destroyed_class ~is_array)
+      | Some (Clang_ast_t.BuiltinType (_, `Void)) | None ->
+          UnknownDeallocation
+      | Some _ ->
+          (* only a class can declare its own deallocation function *)
+          GlobalDeallocation
+    in
     let call_instr =
       Sil.Call
         ( ret_id_typ
         , Exp.Const (Const.Cfun fname)
         , [result_trans_param.return]
         , sil_loc
-        , CallFlags.default )
+        , {CallFlags.default with cf_deallocation} )
     in
     let call_res_trans = mk_trans_result call_return {empty_control with instrs= [call_instr]} in
     let all_res_trans =

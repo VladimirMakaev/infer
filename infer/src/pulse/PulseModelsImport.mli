@@ -155,7 +155,14 @@ module Basic : sig
 
   val id_first_arg : desc:string -> AbstractValue.t * ValueHistory.t -> model_no_non_disj
 
-  val free_or_delete : [< `Delete | `Free] -> Invalidation.t -> ValueOrigin.t FuncArg.t -> model
+  val free_or_delete :
+       ?may_keep_storage:bool
+    -> [< `Delete | `Free]
+    -> Invalidation.t
+    -> ValueOrigin.t FuncArg.t
+    -> model
+  (** [may_keep_storage] decides whether a [`Delete] may keep the storage of the object for a new
+      one, instead of the records of its class and of its bases in the type environment *)
 
   val begin_cpp_lifetime_in_storage : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t
 
