@@ -783,6 +783,43 @@ module IntraDomElt = struct
       copy_map
 
 
+  (* the intermediate copies, with only the components [get_copied] reads to decide whether an
+     intermediate is reported; nothing at all when there is no such copy *)
+  let restrict_to_intermediates
+      { copy_map
+      ; captured
+      ; loads
+      ; stores
+      ; passed_to
+      ; escaped_copies
+      ; reached_end
+      ; shared_intermediates
+      ; intermediates_with_moved_source
+      ; _ } =
+    let copy_map =
+      CopyMap.filter
+        (fun CopyVar.{copied_into} _ ->
+          match (copied_into : Attribute.CopiedInto.t) with
+          | IntoIntermediate _ ->
+              true
+          | IntoVar _ | IntoField _ ->
+              false )
+        copy_map
+    in
+    if CopyMap.is_empty copy_map then bottom
+    else
+      { bottom with
+        copy_map
+      ; captured
+      ; loads
+      ; stores
+      ; passed_to
+      ; escaped_copies
+      ; reached_end
+      ; shared_intermediates
+      ; intermediates_with_moved_source }
+
+
   (* The order of evaluation of the arguments of a call is unspecified, so a variable that is copied
      into an intermediate for one argument and also used by another argument cannot be moved. *)
   let mark_intermediates_with_shared_source actuals astate ({copy_map} as astate_n) =
@@ -1139,6 +1176,8 @@ module IntraDom = struct
 
   let has_intermediate_copies = get ~default:false IntraDomElt.has_intermediate_copies
 
+  let restrict_to_intermediates = map IntraDomElt.restrict_to_intermediates
+
   let mark_intermediates_with_shared_source actuals astate =
     map (IntraDomElt.mark_intermediates_with_shared_source actuals astate)
 
@@ -1291,37 +1330,59 @@ type t =
   { intra: IntraDom.t
   ; inter: InterDom.t
   ; has_dropped_disjuncts: AbstractDomain.BooleanOr.t
-  ; astate: OverApproxDomain.t }
+  ; astate: OverApproxDomain.t
+  ; exited_intermediates: IntraDom.t
+        (** [intra] where every remaining path exited, restricted to intermediate copies: see
+            [remember_exited_intermediates] *) }
 [@@deriving abstract_domain]
 
 let pp_with_kind pp_kind fmt
-    ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"]) =
-  F.fprintf fmt "@[over-approx: %a@\n%a,@ %a%s@]"
+    ({intra; inter; has_dropped_disjuncts; astate; exited_intermediates}
+     [@warning "missing-record-field-pattern"] ) =
+  F.fprintf fmt "@[over-approx: %a@\n%a,@ %a%s%a@]"
     (OverApproxDomain.pp_with_kind pp_kind)
     astate IntraDom.pp intra InterDom.pp inter
     (if has_dropped_disjuncts then " (some disjuncts dropped)" else "")
+    (fun fmt exited ->
+      if not (IntraDom.is_bottom exited) then
+        F.fprintf fmt "@\n@[exited intermediates: %a@]" IntraDom.pp exited )
+    exited_intermediates
 
 
 let pp fmt non_disj = pp_with_kind TEXT fmt non_disj
 
+(* [exited_intermediates] takes no part in the order: it is kept for reporting only, so it must not
+   decide when the analysis has converged. Where that leaves it short of a fixpoint it is smaller,
+   which can only cost a report. *)
+let leq ~lhs ~rhs = leq ~lhs ~rhs:{rhs with exited_intermediates= lhs.exited_intermediates}
+
 let bottom =
-  {intra= IntraDom.bottom; inter= InterDom.bottom; has_dropped_disjuncts= false; astate= Bottom}
+  { intra= IntraDom.bottom
+  ; inter= InterDom.bottom
+  ; has_dropped_disjuncts= false
+  ; astate= Bottom
+  ; exited_intermediates= IntraDom.bottom }
 
 
 let is_bottom
-    ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"]) =
+    ({intra; inter; has_dropped_disjuncts; astate; exited_intermediates}
+     [@warning "missing-record-field-pattern"] ) =
   IntraDom.is_bottom intra && InterDom.is_bottom inter
   && AbstractDomain.BooleanOr.is_bottom has_dropped_disjuncts
   && OverApproxDomain.is_bottom astate
+  && IntraDom.is_bottom exited_intermediates
 
 
 let top =
   { intra= IntraDom.top
   ; inter= InterDom.top
   ; has_dropped_disjuncts= true
-  ; astate= OverApproxDomain.top }
+  ; astate= OverApproxDomain.top
+  ; exited_intermediates= IntraDom.top }
 
 
+(* [exited_intermediates] is left out: it is kept for reporting and must not change what the
+   analysis reads from a state *)
 let is_top ({intra; inter; has_dropped_disjuncts; astate} [@warning "missing-record-field-pattern"])
     =
   IntraDom.is_top intra && InterDom.is_top inter && has_dropped_disjuncts
@@ -1336,6 +1397,20 @@ let bottom_keeping_dropped_disjuncts
 let top_keeping_dropped_disjuncts ({has_dropped_disjuncts} [@warning "missing-record-field-pattern"])
     =
   {top with has_dropped_disjuncts}
+
+
+let remember_exited_intermediates ~from:{intra; exited_intermediates; _} non_disj =
+  let kept_aside = IntraDom.restrict_to_intermediates intra in
+  let exited_intermediates =
+    if IntraDom.is_bottom kept_aside then exited_intermediates
+    else IntraDom.join exited_intermediates kept_aside
+  in
+  {non_disj with exited_intermediates}
+
+
+let with_exited_intermediates ({intra; exited_intermediates; _} as non_disj) =
+  if IntraDom.is_bottom exited_intermediates then None
+  else Some {non_disj with intra= IntraDom.join intra exited_intermediates}
 
 
 (* faster? *)

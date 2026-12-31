@@ -11,7 +11,7 @@ SRC_REL = ../codetoanalyze/copy_batch_independence
 # leaf constructor have no normal exit -- GraphicsContext's constructor never returns -- and
 # before the fix that silenced the report for the whole procedure. The four runs below capture
 # every combination of those two units and analyse only leaves.cpp: all four must agree.
-INFER_OPTIONS = --developer-mode --pulse-only --pulse-prevent-non-disj-top
+INFER_OPTIONS = --developer-mode --pulse-only
 SOURCES = \
   $(SRC_REL)/leaves.cpp $(SRC_REL)/renderer_base.cpp $(SRC_REL)/context.cpp
 COMBOS = neither base middle both

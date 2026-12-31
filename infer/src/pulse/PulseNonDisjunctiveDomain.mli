@@ -210,6 +210,15 @@ val top_keeping_dropped_disjuncts : t -> t
     after a call to a function that does not return is not a reason to treat that call as unknown
     with [--pulse-force-continue] *)
 
+val remember_exited_intermediates : from:t -> t -> t
+(** [remember_exited_intermediates ~from non_disj] is [non_disj], the state that replaces [from]
+    once every remaining path has exited, keeping aside the intermediate copies [from] holds. They
+    are read only by [with_exited_intermediates], never by the analysis or the summary. *)
+
+val with_exited_intermediates : t -> t option
+(** the state with the intermediate copies kept aside at exits put back, to report them in a
+    procedure that has no normal exit; [None] when nothing was kept aside *)
+
 val add_specialized_direct_callee : Procname.t -> Specialization.Pulse.t -> Location.t -> t -> t
 
 val apply_summary :

@@ -516,6 +516,151 @@ let source_used_after_node node pvar =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
+(** For a copy kept aside where every path exited: can anything that runs after the copy tell the
+    copy from a move? Nothing of this procedure past the stop was analysed, so the answer comes from
+    the shape of the procedure and errs towards "it can". The copy is still reported only if all of
+    these hold, each closing one way a move could be observed:
+
+    - no later instruction names the source ([source_used_after_node]);
+    - no exception handler of this procedure can run after the copy: a handler runs after the call
+      the copy feeds throws, and could see the source, or something whose lifetime the source
+      extended;
+    - the procedure destroys no other object with a non-trivial destructor: those destructors run
+      while a throw unwinds the frame, with the source either still holding a resource or already
+      emptied;
+    - the source's address is never handed out ([source_address_escapes]), so no other name can read
+      it later, in this procedure or anywhere a stored address reaches. *)
+let copy_kept_at_exit_is_unobservable ~copy_node ~copy_tmp ~destroyed ~escapes pvar =
+  let reaches_a_handler () =
+    let rec walk to_visit visited =
+      match to_visit with
+      | [] ->
+          false
+      | n :: rest ->
+          if Procdesc.NodeSet.mem n visited then walk rest visited
+          else if not (List.is_empty (Procdesc.Node.get_exn n)) then true
+          else walk (Procdesc.Node.get_succs n @ rest) (Procdesc.NodeSet.add n visited)
+    in
+    walk [copy_node] Procdesc.NodeSet.empty
+  in
+  let destroys_another_object () =
+    List.exists (Lazy.force destroyed) ~f:(fun destroyed_var ->
+        not
+          (Option.exists destroyed_var ~f:(fun var ->
+               Pvar.equal var pvar || Option.exists copy_tmp ~f:(Pvar.equal var) ) ) )
+  in
+  (not (source_used_after_node copy_node pvar))
+  && (not (reaches_a_handler ()))
+  && (not (destroys_another_object ()))
+  && not (escapes pvar)
+
+
+(** The objects the procedure destroys with a destructor call the compiler injected, i.e. those with
+    a non-trivial destructor; [None] for one whose variable cannot be told. A by-value parameter is
+    a reference in the IR ([res: T&]), so a destructor call on it goes through a loaded value. *)
+let destroyed_by_injected_destructors proc_desc =
+  let loaded_from =
+    Procdesc.fold_instrs proc_desc ~init:Ident.Map.empty ~f:(fun loaded _node (instr : Sil.instr) ->
+        match instr with Load {id; e= Lvar pvar} -> Ident.Map.add id pvar loaded | _ -> loaded )
+  in
+  Procdesc.fold_instrs proc_desc ~init:[] ~f:(fun destroyed _node (instr : Sil.instr) ->
+      match instr with
+      | Call (_, _, (actual, _) :: _, _, {cf_injected_destructor= true}) ->
+          let var =
+            match (actual : Exp.t) with
+            | Lvar pvar ->
+                Some pvar
+            | Var id ->
+                Ident.Map.find_opt id loaded_from
+            | _ ->
+                None
+          in
+          var :: destroyed
+      | _ ->
+          destroyed )
+
+
+let is_shared_ptr_method callee =
+  Option.exists (Procname.get_class_type_name callee) ~f:(fun name ->
+      QualifiedCppName.Match.match_qualifiers Typ.shared_pointer_matcher (Typ.Name.qual_name name) )
+
+
+let is_std_function callee =
+  match QualifiedCppName.to_list (Procname.get_qualifiers callee) with
+  | "std" :: _ ->
+      true
+  | _ ->
+      false
+
+
+(** Does the procedure hand out the address of [pvar], so that a later read could go through another
+    name than [pvar] itself?
+
+    Any instruction that could create such a name counts: storing the address, capturing it, or
+    passing it to a call -- including a method called on the source, which may return a reference
+    into it or store [this], and a copy constructor, which may keep the address of what it copies.
+    The only calls trusted not to are the ones Pulse models for shared pointers, whose constructors
+    and const methods keep no address of their argument or receiver, the standard library's return
+    slots, and destructors. So a source that is not a shared pointer always counts as escaping: its
+    copy constructor is not trusted. *)
+let source_address_escapes proc_desc pvar =
+  (* a parameter passed by value is a reference in the IR ([res: T&]), so the address of the object
+     is the value loaded from it: [n = *&res; *&alias := n] binds a reference *)
+  let address_ids =
+    Procdesc.fold_instrs proc_desc ~init:Ident.Set.empty ~f:(fun ids _node (instr : Sil.instr) ->
+        match instr with
+        | Load {id; e= Lvar loaded; typ} when Pvar.equal loaded pvar && Typ.is_pointer typ ->
+            Ident.Set.add id ids
+        | _ ->
+            ids )
+  in
+  let mentions exp =
+    Exp.program_vars exp |> Sequence.exists ~f:(Pvar.equal pvar)
+    || Exp.free_vars exp |> Sequence.exists ~f:(fun id -> Ident.Set.mem id address_ids)
+  in
+  let hands_out (instr : Sil.instr) =
+    match instr with
+    | Metadata _ | Load _ ->
+        false
+    | Store {e2} ->
+        mentions e2
+    | Prune (cond, _, _, _) ->
+        mentions cond
+    | Call (_, _, _, _, {cf_injected_destructor= true}) ->
+        false
+    | Call (_, Const (Cfun callee), args, _, {cf_assign_last_arg}) -> (
+        let positions =
+          List.filter_mapi args ~f:(fun index (actual, _) ->
+              Option.some_if (mentions actual) index )
+        in
+        match positions with
+        | [] ->
+            false
+        | _ when Procname.is_destructor callee ->
+            false
+        | _ ->
+            let attrs = lazy (IRAttributes.load callee) in
+            let attr f = Option.exists (Lazy.force attrs) ~f in
+            let trusted index =
+              cf_assign_last_arg
+              && Int.equal index (List.length args - 1)
+              && is_std_function callee
+              || is_shared_ptr_method callee
+                 && ( Int.equal index 0
+                      && ( Procname.is_constructor callee
+                         || attr (fun {ProcAttributes.is_cpp_const_member_fun} ->
+                             is_cpp_const_member_fun ) )
+                    || Int.equal index 1
+                       && attr (fun {ProcAttributes.is_cpp_copy_ctor} -> is_cpp_copy_ctor) )
+            in
+            not (List.for_all positions ~f:trusted) )
+    | Call (_, callee, args, _, _) ->
+        mentions callee || List.exists args ~f:(fun (actual, _) -> mentions actual)
+  in
+  Procdesc.fold_instrs proc_desc ~init:false ~f:(fun escapes _node instr ->
+      escapes || hands_out instr )
+
+
 (** Could this instruction write [var], as opposed to only reading it?
 
     Asked of code the analysis never explored, so there is no state to consult and the answer has to
@@ -611,18 +756,56 @@ let scope_has_unexplored_node ~is_node_unexplored ~copied_var node =
   walk (Procdesc.Node.get_succs node) Procdesc.NodeSet.empty
 
 
-let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored ~copy_order
-    ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
+let report_unnecessary_copies ?(intermediates_only = false) ?with_exited ~is_node_unexplored
+    ~copy_order ({InterproceduralAnalysis.proc_desc; tenv} as analysis_data) non_disj_astate =
   let pname = Procdesc.get_proc_name proc_desc in
   let reported = ref [] in
   (* lazy, so a procedure whose copies are all filtered out earlier never walks its instructions *)
   let calls = lazy (calls_with_pvar_actuals proc_desc) in
-  if is_not_implicit_or_copy_ctor_assignment pname then
+  let get_copied astate =
     PulseNonDisjunctiveDomain.get_copied
       ~ref_formals:(Procdesc.get_passed_by_ref_formals proc_desc)
       ~ptr_formals:(Procdesc.get_pointer_formals proc_desc)
       ~ref_captures:(Procdesc.get_captured_by_ref proc_desc)
-      ~copy_order non_disj_astate
+      ~copy_order astate
+  in
+  (* [with_exited] is [non_disj_astate] with the intermediates kept aside at exits put back. The
+     copies it adds are the rescued ones; those [non_disj_astate] has on its own are reported
+     exactly as before. *)
+  let copies_and_rescued =
+    lazy
+      (let kept = get_copied non_disj_astate in
+       match with_exited with
+       | None ->
+           (kept, fun _ _ -> false)
+       | Some with_exited ->
+           let is_kept copied_into location =
+             List.exists kept ~f:(fun (into, _, _, _, loc, _, _) ->
+                 Attribute.CopiedInto.equal into copied_into && Location.equal loc location )
+           in
+           let rescued =
+             get_copied with_exited
+             |> List.filter ~f:(fun (copied_into, _, _, _, location, _, _) ->
+                 not (is_kept copied_into location) )
+           in
+           (kept @ rescued, fun copied_into location -> not (is_kept copied_into location)) )
+  in
+  (* computed once per procedure and once per source, and only for a rescued copy *)
+  let destroyed = lazy (destroyed_by_injected_destructors proc_desc) in
+  let escapes =
+    let memo = ref [] in
+    fun pvar ->
+      match List.Assoc.find !memo pvar ~equal:Pvar.equal with
+      | Some escapes ->
+          escapes
+      | None ->
+          let escapes = source_address_escapes proc_desc pvar in
+          memo := (pvar, escapes) :: !memo ;
+          escapes
+  in
+  if is_not_implicit_or_copy_ctor_assignment pname then
+    let copies, is_rescued = Lazy.force copies_and_rescued in
+    copies
     |> List.filter ~f:(fun (copied_into, _, _, node, _, _, _) ->
         (* Only where the analysis abandoned states. A branch it refuted is not a gap: it proved
            that code cannot run, which is a sound gain in precision and must not cost a report --
@@ -646,19 +829,23 @@ let report_unnecessary_copies ?(intermediates_only = false) ~is_node_unexplored 
                whole files of good reports. Not being able to show the region is dangerous is not
                evidence that it is. *)
             true )
-    |> List.filter ~f:(fun (copied_into, _, source_opt, node, _, _, _) ->
+    |> List.filter ~f:(fun (copied_into, _, source_opt, node, location, _, _) ->
         (not intermediates_only)
         ||
         match ((copied_into : Attribute.CopiedInto.t), source_opt) with
-        | IntoIntermediate _, Some (DecompilerExpr.PVar pvar, _) ->
+        | IntoIntermediate {copied_var}, Some (DecompilerExpr.PVar pvar, _) ->
             (* the intermediate itself cannot be modified later -- it dies with the full
                   expression -- but the advice to move is only sound if the source is not read
                   again, and here the analysis never got as far as finding out *)
-            not (source_used_after_node node pvar)
+            if is_rescued copied_into location then
+              copy_kept_at_exit_is_unobservable ~copy_node:node ~copy_tmp:(Var.get_pvar copied_var)
+                ~destroyed ~escapes pvar
+            else not (source_used_after_node node pvar)
         | IntoIntermediate _, _ ->
             (* no program variable to check: the source is a temporary or a return value,
-                  which nothing later can name *)
-            true
+                  which nothing later can name. A copy kept aside at an exit is not reported
+                  without a source to check. *)
+            not (is_rescued copied_into location)
         | (IntoVar _ | IntoField _), _ ->
             false )
     |> List.iter
@@ -3023,9 +3210,12 @@ module PulseTransferFunctions = struct
             false )
     then
       (* exiting disjuncts do not reach the next join, so they must not contribute to it *)
-      if Config.pulse_non_disj_bottom_after_exit then
-        NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
-      else NonDisjDomain.top_keeping_dropped_disjuncts non_disj
+      ( if Config.pulse_non_disj_bottom_after_exit then
+          NonDisjDomain.bottom_keeping_dropped_disjuncts non_disj
+        else NonDisjDomain.top_keeping_dropped_disjuncts non_disj )
+      (* ... but an intermediate copy made before the exit is still reportable when no path of the
+         procedure returns, see [report_unnecessary_copies] *)
+      |> NonDisjDomain.remember_exited_intermediates ~from:non_disj
     else NonDisjDomain.top
 
 
@@ -3499,9 +3689,18 @@ let analyze_body specialization ({InterproceduralAnalysis.tenv; proc_desc} as an
            this suppression was added for are the ones that can: a copy assigned into a variable
            and a parameter that could have been a reference both live on. Without the exception,
            resolving a callee that never returns -- which only happens when its own unit is in
-           the same results directory -- silently deletes the report. *)
-        report_unnecessary_copies ~intermediates_only:has_0_continue_program ~is_node_unexplored
-          ~copy_order analysis_data non_disj_astate ;
+           the same results directory -- silently deletes the report.
+
+           Where every path ended in an exit the copies are no longer in [intra]: the state that
+           follows such a node is replaced wholesale, so the intermediates were kept aside there
+           and are put back for this report only. *)
+        let with_exited =
+          if has_0_continue_program then
+            PulseNonDisjunctiveDomain.with_exited_intermediates non_disj_astate
+          else None
+        in
+        report_unnecessary_copies ~intermediates_only:has_0_continue_program ?with_exited
+          ~is_node_unexplored ~copy_order analysis_data non_disj_astate ;
         if not has_0_continue_program then
           report_unnecessary_parameter_copies ~is_node_unexplored ~is_node_reached_by_drops
             analysis_data non_disj_astate ;
