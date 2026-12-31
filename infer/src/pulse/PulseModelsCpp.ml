@@ -1628,6 +1628,145 @@ module InitializerList = struct
     store_field ~ref:this begin_field first @@> store_field ~ref:this size_field zero
 
 
+  (** whether the users of a const object may still write [field]: a [mutable] member, or one of a
+      class whose declaration is not known. Pulse's own fields model the object's state, which is as
+      const as the object. *)
+  let may_be_written_through_const tenv field =
+    let class_name = Fieldname.get_class_name field in
+    (not (Typ.Name.equal class_name PulseOperations.pulse_model_type))
+    &&
+    match Tenv.lookup tenv class_name with
+    | None ->
+        true
+    | Some struct_ ->
+        Annotations.field_has_annot field struct_ (fun annot ->
+            Annotations.ia_has_annotation_with annot (fun {Annot.class_name} ->
+                String.equal class_name Annotations.cpp_mutable ) )
+
+
+  (** the sub-object cells of [src] (reached through fields and array elements) copied into fresh
+      cells with the same contents: the values they hold are shared, the cells are not. A field that
+      may be written through a const object is left out. *)
+  let rec copy_edge tenv ~visited (access, ((dest, hist) as value)) astate =
+    match (access : Access.t) with
+    | Dereference ->
+        (astate, Some (access, value))
+    | (FieldAccess _ | ArrayAccess _) when AbstractValue.Set.mem dest visited ->
+        (astate, None)
+    | FieldAccess field when may_be_written_through_const tenv field ->
+        (astate, None)
+    | FieldAccess _ | ArrayAccess _ ->
+        let copy = AbstractValue.mk_fresh () in
+        let astate, copy_edges =
+          copy_sub_objects tenv ~visited:(AbstractValue.Set.add dest visited) dest astate
+        in
+        let astate = AbductiveDomain.set_post_edges copy copy_edges astate in
+        let astate = PulseArithmetic.copy_type_constraints dest copy astate in
+        let astate =
+          AddressAttributes.find_opt `Post dest astate
+          |> Option.value_map ~default:astate ~f:(fun attrs ->
+              AddressAttributes.add_all copy attrs astate )
+        in
+        (astate, Some (access, (copy, hist)))
+
+
+  and copy_sub_objects tenv ~visited src astate =
+    Memory.fold_edges src astate ~init:(astate, UnsafeMemory.Edges.empty)
+      ~f:(fun (astate, edges) edge ->
+        match copy_edge tenv ~visited edge astate with
+        | astate, Some (access, copy) ->
+            (astate, UnsafeMemory.Edges.add access copy edges)
+        | astate, None ->
+            (astate, edges) )
+
+
+  (** Start the array's address, which is also [begin()], with a copy of element [0]'s fields and
+      contents, those that cannot be written through the const element. The two views stay apart, as
+      before, so that a callee reading the element both ways still has its cells mapped one to one.
+      The copies go in as the oldest edges, and only if all of them fit within the recency limit
+      along with the array's own: they never push out an element or the list's size. *)
+  let copy_first_element tenv ~arr_addr ~first astate =
+    let selected =
+      Memory.fold_edges first astate ~init:[] ~f:(fun selected ((access, _) as edge) ->
+          match (access : Access.t) with
+          | FieldAccess field
+            when Fieldname.equal field begin_field || Fieldname.equal field size_field ->
+              (* an element that is itself a list keeps them: they are this list's *)
+              selected
+          | FieldAccess field when may_be_written_through_const tenv field ->
+              selected
+          | FieldAccess _ | Dereference ->
+              edge :: selected
+          | ArrayAccess _ ->
+              selected )
+    in
+    let oldest_first =
+      AbductiveDomain.find_post_cell_opt arr_addr astate
+      |> Option.value_map ~default:[] ~f:(fun (edges, _) ->
+          List.rev (UnsafeMemory.Edges.bindings edges) )
+    in
+    let kept =
+      List.filter oldest_first ~f:(fun (access, _) ->
+          not (List.exists selected ~f:(fun (access', _) -> Access.equal access access')) )
+    in
+    if
+      List.is_empty selected || List.length kept + List.length selected > Config.pulse_recency_limit
+    then astate
+    else
+      let visited = AbstractValue.Set.of_list [arr_addr; first] in
+      let astate, copies =
+        List.fold selected ~init:(astate, []) ~f:(fun (astate, copies) edge ->
+            match copy_edge tenv ~visited edge astate with
+            | astate, Some copy ->
+                (astate, copy :: copies)
+            | astate, None ->
+                (astate, copies) )
+      in
+      let add edges (access, value) = UnsafeMemory.Edges.add access value edges in
+      let edges = List.fold copies ~init:UnsafeMemory.Edges.empty ~f:add in
+      (* bookkeeping, not a write by the program: see [set_buffer_edge] *)
+      AbductiveDomain.set_post_edges arr_addr (List.fold kept ~init:edges ~f:add) astate
+
+
+  (** Element [k] is built at [arr[k]], an [ArrayAccess] cell of the backing array, but [begin()] is
+      the array's own address, so the [begin()->f], [*begin()] and [*(begin() + k)] reads of the
+      list's users reached cells of their own and never what was built. Element [0] is copied onto
+      the array's address (see [copy_first_element]), and elements [1] to [pulse_widen_threshold]
+      are the addresses [begin() + k], which pointer arithmetic then evaluates to. Later elements
+      are not linked, as each link is one more equality for every later operation on the formula:
+      [begin()[k]] still reaches them, [begin() + k] does not. *)
+  let link_elements tenv ((arr_addr, _) as arr) n astate =
+    let element astate k =
+      let astate, index = PulseArithmetic.absval_of_int astate (IntLit.of_int k) in
+      Memory.eval_edge arr (ArrayAccess (StdTyp.void, index)) astate
+    in
+    let astate, (first, _) = element astate 0 in
+    let astate =
+      if AbstractValue.equal first arr_addr then astate
+      else copy_first_element tenv ~arr_addr ~first astate
+    in
+    let rec link astate k =
+      if k >= min n (Config.pulse_widen_threshold + 1) then astate
+      else
+        let astate, (cell, _) = element astate k in
+        let astate =
+          match
+            PulseArithmetic.eval_binop cell Binop.PlusPI (AbstractValueOperand arr_addr)
+              (ConstOperand (Cint (IntLit.of_int k)))
+              astate
+          with
+          | Sat (Ok (linked, _)) ->
+              linked
+          | Sat (Recoverable _ | FatalError _) | Unsat _ ->
+              (* a fact of the model, not of the program: leave the element apart rather than
+                 lose the path *)
+              astate
+        in
+        link astate (k + 1)
+    in
+    link astate 1
+
+
   let make ({FuncArg.arg_payload= arr; typ} : PulseModelsDSL.aval FuncArg.t) : model =
     let open PulseModelsDSL.Syntax in
     start_named_model "infer_init_list"
@@ -1641,10 +1780,12 @@ module InitializerList = struct
       | _ ->
           None
     in
+    let* {analysis_data= {tenv}} = get_data in
     let* () = store_field ~ref:list begin_field list in
     option_iter length ~f:(fun n ->
         let* size = int n in
-        store_field ~ref:list size_field size )
+        let* () = store_field ~ref:list size_field size in
+        exec_command (link_elements tenv list n) )
     @@> assign_ret list
 
 
@@ -2050,7 +2191,13 @@ module Vector = struct
 
   let shallow_copy_init_list path location this init_list ~desc astate =
     let event = Hist.call_event path location desc in
-    let* astate, init_copy = PulseOperations.shallow_copy path location init_list astate in
+    (* only the elements: the backing array also carries the list's fields and element 0's *)
+    let keep_edge (access : Access.t) =
+      match access with ArrayAccess _ -> true | FieldAccess _ | Dereference -> false
+    in
+    let* astate, init_copy =
+      PulseOperations.shallow_copy ~keep_edge path location init_list astate
+    in
     PulseOperations.write_deref_field path location ~ref:this GenericArrayBackedCollection.field
       ~obj:(fst init_copy, Hist.add_event event (snd init_copy))
       astate

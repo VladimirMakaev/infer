@@ -83,6 +83,8 @@ let recently_nonnull = "RecentlyNonNull"
 
 let requires_capability = "RequiresCapability"
 
+let cpp_mutable = "infer_cpp_mutable"
+
 let acquire_capability = "AcquireCapability"
 
 let non_atomic_constructor = "NonAtomicConstructor"

@@ -896,3 +896,14 @@ void emplace_back_new_ptr_into_object_ok(std::vector<PtrWrapper>& vec) {
   int* p = new int(0);
   vec.emplace_back(p);
 }
+
+// a named list carries only its own fields, which a vector made from it does
+// not take as elements
+int vector_copy_from_named_list_ok() {
+  int x = 0;
+  std::initializer_list<int*> list = {&x};
+  std::vector<int*> v(list);
+  std::vector<int*> w = v;
+  w.push_back(&x);
+  return static_cast<int>(v.size() + w.size());
+}

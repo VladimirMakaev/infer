@@ -388,12 +388,14 @@ val invalidate_array_elements :
 
 val shallow_copy :
      ?ask_specialization:bool
+  -> ?keep_edge:(Access.t -> bool)
   -> PathContext.t
   -> Location.t
   -> AbstractValue.t * ValueHistory.t
   -> t
   -> (t * (AbstractValue.t * ValueHistory.t)) AccessResult.t
-(** returns the address of a new cell with the same edges as the original *)
+(** returns the address of a new cell with the same edges as the original, those that [keep_edge]
+    selects (all by default) *)
 
 val deep_copy :
      ?depth_max:int

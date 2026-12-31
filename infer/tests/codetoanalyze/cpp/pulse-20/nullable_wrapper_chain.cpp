@@ -55,8 +55,8 @@ std::unique_ptr<const Reader> read(std::shared_ptr<const Locked> locked) {
   return std::make_unique<const Reader>(Reader{std::move(locked)});
 }
 
-// FP: non-null results lose their non-nullness through the nullable wrappers
-int FP_wrapped_factory_results_ok(const std::string& key, bool busy) {
+// the loop over the braced list reads the non-null results it was built from
+int wrapped_factory_results_ok(const std::string& key, bool busy) {
   auto before = lock(make_resolver());
   auto after = lock(make_resolver());
   int n = 0;

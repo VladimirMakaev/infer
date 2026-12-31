@@ -601,10 +601,16 @@ let rec get_struct_fields tenv ?cxx_record_decl_info decl =
            gets no initializer in [InitListExpr]s. The AST exporter names it [__anon_field_<index>]
            but leaves its qualified name empty. *)
         []
-    | FieldDecl ({di_attributes}, {ni_name}, qt, _) ->
+    | FieldDecl ({di_attributes}, {ni_name}, qt, {fldi_is_mutable}) ->
         let typ = qual_type_to_sil_type tenv qt in
+        let mutable_annot =
+          if fldi_is_mutable then [{Annot.class_name= Annotations.cpp_mutable; parameters= []}]
+          else []
+        in
         let annotation_items =
-          CAst_utils.sil_annot_of_type qt @ CAst_utils.sil_annot_of_field_attributes di_attributes
+          CAst_utils.sil_annot_of_type qt
+          @ CAst_utils.sil_annot_of_field_attributes di_attributes
+          @ mutable_annot
         in
         let name = Fieldname.make class_tname ni_name in
         [Struct.mk_field name typ ~annot:annotation_items]

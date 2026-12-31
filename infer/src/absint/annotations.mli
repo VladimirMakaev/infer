@@ -48,6 +48,9 @@ val guarded_by : string
 val requires_capability : string
 (** annotation of a clang function with a [requires_capability] attribute *)
 
+val cpp_mutable : string
+(** annotation of a C++ field declared [mutable], which a const object's users can still write *)
+
 val acquire_capability : string
 (** annotation of a clang function with an [acquire_capability] attribute *)
 

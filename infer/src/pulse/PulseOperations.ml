@@ -1233,9 +1233,17 @@ let ask_dynamic_type_specialization astate (addr, _) =
   else astate
 
 
-let shallow_copy ?(ask_specialization = false) path location addr_hist astate =
+let shallow_copy ?(ask_specialization = false) ?keep_edge path location addr_hist astate =
   let+ astate = check_addr_access path Read location addr_hist astate in
   let cell_opt = AbductiveDomain.find_post_cell_opt (fst addr_hist) astate in
+  let cell_opt =
+    match keep_edge with
+    | None ->
+        cell_opt
+    | Some keep_edge ->
+        Option.map cell_opt ~f:(fun (edges, attrs) ->
+            (UnsafeMemory.Edges.filter edges ~f:(fun (access, _) -> keep_edge access), attrs) )
+  in
   let copy = (AbstractValue.mk_fresh (), snd addr_hist) in
   let astate =
     if ask_specialization then ask_dynamic_type_specialization astate addr_hist else astate
