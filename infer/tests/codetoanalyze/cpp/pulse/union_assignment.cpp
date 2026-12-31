@@ -68,4 +68,26 @@ int assign_then_null_member_bad() {
   return *d.value.number;
 }
 
+// FN: the implicit assignment of a union is left undefined, so it is an unknown call
+// that forgets what the destination holds, including the null that it was just given.
+int FN_assign_null_object_bad() {
+  Data d;
+  d.value = Kind::Null;
+  return *d.value.number;
+}
+
+int FN_copy_assign_null_bad() {
+  Data d;
+  Value null_value(Kind::Null);
+  d.value = null_value;
+  return *d.value.number;
+}
+
+int FN_move_assign_null_bad() {
+  Data d;
+  Value null_value(Kind::Null);
+  d.value = static_cast<Value&&>(null_value);
+  return *d.value.number;
+}
+
 } // namespace union_assignment
