@@ -144,8 +144,33 @@ let may_block =
       ; {default with classname= "android.os.SystemClock"; methods= ["sleep"]} ] )
 
 
+(** The framework's [checkPermission(String,int,int)] and [checkSelfPermission(String)] go through a
+    [PropertyInvalidatedCache] since Android 11 and are answered in the process on a cache hit. Only
+    calls that resolve to the framework's own declarations qualify: the Java frontend resolves a
+    call to the class that implements the method, so an app's override keeps the IPC model. *)
+let is_cached_permission_check (pname : Procname.t) =
+  match pname with
+  | Java java_pname -> (
+      let is_string = Typ.equal StdTyp.Java.pointer_to_java_lang_string in
+      let is_int = Typ.equal StdTyp.int in
+      List.mem ~equal:String.equal
+        ["android.content.Context"; "android.content.ContextWrapper"; "android.app.ContextImpl"]
+        (Procname.Java.get_class_name java_pname)
+      &&
+      match (Procname.Java.get_method java_pname, Procname.Java.get_parameters java_pname) with
+      | "checkSelfPermission", [permission] ->
+          is_string permission
+      | "checkPermission", [permission; pid; uid] ->
+          is_string permission && is_int pid && is_int uid
+      | _ ->
+          false )
+  | _ ->
+      false
+
+
 let may_do_ipc =
-  MethodMatcher.(
+  let open MethodMatcher in
+  let matcher =
     of_records
       [ (* an IBinder.transact call is an RPC.  If the 4th argument (5th counting `this` as the first)
            is int-zero then a reply is expected and returned from the remote process, thus potentially
@@ -162,10 +187,17 @@ let may_do_ipc =
       ; { default with
           classname= "android.media.AudioManager"
         ; methods= ["getStreamVolume"; "getRingerMode"] }
-      ; { default with
-          classname= "android.content.Context"
-        ; methods= ["checkPermission"; "checkSelfPermission"] }
-      ; {default with classname= "android.net.wifi.WifiManager"; methods= ["getConnectionInfo"]} ] )
+      ; {default with classname= "android.net.wifi.WifiManager"; methods= ["getConnectionInfo"]} ]
+  in
+  let permission_check =
+    of_record
+      { default with
+        classname= "android.content.Context"
+      ; methods= ["checkPermission"; "checkSelfPermission"] }
+  in
+  fun tenv pname actuals ->
+    matcher tenv pname actuals
+    || (permission_check tenv pname actuals && not (is_cached_permission_check pname))
 
 
 let is_regex_op =

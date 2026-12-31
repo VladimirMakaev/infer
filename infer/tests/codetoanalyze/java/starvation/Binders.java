@@ -78,17 +78,127 @@ class Binders {
   }
 
   @UiThread
-  int doCheckPermissionBad(Context c) {
-    return c.checkPermission("", 0, 0);
+  int doCheckPermissionOk(Context c) {
+    return c.checkPermission("", 0, 0); // local on an Android 11+ cache hit (see the note below)
   }
 
   @UiThread
-  int doCheckSelfPermissionBad(Context c) {
-    return c.checkSelfPermission("");
+  int doCheckSelfPermissionOk(Context c) {
+    return c.checkSelfPermission(""); // local on an Android 11+ cache hit (see the note below)
   }
 
   @UiThread
   void doGetConnectionInfoBad(WifiManager w) {
     w.getConnectionInfo();
   }
+
+  @UiThread
+  int doCheckSelfPermissionOnActivityOk(android.app.Activity a) {
+    return a.checkSelfPermission("");
+  }
+
+  Object permissionLock;
+
+  void checkSelfPermissionUnderLock(Context c) {
+    synchronized (permissionLock) {
+      c.checkSelfPermission("");
+    }
+  }
+
+  // no STARVATION reported, though a cache miss or bypass makes the check under the lock an IPC
+  @UiThread
+  void takePermissionLockOnUiThreadOk() {
+    synchronized (permissionLock) {
+    }
+  }
+
+  Object wifiLock;
+
+  void getConnectionInfoUnderLock(WifiManager w) {
+    synchronized (wifiLock) {
+      w.getConnectionInfo();
+    }
+  }
+
+  @UiThread
+  void takeWifiLockOnUiThreadBad() {
+    synchronized (wifiLock) {
+    }
+  }
+
+  // Note: only calls to the framework's own checkPermission(String,int,int) and
+  // checkSelfPermission(String) are not modelled as IPC: Android 11+ answers them from a
+  // PropertyInvalidatedCache, locally on a hit for the default device. A cache miss or bypass,
+  // ordinary checks on Android 10 and earlier, and on Android 15+ a CAMERA or RECORD_AUDIO check
+  // from a virtual device's context (VirtualDeviceManager.getVirtualDevice) still reach binder.
+  // Other methods of a Context with these names, whose code may not be visible, are still
+  // modelled as IPC.
+  @UiThread
+  int doCheckAppPermissionBad(AppPermissionContext c) {
+    return c.checkPermission("");
+  }
+
+  @UiThread
+  int doCheckPermissionWithTokenBad(AppPermissionContext c) {
+    return c.checkPermission("", 0, 0, null);
+  }
+
+  // An app's override of the framework signatures is still modelled as IPC, so the binder calls
+  // it makes are reported even where Infer cannot see them (here behind an interface).
+  @UiThread
+  int doCheckSelfPermissionOverrideBad(BinderPermissionContext c) {
+    return c.checkSelfPermission("");
+  }
+
+  @UiThread
+  int doCheckPermissionOverrideBad(BinderPermissionContext c) {
+    return c.checkPermission("", 0, 0);
+  }
+
+  Object overrideLock;
+
+  void checkSelfPermissionOverrideUnderLock(BinderPermissionContext c) {
+    synchronized (overrideLock) {
+      c.checkSelfPermission("");
+    }
+  }
+
+  @UiThread
+  void takeOverrideLockOnUiThreadBad() {
+    synchronized (overrideLock) {
+    }
+  }
+}
+
+// stands for a binder proxy whose code Infer does not see
+interface PermissionService {
+  int check(String permission);
+}
+
+class BinderPermissionContext extends android.content.ContextWrapper {
+  PermissionService service;
+
+  BinderPermissionContext(Context base) {
+    super(base);
+  }
+
+  @Override
+  public int checkSelfPermission(String permission) {
+    return service.check(permission);
+  }
+
+  @Override
+  public int checkPermission(String permission, int pid, int uid) {
+    return service.check(permission);
+  }
+}
+
+abstract class AppPermissionContext extends android.content.ContextWrapper {
+  AppPermissionContext(Context base) {
+    super(base);
+  }
+
+  abstract int checkPermission(String permission);
+
+  abstract int checkPermission(String permission, int pid, int uid, android.os.IBinder token);
 }
