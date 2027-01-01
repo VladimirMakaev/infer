@@ -44,6 +44,7 @@ let pp_if_kind fmt = function
 
 type instr_metadata =
   | Abstract of Location.t
+  | AssertedNonNull of {pvar: Pvar.t; loc: Location.t}
   | CatchEntry of {try_id: int; loc: Location.t}
   | ExitScope of Var.t list * Location.t
   | Nullify of Pvar.t * Location.t
@@ -199,6 +200,7 @@ let pp_exp_typ ~print_types pe pp_typ f (e, t) =
 
 let location_of_instr_metadata = function
   | Abstract loc
+  | AssertedNonNull {loc}
   | CatchEntry {loc}
   | ExitScope (_, loc)
   | Nullify (_, loc)
@@ -227,7 +229,7 @@ let exps_of_instr_metadata = function
       [Exp.Lvar pvar]
   | Skip | LoopEntry _ | LoopExit _ | LoopBackEdge _ | TryEntry _ | TryExit _ ->
       []
-  | UnevaluatedMention _ ->
+  | AssertedNonNull _ | UnevaluatedMention _ ->
       (* deliberately empty: the variables are named, not used, so a consumer that collects the
          expressions an instruction touches must not see them *)
       []
@@ -252,6 +254,8 @@ let exps_of_instr = function
 let pp_instr_metadata pe f = function
   | Abstract loc ->
       F.fprintf f "APPLY_ABSTRACTION; [%a]" Location.pp loc
+  | AssertedNonNull {pvar; loc} ->
+      F.fprintf f "ASSERTED_NON_NULL(%a); [%a]" (Pvar.pp pe) pvar Location.pp loc
   | CatchEntry {loc} ->
       F.fprintf f "CATCH_ENTRY; [%a]" Location.pp loc
   | ExitScope (vars, loc) ->
@@ -378,7 +382,8 @@ let equal_structural_instr instr instr' exp_map =
       &&* exp_equal_structural e e'
       &&* args_equal_structural arg_ts arg_ts'
       &&+ CallFlags.equal cf cf'
-  | Metadata (Nullify (pvar, _)), Metadata (Nullify (pvar', _)) ->
+  | Metadata (Nullify (pvar, _)), Metadata (Nullify (pvar', _))
+  | Metadata (AssertedNonNull {pvar}), Metadata (AssertedNonNull {pvar= pvar'}) ->
       exp_equal_structural (Lvar pvar) (Lvar pvar') exp_map
   | Metadata (Abstract _), Metadata (Abstract _) ->
       (true, exp_map)

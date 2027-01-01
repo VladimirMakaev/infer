@@ -61,6 +61,7 @@ type t =
   ; temporaries_constructor_markers: (Pvar.t * Typ.t) Pvar.Map.t
   ; globals: GlobalSet.t
   ; vars_in_discarded_branches: Mangled.Set.t ref
+  ; declared_just_before: (Clang_ast_t.pointer, Clang_ast_t.pointer list) Hashtbl.t
   ; has_unmodeled_init_list: bool ref
   ; has_atomic_expression: bool ref
   ; mutable omp_private_copies: Pvar.t IInt.Map.t
@@ -84,6 +85,7 @@ let create_context translation_unit_context tenv cfg procdesc immediate_curr_cla
   ; temporaries_constructor_markers= Pvar.Map.empty
   ; globals= GlobalSet.create 0
   ; vars_in_discarded_branches= ref Mangled.Set.empty
+  ; declared_just_before= Hashtbl.create 0
   ; has_unmodeled_init_list= ref false
   ; has_atomic_expression= ref false
   ; omp_private_copies= IInt.Map.empty }

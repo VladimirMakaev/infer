@@ -33,6 +33,11 @@ val pp_if_kind : F.formatter -> if_kind -> unit
 type instr_metadata =
   | Abstract of Location.t
       (** a good place to apply abstraction, mostly used in the biabduction analysis *)
+  | AssertedNonNull of {pvar: Pvar.t; loc: Location.t}
+      (** an assertion that the build compiles out states here that the pointer in [pvar] is not
+          null. Nothing is evaluated: the program makes no such test, so this is no prune. It only
+          tells an analysis that assumes a pointer may be null because of an annotation alone that
+          the program relies on the opposite here. *)
   | CatchEntry of {try_id: int; loc: Location.t}  (** entry of C++ catch blocks *)
   | ExitScope of Var.t list * Location.t  (** remove temporaries and dead program variables *)
   | Nullify of Pvar.t * Location.t  (** nullify stack variable *)

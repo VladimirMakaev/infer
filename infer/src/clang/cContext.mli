@@ -67,6 +67,9 @@ type t =
   ; globals: GlobalSet.t  (** the global variables recorded in [procdesc] by [add_global] *)
   ; vars_in_discarded_branches: Mangled.Set.t ref
         (** local variables referenced in the discarded, untranslated branch of an [if constexpr] *)
+  ; declared_just_before: (Clang_ast_t.pointer, Clang_ast_t.pointer list) Stdlib.Hashtbl.t
+        (** for an [if] statement of a compound statement, the variables that the statement right
+            before it declares with an initializer *)
   ; has_unmodeled_init_list: bool ref
         (** whether the procedure brace-initializes a value of a type that is not modeled, e.g. a
             vector *)

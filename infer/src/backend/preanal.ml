@@ -364,6 +364,7 @@ module Liveness = struct
         | Prune _
         | Metadata
             ( Abstract _
+            | AssertedNonNull _
             | CatchEntry _
             | ExitScope _
             | LoopBackEdge _

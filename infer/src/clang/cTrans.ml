@@ -685,6 +685,189 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         {empty_control with instrs= [Sil.Metadata (UnevaluatedMention {pvars; loc})]}
 
 
+  (** The locals that the discarded [then] branch [stmt] of an [if constexpr] with a false condition
+      asserts are not null, when that branch is an assertion compiled out: once compound statements
+      are entered, its first statement is [if (!(C)) S] with no initializer, condition variable or
+      [else], [S] may call a function that does not return, and [C] is [p], [p != null],
+      [null != p], or a conjunction with such a conjunct, for a local pointer [p] among [declared],
+      the locals that the statement right before the [if constexpr] has just initialized. [C] calls,
+      constructs and writes nothing. [!(C)] may sit in parentheses, in a [__builtin_expect] and in
+      casts of the [bool] it yields, which keep its truth. Nothing of [C] or [S] is evaluated: the
+      result only names variables, with the location of the check. *)
+  let disabled_non_null_assertion context ~declared (stmt : Clang_ast_t.stmt) =
+    let rec strip_parens_and_implicit_casts (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `ParenExpr (_, [stmt], _) | `ImplicitCastExpr (_, [stmt], _, _, _) ->
+          strip_parens_and_implicit_casts stmt
+      | stmt ->
+          stmt
+    in
+    let is_builtin_expect callee =
+      match strip_parens_and_implicit_casts callee with
+      | `DeclRefExpr
+          ( _
+          , _
+          , _
+          , { Clang_ast_t.drti_decl_ref=
+                Some {Clang_ast_t.dr_kind= `Function; dr_name= Some {Clang_ast_t.ni_name}} } ) ->
+          String.equal ni_name CFrontend_config.builtin_expect
+      | _ ->
+          false
+    in
+    (* [C] in [!(C)]: every wrapper crossed converts a value whose truth it keeps, the [bool] of
+       [!(C)] or the [long] that [__builtin_expect] returns *)
+    let rec negated_condition (stmt : Clang_ast_t.stmt) =
+      match strip_parens_and_implicit_casts stmt with
+      | `UnaryOperator (_, [cond], _, {Clang_ast_t.uoi_kind= `LNot}) ->
+          Some cond
+      | `CallExpr (_, [callee; arg; _], _) when is_builtin_expect callee ->
+          negated_condition arg
+      | `CXXStaticCastExpr (_, [arg], _, _, _, _)
+      | `CStyleCastExpr (_, [arg], _, _, _)
+      | `CXXFunctionalCastExpr (_, [arg], _, _, _) -> (
+        (* only a cast of the [bool] of [!]: a cast of anything else may change its truth *)
+        match strip_parens_and_implicit_casts arg with
+        | `UnaryOperator (_, [cond], _, {Clang_ast_t.uoi_kind= `LNot}) ->
+            Some cond
+        | _ ->
+            None )
+      | _ ->
+          None
+    in
+    let local_pointer (stmt : Clang_ast_t.stmt) =
+      let rec strip (stmt : Clang_ast_t.stmt) =
+        match stmt with
+        | `ParenExpr (_, [stmt], _)
+        | `ImplicitCastExpr (_, [stmt], _, {Clang_ast_t.cei_cast_kind= `LValueToRValue | `NoOp}, _)
+          ->
+            strip stmt
+        | stmt ->
+            stmt
+      in
+      match strip stmt with
+      | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_decl_pointer}}) as
+        decl_ref
+        when List.mem declared dr_decl_pointer ~equal:Int.equal ->
+          add_named_local_pvars context [] decl_ref
+      | _ ->
+          []
+    in
+    (* the condition is never evaluated, and is only read when it could be without any effect *)
+    let rec has_no_effect (stmt : Clang_ast_t.stmt) =
+      ( match stmt with
+        | `ParenExpr _
+        | `ImplicitCastExpr _
+        | `CStyleCastExpr _
+        | `CXXStaticCastExpr _
+        | `CXXConstCastExpr _
+        | `CXXReinterpretCastExpr _
+        | `ConstantExpr _
+        | `DeclRefExpr _
+        | `MemberExpr _
+        | `ArraySubscriptExpr _
+        | `CXXThisExpr _
+        | `ConditionalOperator _
+        | `IntegerLiteral _
+        | `CharacterLiteral _
+        | `FloatingLiteral _
+        | `StringLiteral _
+        | `CXXBoolLiteralExpr _
+        | `CXXNullPtrLiteralExpr _
+        | `GNUNullExpr _ ->
+            true
+        | `UnaryOperator (_, _, _, {Clang_ast_t.uoi_kind}) -> (
+          match uoi_kind with
+          | `PostInc | `PostDec | `PreInc | `PreDec | `Coawait ->
+              false
+          | _ ->
+              true )
+        | `BinaryOperator (_, _, _, boi) ->
+            not (is_binary_assign_op boi)
+        | _ ->
+            false )
+      &&
+      let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+      List.for_all children ~f:has_no_effect
+    in
+    let is_null_pointer (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `ImplicitCastExpr (_, _, _, {Clang_ast_t.cei_cast_kind= `NullToPointer}, _)
+      | `CXXNullPtrLiteralExpr _ ->
+          true
+      | _ ->
+          false
+    in
+    (* the locals that [cond] being true proves are not null *)
+    let rec non_null_locals (cond : Clang_ast_t.stmt) =
+      match cond with
+      | `ParenExpr (_, [cond], _) ->
+          non_null_locals cond
+      | `BinaryOperator (_, [lhs; rhs], _, {Clang_ast_t.boi_kind= `LAnd}) ->
+          non_null_locals lhs @ non_null_locals rhs
+      | `BinaryOperator (_, [lhs; rhs], _, {Clang_ast_t.boi_kind= `NE}) ->
+          if is_null_pointer rhs then local_pointer lhs
+          else if is_null_pointer lhs then local_pointer rhs
+          else []
+      | `ImplicitCastExpr (_, [pointer], _, {Clang_ast_t.cei_cast_kind= `PointerToBoolean}, _) ->
+          local_pointer pointer
+      | _ ->
+          []
+    in
+    let callee_decl callee =
+      match strip_parens_and_implicit_casts callee with
+      | `DeclRefExpr (_, _, _, {Clang_ast_t.drti_decl_ref= Some {Clang_ast_t.dr_decl_pointer}})
+      | `MemberExpr (_, _, _, {Clang_ast_t.mei_decl_ref= {Clang_ast_t.dr_decl_pointer}}) ->
+          CAst_utils.get_decl dr_decl_pointer
+      | _ ->
+          None
+    in
+    (* whether a call to a function that does not return is written in [stmt], outside closures
+       and unevaluated operands: on some path, failing the check ends the program *)
+    let rec may_not_return (stmt : Clang_ast_t.stmt) =
+      match stmt with
+      | `LambdaExpr _ | `BlockExpr _ | `UnaryExprOrTypeTraitExpr _ | `CXXNoexceptExpr _ ->
+          false
+      | `CallExpr (_, callee :: _, _)
+      | `CXXMemberCallExpr (_, callee :: _, _)
+      | `CXXOperatorCallExpr (_, callee :: _, _)
+        when Option.exists (callee_decl callee) ~f:CMethodProperties.is_no_return ->
+          true
+      | _ ->
+          let _, children = Clang_ast_proj.get_stmt_tuple stmt in
+          List.exists children ~f:may_not_return
+    in
+    let rec first_stmt (stmt : Clang_ast_t.stmt) =
+      match stmt with `CompoundStmt (_, stmt :: _) -> first_stmt stmt | stmt -> stmt
+    in
+    match first_stmt stmt with
+    | `IfStmt
+        ( stmt_info
+        , _
+        , { Clang_ast_t.isi_init= None
+          ; isi_cond_var= None
+          ; isi_cond
+          ; isi_then
+          ; isi_else= None
+          ; isi_is_constexpr= false
+          ; isi_is_consteval= false
+          ; _ } ) -> (
+        let source_range = stmt_info.Clang_ast_t.si_source_range in
+        match
+          ( Option.bind (CAst_utils.get_stmt isi_cond source_range) ~f:negated_condition
+          , CAst_utils.get_stmt isi_then source_range )
+        with
+        | Some cond, Some failure when has_no_effect cond && may_not_return failure -> (
+          match non_null_locals cond |> List.dedup_and_sort ~compare:Pvar.compare with
+          | [] ->
+              None
+          | pvars ->
+              Some (stmt_info, pvars) )
+        | _ ->
+            None )
+    | _ ->
+        None
+
+
   let unaryExprOrTypeTraitExpr_trans trans_state stmt_info stmt_list expr_info
       unary_expr_or_type_trait_expr_info =
     let tenv = trans_state.context.CContext.tenv in
@@ -2887,6 +3070,27 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   and compoundStmt_trans trans_state stmt_list =
+    (* an assertion can only be read as a contract on the value a declaration has just given *)
+    let rec record_declared_just_before (stmts : Clang_ast_t.stmt list) =
+      match stmts with
+      | `DeclStmt (_, _, decls) :: (`IfStmt ({Clang_ast_t.si_pointer}, _, _) :: _ as rest) ->
+          let initialized =
+            List.filter_map decls ~f:(function
+              | Clang_ast_t.VarDecl ({di_pointer}, _, _, {vdi_init_expr= Some _}) ->
+                  Some di_pointer
+              | _ ->
+                  None )
+          in
+          if not (List.is_empty initialized) then
+            Stdlib.Hashtbl.replace trans_state.context.CContext.declared_just_before si_pointer
+              initialized ;
+          record_declared_just_before rest
+      | _ :: rest ->
+          record_declared_just_before rest
+      | [] ->
+          ()
+    in
+    record_declared_just_before stmt_list ;
     let compound_control, returns = instructions Procdesc.Node.CompoundStmt trans_state stmt_list in
     mk_trans_result (last_or_mk_fresh_void_exp_typ returns) compound_control
 
@@ -3273,7 +3477,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
 
 
   (** Only the branch selected at compile time is translated: pruning on the constant instead would
-      not hide the discarded branch from the checkers that are not path-sensitive. *)
+      not hide the discarded branch from the checkers that are not path-sensitive. A discarded
+      [then] branch with no [else] that is a non-null assertion compiled out leaves an
+      [AssertedNonNull] hint per asserted local, and nothing else. *)
   and constexprIfStmt_trans trans_state stmt_info (if_stmt_info : Clang_ast_t.if_stmt_info) =
     let source_range = stmt_info.Clang_ast_t.si_source_range in
     let cond_value =
@@ -3295,13 +3501,39 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         Option.iter discarded_branch ~f:(fun stmt_ptr ->
             let vars = context.CContext.vars_in_discarded_branches in
             vars := add_referenced_local_vars context !vars (get_stmt stmt_ptr) ) ;
-        let stmts =
-          List.filter_opt
-            [ Option.map if_stmt_info.isi_init ~f:get_stmt
-            ; if_stmt_info.isi_cond_var
-            ; Option.map taken_branch ~f:get_stmt ]
+        let stmts_trans stmts =
+          List.filter_opt stmts |> List.map ~f:(get_clang_stmt_trans Procdesc.Node.IfStmtBranch)
         in
-        let control, _ = instructions Procdesc.Node.IfStmtBranch trans_state stmts in
+        let assertion_trans =
+          let declared =
+            Stdlib.Hashtbl.find_opt context.CContext.declared_just_before
+              stmt_info.Clang_ast_t.si_pointer
+          in
+          if
+            IntLit.iszero cond_value && Option.is_none else_branch
+            && Option.is_none if_stmt_info.isi_init
+            && Option.is_none if_stmt_info.isi_cond_var
+          then
+            Option.bind declared ~f:(fun declared ->
+                disabled_non_null_assertion context ~declared (get_stmt if_stmt_info.isi_then) )
+            |> Option.map ~f:(fun (assert_stmt_info, pvars) trans_state ->
+                let loc =
+                  CLocation.location_of_stmt_info
+                    context.CContext.translation_unit_context.source_file assert_stmt_info
+                in
+                let instrs =
+                  List.map pvars ~f:(fun pvar -> Sil.Metadata (AssertedNonNull {pvar; loc}))
+                in
+                mk_trans_result (mk_fresh_void_exp_typ ()) {empty_control with instrs}
+                |> node_creation_to_parent Procdesc.Node.IfStmtBranch trans_state assert_stmt_info )
+          else None
+        in
+        let control, _ =
+          exec_trans_instrs trans_state
+            ( stmts_trans [Option.map if_stmt_info.isi_init ~f:get_stmt; if_stmt_info.isi_cond_var]
+            @ Option.to_list assertion_trans
+            @ stmts_trans [Option.map taken_branch ~f:get_stmt] )
+        in
         mk_trans_result (mk_fresh_void_exp_typ ()) control
     | None ->
         ifStmt_trans trans_state stmt_info if_stmt_info

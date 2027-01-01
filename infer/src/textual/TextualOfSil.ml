@@ -426,6 +426,10 @@ module InstrBridge = struct
     match meta with
     | Abstract loc ->
         call "abstract" (LocationBridge.of_sil loc) []
+    | AssertedNonNull _ ->
+        (* erased: a hint whose absence only loses precision, never a call that could be read back
+           as one that touches the variable *)
+        call "skip" Location.Unknown []
     | CatchEntry {try_id; loc} ->
         call "catch_entry" (LocationBridge.of_sil loc) [int_exp try_id]
     | ExitScope (vars, loc) ->

@@ -1230,6 +1230,34 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
   (posts, (non_disj, contradiction))
 
 
+let nullable_null_case_suffix = " (null case of _Nullable return)"
+
+(** whether the local [pvar] holds the null case that {!apply_return_nullability_annotation} added
+    for a call made in this procedure: the value is zero only because the annotation of a callee
+    with no body says it may be. A null that the program writes, compares or gets from a callee it
+    analyses has another history and is never recognised. *)
+let is_null_case_of_nullable_return pvar astate =
+  let open IOption.Let_syntax in
+  (let* addr =
+     AbductiveDomain.Stack.find_opt (Var.of_pvar pvar) astate |> Option.map ~f:ValueOrigin.value
+   in
+   let* value, _ = AbductiveDomain.Memory.find_edge_opt addr Dereference astate in
+   let* attrs = AbductiveDomain.AddressAttributes.find_opt `Post value astate in
+   let+ invalidation, trace = Attributes.get_invalid attrs in
+   PulseArithmetic.is_known_zero astate value
+   &&
+   match ((invalidation : Invalidation.t), (trace : Trace.t)) with
+   | ConstantDereference zero, Immediate {history} when IntLit.iszero zero ->
+       ValueHistory.exists history ~f:(function
+         | Call {f= Model desc} ->
+             String.is_suffix desc ~suffix:nullable_null_case_suffix
+         | _ ->
+             false )
+   | _ ->
+       false )
+  |> Option.value ~default:false
+
+
 (** the posts of an unknown call to a declared-only C function or C++ method according to the
     nullability of its returned pointer; the null case is invalidated like the null values of models
     so that dereferencing it is reported *)
@@ -1246,9 +1274,7 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
           let hist =
             ValueHistory.singleton
               (Call
-                 { f=
-                     Model
-                       (F.asprintf "%a (null case of _Nullable return)" Procname.pp callee_pname)
+                 { f= Model (F.asprintf "%a%s" Procname.pp callee_pname nullable_null_case_suffix)
                  ; location= call_loc
                  ; in_call= ValueHistory.epoch
                  ; timestamp= path.PathContext.timestamp } )

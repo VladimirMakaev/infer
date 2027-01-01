@@ -607,6 +607,7 @@ module TransferFunctions = struct
           Dom.Mem.remove_vars dead_vars mem
       | Metadata
           ( Abstract _
+          | AssertedNonNull _
           | CatchEntry _
           | Nullify _
           | LoopBackEdge _

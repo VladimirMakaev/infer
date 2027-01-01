@@ -165,6 +165,7 @@ module InstrBasicCostWithReason = struct
         CostDomain.unit_cost_atomic_operation
     | Sil.Metadata
         ( Abstract _
+        | AssertedNonNull _
         | CatchEntry _
         | ExitScope _
         | Nullify _

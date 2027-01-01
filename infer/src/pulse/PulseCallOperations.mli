@@ -75,6 +75,11 @@ val unknown_call :
 (** performs a call to a function with no summary by optimistically havoc'ing the by-ref actuals and
     the return value as appropriate *)
 
+val is_null_case_of_nullable_return : Pvar.t -> AbductiveDomain.t -> bool
+(** whether the local holds the null case that [--pulse-nullability-annotations] adds for a call
+    made in this procedure to a callee with no body whose return is [_Nullable], and nothing else
+    makes it null *)
+
 module GlobalForStats : sig
   val init_before_call : unit -> unit
 

@@ -2884,6 +2884,14 @@ module PulseTransferFunctions = struct
             exit_scope limit vars location path astate astate_n analysis_data
           in
           (exec_states, path, non_disj)
+      | Metadata (AssertedNonNull {pvar}) ->
+          (* An assertion compiled out says the pointer is not null here. The program tests nothing,
+             so the only path dropped is the one where the pointer is null because a callee's
+             [_Nullable] annotation alone said it may be; every other state goes on unchanged, with
+             nothing added to it. *)
+          if PulseCallOperations.is_null_case_of_nullable_return pvar astate then
+            ([], path, astate_n)
+          else ([ContinueProgram astate], path, astate_n)
       | Metadata (VariableLifetimeBegins {pvar; typ; loc; is_cpp_structured_binding})
         when not (Pvar.is_global pvar) ->
           let set_uninitialized = (not is_cpp_structured_binding) && not (Typ.is_folly_coro typ) in
