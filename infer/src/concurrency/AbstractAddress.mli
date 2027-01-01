@@ -37,6 +37,20 @@ include PrettyPrintable.PrintableOrderedType
 val describe : F.formatter -> t -> unit
 (** human readable description *)
 
+val identity_of_parts : string -> string list -> string
+(** [identity_of_parts tag parts] is the digest of a value made by the constructor [tag] of [parts],
+    each a text or an identity. Two lists of parts never give one string to digest. *)
+
+val identity : t -> string
+(** A digest of what [compare] compares: addresses that compare equal have one identity, whatever
+    the variables at the roots of their paths are called, and addresses that do not have two. *)
+
+val field_identity : Fieldname.t -> string
+(** a digest of what the comparison of field names compares *)
+
+val global_key_identity : Mangled.t * Typ.template_spec_info * SourceFile.t option -> string
+(** a digest of a [global_key] *)
+
 val equal : t -> t -> bool
 
 val equal_across_threads : Tenv.t -> t -> t -> bool

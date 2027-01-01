@@ -232,6 +232,18 @@ let to_rel_path fname =
       to_abs_path fname
 
 
+let to_host_independent_string fname =
+  match fname with
+  | RelativeProjectRoot _ | RelativeProjectRootAndWorkspace _ ->
+      to_rel_path fname
+  | HashedBuckOut rel_path ->
+      Config.buck_out_gen ^/ rel_path
+  | Absolute path ->
+      Filename.basename path
+  | Invalid _ ->
+      to_string fname
+
+
 let invalid ml_source_file = Invalid {ml_source_file}
 
 let is_invalid = function Invalid _ -> true | _ -> false

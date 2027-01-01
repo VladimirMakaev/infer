@@ -1107,6 +1107,17 @@ module CanonicalLock = struct
         MF.wrap_monospaced Mangled.pp fmt mangled
     | Other lock ->
         Domain.Lock.describe fmt lock
+
+
+  (** a digest of what [compare] compares, independently of how the site that reported the lock
+      spells it *)
+  let identity = function
+    | Field field ->
+        Domain.Lock.identity_of_parts "field" [Domain.Lock.field_identity field]
+    | Global key ->
+        Domain.Lock.identity_of_parts "global" [Domain.Lock.global_key_identity key]
+    | Other lock ->
+        Domain.Lock.identity_of_parts "other" [Domain.Lock.identity lock]
 end
 
 (** What a deadlock report is about: the kind of deadlock, and the unordered pair of canonical locks
@@ -1138,6 +1149,22 @@ module CanonicalKey = struct
         F.fprintf fmt "two objects of %a" CanonicalLock.describe l
     | Inversion (l, m) ->
         F.fprintf fmt "%a and %a" CanonicalLock.describe l CanonicalLock.describe m
+
+
+  (** The identity of the one report kept for the key in a file: its hash is made of it and the
+      file, and not of the procedure, line or lock spellings of the site that represents the key.
+      Which site that is can depend on which files are analysed together: a site whose deadlock goes
+      through a callee of another file has no deadlock when that file is left out, and the next site
+      of the key reports it. It is still the same finding. *)
+  let identity key =
+    ( match key with
+      | SelfDeadlock l ->
+          Domain.Lock.identity_of_parts "self deadlock" [CanonicalLock.identity l]
+      | Inversion (l, m) ->
+          (* in the canonical order of the key, so that both sides of an inversion agree *)
+          Domain.Lock.identity_of_parts "inversion"
+            [CanonicalLock.identity l; CanonicalLock.identity m] )
+    |> Stdlib.Digest.to_hex
 end
 
 (** per-file report map, which takes care of deduplication *)
@@ -1278,8 +1305,10 @@ end = struct
 
 
   let issue_log_of loc_map =
-    let log_report loc issue_log {issue_type; pname; ltr; message} =
-      Reporting.log_issue_external ~issue_log pname ~loc ~ltr Starvation issue_type message
+    let log_report loc issue_log {issue_type; pname; ltr; message; canonical} =
+      let file_identity = Option.map canonical ~f:(fun (key, _) -> CanonicalKey.identity key) in
+      Reporting.log_issue_external ~issue_log pname ~loc ~ltr ?file_identity Starvation issue_type
+        message
     in
     let mk_deduped_report ({message} as report) =
       { report with

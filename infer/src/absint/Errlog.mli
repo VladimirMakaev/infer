@@ -56,7 +56,11 @@ type err_data = private
             carrying an equal key are collapsed into one when the report is written. The parts of
             the key are kept apart as a list rather than joined into one string, so that no part can
             spell out the join of two others. Internal bookkeeping, never written to report.json. *)
-  }
+  ; file_identity: string option
+        (** Which finding this entry is among all those of its file, whichever procedure reports it:
+            the report hash is then made of it, the file and the issue type, and not of the
+            procedure or the message. It takes part in no comparison, so entries are equal and
+            ordered as without it. Written to report.json only through the hash. *) }
 [@@deriving compare]
 
 (** Type of the error log *)
@@ -98,6 +102,7 @@ val log_issue :
   -> extras:Jsonbug_t.extra option
   -> ?autofix:Jsonbug_j.autofix list
   -> ?dedup_key:string list
+  -> ?file_identity:string
   -> Checker.t
   -> IssueToReport.t
   -> bool

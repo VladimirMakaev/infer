@@ -75,6 +75,10 @@ type err_data =
            keys an entry on its message. Entries that carry an equal key are collapsed when the
            report is written. This field is deliberately NOT part of [extras]: it is internal
            bookkeeping and is never written to report.json. *)
+  ; file_identity: string option
+        (* Which finding this entry is among all those of its file, whichever procedure reports
+           it; the report hash is made of it instead of the procedure and the message. Only the
+           hash reads it: [compare_err_data] does not, so it changes no equality or order. *)
   }
 
 let compare_err_data =
@@ -197,7 +201,7 @@ let update errlog_old errlog_new =
 
 
 let log_issue ?severity_override err_log ~loc ~node ~session ~ltr ~access ~extras ?(autofix = [])
-    ?dedup_key checker (error : IssueToReport.t) =
+    ?dedup_key ?file_identity checker (error : IssueToReport.t) =
   if not (IssueType.checker_can_report checker error.issue_type) then
     L.die InternalError
       "Issue type \"%s\" cannot be reported by the checker \"%s\". The only checker that is \
@@ -245,7 +249,8 @@ let log_issue ?severity_override err_log ~loc ~node ~session ~ltr ~access ~extra
         ; access
         ; extras
         ; autofix
-        ; dedup_key }
+        ; dedup_key
+        ; file_identity }
       in
       let err_key = {severity; issue_type= error.issue_type; err_desc= error.description} in
       add_issue err_log err_key (ErrDataSet.singleton err_data)

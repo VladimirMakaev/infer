@@ -84,6 +84,8 @@ DIRECT_TESTS += \
   c_sil \
   c_starvation \
   c_starvation-dedup \
+  c_starvation-key \
+  c_starvation-key-same-name \
   c_starvation-per-file \
   c_summary-export \
   c_summary-export-recency \
@@ -122,6 +124,8 @@ DIRECT_TESTS += \
   cpp_starvation \
   cpp_starvation-20 \
   cpp_starvation-dedup \
+  cpp_starvation-key \
+  cpp_starvation-key-without-peer \
   cpp_summary-export \
   cpp_topl \
 

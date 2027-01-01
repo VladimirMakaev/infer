@@ -77,12 +77,13 @@ let issues_schema prefix =
 
 
 (** The procedures table holds procedure descriptions written with [Marshal], which cannot tell that
-    a value was written with another layout: reading one is undefined behaviour. Change this when
-    the layout of a stored procedure description changes, so that a results directory captured
-    before is rejected by the run-state check instead of being misread. Every capture database also
-    stores it as its [user_version], so that merging a capture made with another layout is refused:
-    a cached capture keeps no run state. *)
-let cfg_format_version = 2
+    a value was written with another layout: reading one is undefined behaviour, and so do the
+    tables of summaries and issue logs, whose reports are [Errlog] entries. Change this when the
+    layout of a stored procedure description or report entry changes, so that a results directory
+    written before is rejected by the run-state check instead of being misread. Every capture
+    database also stores it as its [user_version], so that merging a capture made with another
+    layout is refused: a cached capture keeps no run state. *)
+let cfg_format_version = 3
 
 let schema_hum =
   String.concat ~sep:";\n"

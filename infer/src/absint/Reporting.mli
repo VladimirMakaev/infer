@@ -45,11 +45,15 @@ val log_issue_external :
   -> ?extras:Jsonbug_t.extra
   -> ?autofix:Jsonbug_t.autofix list
   -> ?suggestion:string
+  -> ?file_identity:string
   -> Checker.t
   -> IssueType.t
   -> string
   -> IssueLog.t
-(** Log an issue to the error log in [IssueLog] associated with the given procname. *)
+(** Log an issue to the error log in [IssueLog] associated with the given procname. A
+    [file_identity] names the issue among all the issues of its file, whichever procedure reports
+    it: the report hash is made of it instead of the procedure and the message, and nothing else
+    reads it (see [Errlog.err_data]). *)
 
 val is_suppressed :
   ?field_name:Fieldname.t option -> Tenv.t -> ProcAttributes.t -> IssueType.t -> bool

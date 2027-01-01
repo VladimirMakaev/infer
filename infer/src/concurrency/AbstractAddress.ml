@@ -653,6 +653,367 @@ let pp fmt t =
       F.fprintf fmt "O{%a}" pp_path path
 
 
+(* The identities below are digests of what the comparisons compare, minus what those comparisons
+   ignore: [is_union] of a C++ class, [is_weak] of a field and the type of an array element. A
+   value is a node: the digest of a tag for its constructor and of its parts, each a text or the
+   identity of a sub-value, and each prefixed with its length so that no two lists of parts spell
+   one string. The identity of a type or class name is computed once per key however often it is
+   shared: the arguments of a class template specialization are shared types, which, written out,
+   double at every level of nesting. *)
+let identity_of_parts tag parts =
+  let buffer = Buffer.create 64 in
+  List.iter (tag :: parts) ~f:(fun part ->
+      Buffer.add_string buffer (Int.to_string (String.length part)) ;
+      Buffer.add_char buffer ':' ;
+      Buffer.add_string buffer part ) ;
+  Stdlib.Digest.string (Buffer.contents buffer)
+
+
+module IdentityCache (Value : sig
+  type t
+end) =
+Stdlib.Hashtbl.Make (struct
+  type t = Value.t
+
+  let equal = phys_equal
+
+  let hash = Stdlib.Hashtbl.hash
+end)
+
+module TypIdentityCache = IdentityCache (Typ)
+module NameIdentityCache = IdentityCache (Typ.Name)
+
+type identity_cache = {types: string TypIdentityCache.t; names: string NameIdentityCache.t}
+
+let new_identity_cache () = {types= TypIdentityCache.create 16; names= NameIdentityCache.create 16}
+
+let text_of_json json = Yojson.Safe.to_string json
+
+let option_identity f = function
+  | None ->
+      identity_of_parts "none" []
+  | Some value ->
+      identity_of_parts "some" [f value]
+
+
+let fkind_text : Typ.fkind -> string = function
+  | FFloat ->
+      "float"
+  | FDouble ->
+      "double"
+  | FLongDouble ->
+      "long double"
+
+
+let ptr_kind_text : Typ.ptr_kind -> string = function
+  | Pk_pointer ->
+      "pointer"
+  | Pk_lvalue_reference ->
+      "lvalue reference"
+  | Pk_rvalue_reference ->
+      "rvalue reference"
+  | Pk_objc_weak ->
+      "objc weak"
+  | Pk_objc_unsafe_unretained ->
+      "objc unsafe unretained"
+  | Pk_objc_autoreleasing ->
+      "objc autoreleasing"
+  | Pk_objc_nullable_block ->
+      "objc nullable block"
+  | Pk_objc_nonnull_block ->
+      "objc nonnull block"
+
+
+(* the derived encoding, for values with no C++ class in them *)
+let rec drop_uncompared (json : Yojson.Safe.t) : Yojson.Safe.t =
+  match json with
+  | `List [`String "CppClass"; `Assoc fields] ->
+      `List
+        [ `String "CppClass"
+        ; `Assoc
+            (List.filter_map fields ~f:(fun (key, value) ->
+                 if String.equal key "is_union" then None else Some (key, drop_uncompared value) )
+            ) ]
+  | `List jsons ->
+      `List (List.map jsons ~f:drop_uncompared)
+  | `Assoc fields ->
+      `Assoc (List.map fields ~f:(fun (key, value) -> (key, drop_uncompared value)))
+  | json ->
+      json
+
+
+let rec typ_identity cache (typ : Typ.t) =
+  match TypIdentityCache.find_opt cache.types typ with
+  | Some identity ->
+      identity
+  | None ->
+      let {Typ.desc; quals} = typ in
+      let quals =
+        List.map ~f:Bool.to_string
+          [ Typ.is_const quals
+          ; Typ.is_reference_on_source quals
+          ; Typ.is_restrict quals
+          ; Typ.is_volatile quals
+          ; Typ.is_atomic quals ]
+        |> String.concat ~sep:","
+      in
+      let identity = identity_of_parts "type" [desc_identity cache desc; quals] in
+      TypIdentityCache.add cache.types typ identity ;
+      identity
+
+
+and desc_identity cache (desc : Typ.desc) =
+  match desc with
+  | Tint ikind ->
+      identity_of_parts "int" [text_of_json (Typ.yojson_of_ikind ikind)]
+  | Tfloat fkind ->
+      identity_of_parts "float" [fkind_text fkind]
+  | Tvoid ->
+      identity_of_parts "void" []
+  | Tfun None ->
+      identity_of_parts "function" []
+  | Tfun (Some {params_type; return_type}) ->
+      identity_of_parts "prototype"
+        (typ_identity cache return_type :: List.map params_type ~f:(typ_identity cache))
+  | Tptr (typ, ptr_kind) ->
+      identity_of_parts "pointer" [typ_identity cache typ; ptr_kind_text ptr_kind]
+  | Tstruct name ->
+      identity_of_parts "struct" [name_identity cache name]
+  | TVar name ->
+      identity_of_parts "type variable" [name]
+  | Tarray {elt; length; stride} ->
+      (* an integer literal of a type has its value only: the frontend makes every one signed and
+         not a pointer *)
+      let int_lit = option_identity (fun int_lit -> text_of_json (IntLit.yojson_of_t int_lit)) in
+      identity_of_parts "array" [typ_identity cache elt; int_lit length; int_lit stride]
+
+
+and name_identity cache (name : Typ.Name.t) =
+  match NameIdentityCache.find_opt cache.names name with
+  | Some identity ->
+      identity
+  | None ->
+      let identity =
+        match name with
+        | CppClass {name; template_spec_info; is_union= _} ->
+            identity_of_parts "c++ class"
+              [ text_of_json (QualifiedCppName.yojson_of_t name)
+              ; template_identity cache template_spec_info ]
+        | ObjcBlock block ->
+            identity_of_parts "objc block" [objc_block_identity cache block]
+        | CFunction signature ->
+            identity_of_parts "c function" [c_function_identity cache signature]
+        | CStruct _
+        | CUnion _
+        | CSharpClass _
+        | ErlangType _
+        | HackClass _
+        | JavaClass _
+        | ObjcClass _
+        | ObjcProtocol _
+        | PythonClass _
+        | SwiftClass _
+        | SwiftClosure _ ->
+            identity_of_parts "name" [text_of_json (Typ.Name.yojson_of_t name)]
+      in
+      NameIdentityCache.add cache.names name identity ;
+      identity
+
+
+and objc_block_identity cache ({class_name; name; mangled} : Typ.objc_block_sig) =
+  identity_of_parts "block" [option_identity (name_identity cache) class_name; name; mangled]
+
+
+and c_function_identity cache ({c_name; c_mangled; c_template_args} : Typ.c_function_sig) =
+  identity_of_parts "c function signature"
+    [ text_of_json (QualifiedCppName.yojson_of_t c_name)
+    ; option_identity Fn.id c_mangled
+    ; template_identity cache c_template_args ]
+
+
+and template_identity cache (template_args : Typ.template_spec_info) =
+  match template_args with
+  | NoTemplate ->
+      identity_of_parts "no template" []
+  | Template {mangled; args} ->
+      identity_of_parts "template"
+        (option_identity Fn.id mangled :: List.map args ~f:(template_arg_identity cache))
+
+
+and template_arg_identity cache (arg : Typ.template_arg) =
+  match arg with
+  | TType typ ->
+      identity_of_parts "type argument" [typ_identity cache typ]
+  | TInt i ->
+      identity_of_parts "int argument" [Int64.to_string i]
+  | TNull ->
+      identity_of_parts "null argument" []
+  | TNullPtr ->
+      identity_of_parts "nullptr argument" []
+  | TOpaque ->
+      identity_of_parts "opaque argument" []
+  | TStructuralValue {typ; value} ->
+      identity_of_parts "value argument" [typ_identity cache typ; value]
+
+
+let procname_identity cache (pname : Procname.t) =
+  match pname with
+  | Block block ->
+      identity_of_parts "block procedure" [objc_block_identity cache block]
+  | C signature ->
+      identity_of_parts "c procedure" [c_function_identity cache signature]
+  | Rust signature ->
+      identity_of_parts "rust procedure" [c_function_identity cache signature]
+  | ObjC_Cpp {class_name; kind; method_name; parameters; template_args} ->
+      let kind, mangled =
+        match kind with
+        | CPPMethod mangled ->
+            ("c++ method", mangled)
+        | CPPConstructor mangled ->
+            ("c++ constructor", mangled)
+        | CPPDestructor mangled ->
+            ("c++ destructor", mangled)
+        | ObjCClassMethod ->
+            ("objc class method", None)
+        | ObjCInstanceMethod ->
+            ("objc instance method", None)
+      in
+      identity_of_parts kind
+        ( name_identity cache class_name :: option_identity Fn.id mangled :: method_name
+        :: template_identity cache template_args
+        :: List.map parameters ~f:(option_identity (name_identity cache)) )
+  | CSharp _ | Erlang _ | Hack _ | Java _ | Python _ | Swift _ ->
+      (* no C++ class, so no template arguments to share *)
+      identity_of_parts "procedure" [text_of_json (drop_uncompared (Procname.yojson_of_t pname))]
+
+
+let field_identity_in cache field =
+  let captured =
+    if Fieldname.is_capture_field_in_closure field then
+      identity_of_parts "captured"
+        [ Bool.to_string (Fieldname.is_capture_field_in_closure_by_ref field)
+        ; Bool.to_string (Fieldname.is_capture_field_function_pointer field) ]
+    else identity_of_parts "not captured" []
+  in
+  identity_of_parts "field"
+    [name_identity cache (Fieldname.get_class_name field); Fieldname.get_field_name field; captured]
+
+
+(* A translation unit is named the same on every host, as the file of a report is. *)
+let global_identity cache (name, template_args, translation_unit) =
+  identity_of_parts "global key"
+    [ text_of_json (Mangled.yojson_of_t name)
+    ; template_identity cache template_args
+    ; option_identity SourceFile.to_host_independent_string translation_unit ]
+
+
+let var_identity cache (var : Var.t) =
+  match var with
+  | LogicalVar id ->
+      identity_of_parts "logical variable" [text_of_json (Ident.yojson_of_t id)]
+  | ProgramVar pvar when Pvar.is_global pvar ->
+      (* what else is compared of a global follows from its declaration, which these name *)
+      identity_of_parts "global variable"
+        [ global_identity cache
+            (Pvar.get_name pvar, Pvar.get_template_args pvar, Pvar.get_translation_unit pvar) ]
+  | ProgramVar pvar ->
+      (* The name, the kind as printed in full, and the procedure declaring it. Of an abduced
+         variable, which only symbolic execution makes, the location is left out. *)
+      identity_of_parts "program variable"
+        [ text_of_json (Mangled.yojson_of_t (Pvar.get_name pvar))
+        ; F.asprintf "%a" Pvar.pp_value pvar
+        ; Bool.to_string (Pvar.is_local pvar)
+        ; option_identity (procname_identity cache) (Pvar.get_declaring_function pvar) ]
+
+
+let rec hil_identity cache (exp : HilExp.t) =
+  match exp with
+  | AccessExpression access ->
+      identity_of_parts "access expression" [access_expression_identity cache access]
+  | UnaryOperator (op, exp, typ) ->
+      identity_of_parts "unary"
+        [ text_of_json (Unop.yojson_of_t op)
+        ; hil_identity cache exp
+        ; option_identity (typ_identity cache) typ ]
+  | BinaryOperator (op, left, right) ->
+      identity_of_parts "binary"
+        [text_of_json (Binop.yojson_of_t op); hil_identity cache left; hil_identity cache right]
+  | Exception exp ->
+      identity_of_parts "exception" [hil_identity cache exp]
+  | Closure (pname, captured) ->
+      identity_of_parts "closure"
+        ( procname_identity cache pname
+        :: List.map captured ~f:(fun ((var, typ), exp) ->
+            identity_of_parts "captured"
+              [var_identity cache var; typ_identity cache typ; hil_identity cache exp] ) )
+  | Constant (Cfun pname) ->
+      identity_of_parts "function constant" [procname_identity cache pname]
+  | Constant constant ->
+      identity_of_parts "constant" [text_of_json (Const.yojson_of_t constant)]
+  | Cast (typ, exp) ->
+      identity_of_parts "cast" [typ_identity cache typ; hil_identity cache exp]
+  | Sizeof (typ, exp) ->
+      identity_of_parts "sizeof" [typ_identity cache typ; option_identity (hil_identity cache) exp]
+
+
+and access_expression_identity cache (access : HilExp.access_expression) =
+  match access with
+  | Base (var, typ) ->
+      identity_of_parts "base" [var_identity cache var; typ_identity cache typ]
+  | FieldOffset (access, field) ->
+      identity_of_parts "field offset"
+        [access_expression_identity cache access; field_identity_in cache field]
+  | ArrayOffset (access, _, index) ->
+      (* the type of the element is not compared *)
+      identity_of_parts "array offset"
+        [access_expression_identity cache access; option_identity (hil_identity cache) index]
+  | AddressOf access ->
+      identity_of_parts "address of" [access_expression_identity cache access]
+  | Dereference access ->
+      identity_of_parts "dereference" [access_expression_identity cache access]
+
+
+let identity t =
+  let cache = new_identity_cache () in
+  let access_identity (access : access) =
+    match access with
+    | FieldAccess field ->
+        identity_of_parts "field access" [field_identity_in cache field]
+    | ArrayAccess (_, index) ->
+        (* the type of the element is not compared *)
+        identity_of_parts "array access" [option_identity (hil_identity cache) index]
+    | TakeAddress ->
+        identity_of_parts "take address" []
+    | Dereference ->
+        identity_of_parts "dereference access" []
+  in
+  let path_identity root (typ, accesses) =
+    identity_of_parts "path" (root :: typ_identity cache typ :: List.map accesses ~f:access_identity)
+  in
+  match t with
+  | Global {path= (var, typ), accesses} ->
+      let root =
+        match (var : Var.t) with
+        | ProgramVar pvar when Pvar.is_global pvar ->
+            (* a global root is compared by [global_key] *)
+            global_identity cache (global_key pvar)
+        | var ->
+            var_identity cache var
+      in
+      identity_of_parts "global" [path_identity root (typ, accesses)]
+  | Class {typename} ->
+      identity_of_parts "class" [name_identity cache typename]
+  | Parameter {index; path= (_, typ), accesses} ->
+      (* the root variable is not compared, the position of the parameter is *)
+      identity_of_parts "parameter" [Int.to_string index; path_identity "" (typ, accesses)]
+  | Opaque {path= (_, typ), accesses} ->
+      identity_of_parts "opaque" [path_identity "" (typ, accesses)]
+
+
+let field_identity field = field_identity_in (new_identity_cache ()) field
+
+let global_key_identity key = global_identity (new_identity_cache ()) key
+
 let root_class = function
   | Class {typename} ->
       Some typename

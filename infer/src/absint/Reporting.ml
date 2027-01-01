@@ -95,11 +95,11 @@ module Suppression = struct
 end
 
 let log_issue_from_errlog ?severity_override err_log ~loc ~node ~session ~ltr ~access ~extras
-    ?autofix ?dedup_key checker (issue_to_report : IssueToReport.t) =
+    ?autofix ?dedup_key ?file_identity checker (issue_to_report : IssueToReport.t) =
   let issue_type = issue_to_report.issue_type in
   if (not Config.filtering) (* no-filtering takes priority *) || issue_type.IssueType.enabled then
     Errlog.log_issue ?severity_override err_log ~loc ~node ~session ~ltr ~access ~extras ?autofix
-      ?dedup_key checker issue_to_report
+      ?dedup_key ?file_identity checker issue_to_report
   else false
 
 
@@ -178,12 +178,12 @@ let log_issue proc_desc err_log ~loc ?loc_instantiated ?ltr ?extras ?autofix ?su
 
 
 let log_issue_external procname ~issue_log ?severity_override ~loc ~ltr ?access ?extras ?autofix
-    ?suggestion checker issue_type error_message =
+    ?suggestion ?file_identity checker issue_type error_message =
   let issue_to_report = mk_issue_to_report issue_type error_message ?suggestion in
   let issue_log, errlog = IssueLog.get_or_add issue_log ~proc:procname in
   let node = Errlog.UnknownNode in
   log_issue_from_errlog ?severity_override errlog ~loc ~node ~session:0 ~ltr ~access ~extras
-    ?autofix checker issue_to_report
+    ?autofix ?file_identity checker issue_to_report
   |> ignore ;
   issue_log
 

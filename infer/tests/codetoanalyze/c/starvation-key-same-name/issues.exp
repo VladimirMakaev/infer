@@ -1,0 +1,2 @@
+codetoanalyze/c/starvation-key-same-name/worker.c, right_relock_bad, 15, DEADLOCK, ERROR, 0cc88002361fb759faee5923c9dbf66e, Potential self deadlock. `right_relock_bad` locks `&(right_connection.mutex)` in `struct Connection` twice. Reported once for `Connection::mutex` in this file.
+codetoanalyze/c/starvation-key/worker.c, left_relock_bad, 18, DEADLOCK, ERROR, a319f512876dd7d59d456b5ba72a1b66, Potential self deadlock. `left_relock_bad` locks `&(left_connection.mutex)` in `struct Connection` twice. Reported once for `Connection::mutex` in this file.

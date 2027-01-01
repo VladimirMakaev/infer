@@ -77,6 +77,16 @@ let compute_hash =
     |> Stdlib.Digest.to_hex
 
 
+(* The hash of an issue named by [identity] among all the issues of its file, whichever procedure
+   reports it. An identity is data, not a message, so it is hashed as it is: rewriting its digits,
+   as [sanitize_qualifier] does for messages, would make distinct identities one. The file is
+   named by its path from the project root and not by its base name, since two files with one
+   name are two files, and not by a path of the host. *)
+let compute_file_hash ~severity ~bug_type ~source_file ~identity =
+  Utils.better_hash (severity, bug_type, SourceFile.to_host_independent_string source_file, identity)
+  |> Stdlib.Digest.to_hex
+
+
 let loc_trace_to_jsonbug_record trace_list =
   let trace_item_to_record trace_item =
     let loc : Location.t = trace_item.Errlog.lt_loc in
@@ -415,7 +425,12 @@ module JsonIssuePrinter = MakeJsonListPrinter (struct
         ; bug_trace_max_depth= Errlog.loc_trace_max_depth err_data.loc_trace
         ; node_key= Option.map ~f:Procdesc.NodeKey.to_string err_data.node_key
         ; key= compute_key bug_type proc_name file
-        ; hash= compute_hash ~severity ~bug_type ~proc_name ~file ~qualifier:hash_qualifier
+        ; hash=
+            ( match err_data.Errlog.file_identity with
+            | Some identity ->
+                compute_file_hash ~severity ~bug_type ~source_file ~identity
+            | None ->
+                compute_hash ~severity ~bug_type ~proc_name ~file ~qualifier:hash_qualifier )
         ; dotty= error_desc_to_dotty_string err_key.err_desc
         ; infer_source_loc= json_ml_loc
         ; bug_type_hum
