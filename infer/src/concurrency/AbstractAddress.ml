@@ -390,6 +390,40 @@ let get_last_field_or_global = function
       None
 
 
+let get_object_fields tenv t =
+  match t with
+  | Global {path= (_, typ), accesses}
+  | Parameter {path= (_, typ), accesses}
+  | Opaque {path= (_, typ), accesses} ->
+      (* the type of the current object, and whether the object is exactly of that type: a global
+         is, and so is a by-value member; what a pointer points to may be of a subclass *)
+      let class_of_fields (typ : Typ.t) =
+        (* as in field lookup: a root whose address was taken and dereferenced again (a global
+           passed as [this]) keeps the type of its address *)
+        match typ.desc with
+        | Tstruct name | Tptr ({desc= Tstruct name}, _) ->
+            Some name
+        | _ ->
+            None
+      in
+      let _, _, fields =
+        List.fold accesses
+          ~init:(Some typ, (match t with Global _ -> true | _ -> false), [])
+          ~f:(fun (typ, exact, fields) (access : access) ->
+            let next = Option.bind typ ~f:(fun typ -> get_access_typ tenv typ access) in
+            match access with
+            | FieldAccess field ->
+                (next, true, (Option.bind typ ~f:class_of_fields, exact, field) :: fields)
+            | TakeAddress ->
+                (next, exact, fields)
+            | Dereference | ArrayAccess _ ->
+                (next, false, []) )
+      in
+      List.rev fields
+  | Class _ ->
+      []
+
+
 (** The object a reference-typed global was bound to, if its initialiser says so unambiguously.
 
     A C++ reference cannot be rebound, so the store in the initialiser of a reference-typed global

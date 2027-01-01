@@ -99,6 +99,12 @@ val global_key : Pvar.t -> Mangled.t * Typ.template_spec_info * SourceFile.t opt
 val get_last_field_or_global : t -> (Fieldname.t, Pvar.t) Either.t option
 (** the last field accessed by the address, or else its root if that is a global *)
 
+val get_object_fields : Tenv.t -> t -> (Typ.Name.t option * bool * Fieldname.t) list
+(** the fields the address accesses after its last dereference or array access, ie within one object
+    and its by-value members, outermost first. Each comes with the class of the object it is a field
+    of, if known, and whether that object is exactly of that class (a global or a by-value member)
+    rather than possibly of a subclass (reached through a pointer). *)
+
 (** A substitution from formal position indices to address options. [None] is used to for actuals
     that cannot be resolved to an address (eg addresses of locals or arithmetic expressions). *)
 type subst
