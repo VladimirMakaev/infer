@@ -362,6 +362,10 @@ module Attribute = struct
       (* Stored or passed through an integer conversion that Pulse evaluates as the identity, so
          the value may be outside the range of the type it is read with. Post-only, payload-free;
          appended to preserve existing ranks. *)
+    | AssumedSpecialPointer
+      (* The path took the branch of a test against a small pointer constant where the pointer is
+         one of those constants, e.g. [p <= (T* )4]: it is not a block from malloc or new. Pre-only,
+         payload-free; appended to preserve existing ranks. *)
   [@@deriving compare, equal, variants, yojson_of]
 
   type rank = int
@@ -483,6 +487,8 @@ module Attribute = struct
         F.pp_print_string f "CppDeleteMayKeepStorage"
     | ConvertedInteger ->
         F.pp_print_string f "ConvertedInteger"
+    | AssumedSpecialPointer ->
+        F.pp_print_string f "AssumedSpecialPointer"
     | AbsentFromContainer ->
         F.pp_print_string f "AbsentFromContainer"
     | AlwaysReachable ->
@@ -608,6 +614,7 @@ module Attribute = struct
 
 
   let is_suitable_for_pre = function
+    | AssumedSpecialPointer
     | DictReadConstKeys _
     | MustBeAwaited
     | MustBeNonNull _
@@ -669,6 +676,7 @@ module Attribute = struct
   let is_suitable_for_pre_summary = is_suitable_for_pre
 
   let is_suitable_for_post = function
+    | AssumedSpecialPointer
     | DictReadConstKeys _
     | Invalid (ComparedToNullInThisProcedure _, _)
     | MustBeAwaited
@@ -746,6 +754,7 @@ module Attribute = struct
     | CopiedSomewhereUnseen
     | CppDeleteMayKeepStorage
     | ConvertedInteger
+    | AssumedSpecialPointer
     | AlwaysReachable
     | Closure _
     | ConfigUsage _
@@ -891,6 +900,7 @@ module Attribute = struct
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
       | ConvertedInteger
+      | AssumedSpecialPointer
       | AbsentFromContainer
       | AddressOfCppTemporary _
       | AddressOfStackVariable _
@@ -973,6 +983,22 @@ module Attribute = struct
         false
 
 
+  let is_malloc_or_new allocator =
+    match allocator with
+    | CMalloc | CRealloc | CppNew | CppNewArray ->
+        true
+    | CustomMalloc _
+    | CustomRealloc _
+    | ObjCAlloc
+    | SwiftAlloc
+    | JavaResource _
+    | CSharpResource _
+    | HackBuilderResource _
+    | Awaitable
+    | FileDescriptor _ ->
+        false
+
+
   let filter_unreachable subst f_keep attr =
     let filter_aux things ~get_addr ~set_addr =
       let module Hashtbl = Stdlib.Hashtbl in
@@ -1018,6 +1044,7 @@ module Attribute = struct
       | CopiedSomewhereUnseen
       | CppDeleteMayKeepStorage
       | ConvertedInteger
+      | AssumedSpecialPointer
       | AlwaysReachable
       | Closure _
       | ConfigUsage (ConfigName _)
@@ -1394,6 +1421,10 @@ module Attributes = struct
 
   let is_converted_integer attrs =
     Option.is_some (Set.find_rank attrs Attribute.Variants.convertedinteger.rank)
+
+
+  let is_assumed_special_pointer attrs =
+    Option.is_some (Set.find_rank attrs Attribute.Variants.assumedspecialpointer.rank)
 
 
   let get_allocation =

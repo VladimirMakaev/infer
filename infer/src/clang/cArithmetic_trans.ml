@@ -52,6 +52,17 @@ let binary_operation_instruction source_range boi ((e1, t1) as e1_with_typ) typ
   let binop_exp ?(change_order = false) op =
     if change_order then Exp.BinOp (op, e2, e1) else Exp.BinOp (op, e1, e2)
   in
+  (* the conversion of an integer constant to a pointer type is not translated, so a nonzero
+     constant compared with a pointer, e.g. [(struct error* )4], keeps that type here: the analyses
+     can then tell a test against a special pointer value from an integer comparison *)
+  let comparison_exp op =
+    let pointer_constant (exp : Exp.t) typ =
+      match exp with Const (Cint k) when not (IntLit.iszero k) -> Exp.Cast (typ, exp) | _ -> exp
+    in
+    if Typ.is_pointer t1 && Typ.is_pointer t2 then
+      Exp.BinOp (op, pointer_constant e1 t1, pointer_constant e2 t2)
+    else binop_exp op
+  in
   match boi.Clang_ast_t.boi_kind with
   | `PtrMemD | `PtrMemI ->
       CFrontend_errors.incorrect_assumption __POS__ source_range
@@ -83,17 +94,17 @@ let binary_operation_instruction source_range boi ((e1, t1) as e1_with_typ) typ
   | `Xor ->
       (binop_exp Binop.BXor, [])
   | `LT ->
-      (binop_exp Binop.Lt, [])
+      (comparison_exp Binop.Lt, [])
   | `GT ->
-      (binop_exp Binop.Gt, [])
+      (comparison_exp Binop.Gt, [])
   | `LE ->
-      (binop_exp Binop.Le, [])
+      (comparison_exp Binop.Le, [])
   | `GE ->
-      (binop_exp Binop.Ge, [])
+      (comparison_exp Binop.Ge, [])
   | `NE ->
-      (binop_exp Binop.Ne, [])
+      (comparison_exp Binop.Ne, [])
   | `EQ ->
-      (binop_exp Binop.Eq, [])
+      (comparison_exp Binop.Eq, [])
   | `LAnd ->
       (binop_exp Binop.LAnd, [])
   | `LOr ->

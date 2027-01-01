@@ -39,6 +39,10 @@ val is_hack_resource : allocator -> bool
 
 val is_python_resource : allocator -> bool
 
+val is_malloc_or_new : allocator -> bool
+(** the C library's allocation functions and [operator new], whose blocks are never at one of the
+    small addresses that programs use as special pointer values; custom allocators are not *)
+
 (** Describes the source of taint in taint propagation.
 
     NOTE: [history] is ignored in equality and comparison. *)
@@ -272,6 +276,12 @@ type t =
           Pulse evaluates as the identity: it may be outside the range of the type it is then read
           with, so a callee's range fact about it that contradicts a call does not make the call
           infeasible. Post-only, payload-free. Appended to preserve existing ranks. *)
+  | AssumedSpecialPointer
+      (** the path took the branch of a comparison of the pointer with a small constant of a pointer
+          type, e.g. [err <= (struct error* )4], where the pointer is at most that constant: it is
+          one of the special values the program gives to that pointer type, so the path does not
+          apply to a block returned by malloc or new. Pre-only, payload-free. Appended to preserve
+          existing ranks. *)
 [@@deriving compare, equal, yojson_of]
 
 val pp : F.formatter -> t -> unit
@@ -309,6 +319,8 @@ module Attributes : sig
   val is_cpp_delete_may_keep_storage : t -> bool
 
   val is_converted_integer : t -> bool
+
+  val is_assumed_special_pointer : t -> bool
 
   val remove_allocation : t -> t
 

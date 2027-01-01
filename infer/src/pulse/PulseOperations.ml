@@ -825,6 +825,63 @@ let unsigned_comparison_cases condition : Exp.t list list =
       [[condition]]
 
 
+(* Programs give special meanings to a few small values of a pointer type, e.g.
+   [#define ERROR_OOM ((struct error* )2)]. They lie in the first page of memory, where no block is
+   ever allocated. *)
+let first_page_end = IntLit.of_int 4096
+
+(** whether [exp] is a nonzero constant of the first page of memory converted to a pointer type; the
+    frontend keeps that conversion only on an operand of a comparison of two pointers *)
+let is_special_pointer_constant (exp : Exp.t) =
+  match exp with
+  | Cast ({desc= Tptr _}, Const (Cint k)) ->
+      IntLit.gt k IntLit.zero && IntLit.lt k first_page_end
+  | _ ->
+      false
+
+
+(** Once the branch of a comparison of a pointer with a special pointer constant is assumed: when
+    the branch holds only if the pointer is in the first page of memory, i.e. it is one of the
+    program's special values, it is infeasible for a block returned by malloc or new, and otherwise
+    the callers learn that this path assumed a special value. Integer comparisons, including of an
+    address converted to an integer, are not concerned. *)
+let prune_special_pointer_comparison ~exp_lhs ~exp_rhs lhs_op rhs_op astate =
+  let pointer =
+    match (lhs_op, rhs_op) with
+    | `ValueOrigin vo, `Constant _ when is_special_pointer_constant exp_rhs ->
+        Some (ValueOrigin.value vo)
+    | `Constant _, `ValueOrigin vo when is_special_pointer_constant exp_lhs ->
+        Some (ValueOrigin.value vo)
+    | _ ->
+        None
+  in
+  match pointer with
+  | None ->
+      Sat (Ok astate)
+  | Some pointer -> (
+      let assumes_special_value =
+        match
+          Formula.and_less_equal (ConstOperand (Cint first_page_end)) (AbstractValueOperand pointer)
+            astate.AbductiveDomain.path_condition
+        with
+        | Unsat _ ->
+            true
+        | Sat _ ->
+            false
+      in
+      if not assumes_special_value then Sat (Ok astate)
+      else
+        match AddressAttributes.get_allocation_attr pointer astate with
+        | Some (allocator, _) when Attribute.is_malloc_or_new allocator ->
+            let reason () =
+              F.asprintf "%a is a block from malloc or new, not a special pointer value"
+                AbstractValue.pp pointer
+            in
+            Unsat {reason; source= __POS__}
+        | _ ->
+            Sat (Ok (AddressAttributes.abduce_one pointer AssumedSpecialPointer astate)) )
+
+
 let prune pdesc path location ~condition astate =
   let rec prune_aux ~negated exp astate =
     match (exp : Exp.t) with
@@ -876,9 +933,10 @@ let prune pdesc path location ~condition astate =
             | `ValueOrigin vo ->
                 ValueOrigin.hist vo
           in
-          let++ astate =
+          let** astate =
             PulseArithmetic.prune_binop ~negated bop (to_op lhs_op) (to_op rhs_op) astate
           in
+          let++ astate = prune_special_pointer_comparison ~exp_lhs ~exp_rhs lhs_op rhs_op astate in
           let hist =
             match (to_hist lhs_op, to_hist rhs_op) with
             | ValueHistory.Epoch, hist | hist, ValueHistory.Epoch ->

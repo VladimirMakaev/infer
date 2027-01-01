@@ -903,6 +903,21 @@ let caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attr
 
 let add_attributes pre_or_post {PathContext.timestamp} callee_attributes call_state =
   let add_for_address callee_attrs (addr_caller, caller_history) call_state =
+    ( match pre_or_post with
+    | `Pre when Attributes.is_assumed_special_pointer callee_attrs -> (
+      match AddressAttributes.get_allocation_attr addr_caller call_state.astate with
+      | Some (allocator, _) when Attribute.is_malloc_or_new allocator ->
+          (* the callee took this path because the pointer is one of the program's special
+             values, which a block from malloc or new never is *)
+          let reason () =
+            F.asprintf "%a is a block from malloc or new, not a special pointer value"
+              AbstractValue.pp addr_caller
+          in
+          raise_notrace (Contradiction (PathCondition {SatUnsat.reason; source= __POS__}))
+      | _ ->
+          () )
+    | _ ->
+        () ) ;
     let call_state, attrs_caller =
       caller_attrs_of_callee_attrs timestamp caller_history call_state callee_attrs
     in

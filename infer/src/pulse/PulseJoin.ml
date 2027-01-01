@@ -212,6 +212,8 @@ let join_one_sided_attribute (attr : Attribute.t) =
       Some (Attribute.StdVectorCapacity None)
   | AbsentFromContainer
   | AddressOfAllocatedBlock
+  (* the other path does not assume a special value, so the joined state must apply to blocks *)
+  | AssumedSpecialPointer
   | CopiedSomewhereUnseen
   | AlwaysReachable
   (* maybe we want to be more forgiving, at least we get a closure to call even if it comes from
@@ -292,6 +294,7 @@ let join_two_sided_attribute join_state (attr1 : Attribute.t) (attr2 : Attribute
   in
   match (attr1, attr2) with
   | AbsentFromContainer, AbsentFromContainer
+  | AssumedSpecialPointer, AssumedSpecialPointer
   | AlwaysReachable, AlwaysReachable
   | CppLifetimeBegun, CppLifetimeBegun
   | CppDeleteMayKeepStorage, CppDeleteMayKeepStorage

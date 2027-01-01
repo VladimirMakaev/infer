@@ -503,7 +503,22 @@ module Internal = struct
           astate.pre )
         else (
           L.d_printfln "Abducing %a:%a" CanonValue.pp address Attribute.pp attribute ;
-          if BaseMemory.mem address (astate.pre :> base_domain).heap then
+          let pre_heap = (astate.pre :> base_domain).heap in
+          let is_in_pre =
+            BaseMemory.mem address pre_heap
+            ||
+            match (attribute : Attribute.t) with
+            | AssumedSpecialPointer ->
+                (* a pointer that is only compared is a value the pre reads, with no cells *)
+                BaseMemory.exists
+                  (fun _ edges ->
+                    BaseMemory.Edges.exists edges ~f:(fun (_, (dest, _)) ->
+                        CanonValue.equal (CanonValue.canon astate dest) address ) )
+                  pre_heap
+            | _ ->
+                false
+          in
+          if is_in_pre then
             PreDomain.update astate.pre
               ~attrs:
                 (BaseAddressAttributes.add_one address attribute (astate.pre :> base_domain).attrs)
