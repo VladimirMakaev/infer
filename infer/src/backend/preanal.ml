@@ -287,6 +287,168 @@ end
 module Liveness = struct
   module VarDomain = Liveness.Domain
 
+  (** The locals whose address may already have been taken and that may be assigned further along
+      some path. Liveness counts an assignment as a kill, so a local whose address was stored
+      earlier is dead between that store and the assignment. Ending its scope there makes the
+      assignment create a new cell that the stored address does not point at, and
+      [h.pp = &p; p = &x; *h.pp] reads the old value of [p]. Keeping the local in scope until its
+      last assignment makes the assignment write the cell that the stored address points at. Before
+      its address is taken nothing can point at the local, and a new cell is harmless.
+      [VariableLifetimeBegins] starts a new object and ends both ranges, so a local declared with an
+      initializer in a loop body is still a new cell in each iteration. The frontend emits no
+      [VariableLifetimeBegins] for a declaration without an initializer: such a local keeps its cell
+      across iterations once its address is taken. *)
+  module WrittenLater = struct
+    (** the local that [instr] assigns as a whole *)
+    let assigned_pvar (instr : Sil.instr) =
+      match instr with
+      | Store {e1= Lvar pvar} ->
+          Some pvar
+      | Call (_, _, actuals, _, {CallFlags.cf_assign_last_arg= true}) -> (
+        match List.last actuals with Some (Exp.Lvar pvar, _) -> Some pvar | _ -> None )
+      | _ ->
+          None
+
+
+    module Vars = AbstractDomain.FiniteSet (Var)
+
+    (** the assignments reached along normal successors, and those reached through an exceptional
+        successor (a handler) *)
+    module Domain = AbstractDomain.PairWithBottom (Vars) (Vars)
+
+    module TransferFunctions (CFG : ProcCfg.S) = struct
+      module CFG = CFG
+      module Domain = Domain
+
+      (** the address-taken locals that are assigned somewhere in the procedure *)
+      type analysis_data = Pvar.Set.t
+
+      let exec_instr (normal, exn) assigned_address_taken _ _ (instr : Sil.instr) =
+        let normal =
+          match instr with
+          | Metadata (VariableLifetimeBegins {pvar}) ->
+              Vars.remove (Var.of_pvar pvar) normal
+          | _ -> (
+            match assigned_pvar instr with
+            | Some pvar when Pvar.Set.mem pvar assigned_address_taken ->
+                Vars.add (Var.of_pvar pvar) normal
+            | _ ->
+                normal )
+        in
+        (* any instruction of the node may throw to the handler, so its assignments are reached from
+           before the instruction too; the normal successors' facts stay killed *)
+        (Vars.union normal exn, exn)
+
+
+      let join_all astates ~into =
+        List.fold astates ~init:into ~f:(fun acc astate ->
+            Some (Option.value_map acc ~default:astate ~f:(fun acc -> Domain.join acc astate)) )
+
+
+      let filter_normal (normal, _) = (normal, Vars.bottom)
+
+      let filter_exceptional (_, exn) = (Vars.bottom, exn)
+
+      let transform_on_exceptional_edge (normal, _) = (Vars.bottom, normal)
+
+      let pp_session_name _node fmt = Format.pp_print_string fmt "written later"
+    end
+
+    module CFG = ProcCfg.Backward (ProcCfg.Exceptional)
+    module Iter = AbstractInterpreter.MakeBackwardRPO (TransferFunctions (CFG))
+
+    (** forward: the locals whose address may have been taken so far, by the rules of [AddressTaken]
+    *)
+    module TakenSoFar (CFG : ProcCfg.S) = struct
+      module CFG = CFG
+      module Domain = AddressTaken.Domain
+      module Taken = AddressTaken.TransferFunctions (CFG)
+
+      type analysis_data = unit
+
+      let exec_instr astate () node idx (instr : Sil.instr) =
+        match instr with
+        | Metadata (VariableLifetimeBegins {pvar}) ->
+            Domain.remove pvar astate
+        | _ ->
+            Taken.exec_instr astate () node idx instr
+
+
+      let pp_session_name _node fmt = Format.pp_print_string fmt "address taken so far"
+    end
+
+    module TakenIter = AbstractInterpreter.MakeRPO (TakenSoFar (ProcCfg.Exceptional))
+
+    type t =
+      { written: Domain.t AbstractInterpreter.State.t Iter.InvariantMap.t
+      ; taken: AddressTaken.Domain.t AbstractInterpreter.State.t TakenIter.InvariantMap.t }
+
+    (** [None] when no address-taken local is assigned, which is the common case. The locals a
+        closure captured by reference never leave the scope early and are left out. *)
+    let compute proc_desc ~address_taken ~captured_by_ref =
+      let assigned_address_taken =
+        if AddressTaken.Domain.is_empty address_taken then Pvar.Set.empty
+        else
+          Procdesc.fold_instrs proc_desc ~init:Pvar.Set.empty ~f:(fun acc _node instr ->
+              match assigned_pvar instr with
+              | Some pvar
+                when AddressTaken.Domain.mem pvar address_taken
+                     && not (Pvar.Set.mem pvar captured_by_ref) ->
+                  Pvar.Set.add pvar acc
+              | _ ->
+                  acc )
+      in
+      if Pvar.Set.is_empty assigned_address_taken then None
+      else
+        let written =
+          Iter.exec_cfg (CFG.from_pdesc proc_desc) ~initial:Domain.bottom assigned_address_taken
+        in
+        let taken =
+          TakenIter.exec_cfg
+            (ProcCfg.Exceptional.from_pdesc proc_desc)
+            ~initial:AddressTaken.Domain.empty ()
+        in
+        Some {written; taken}
+
+
+    let add_kept written taken vars =
+      Vars.fold
+        (fun var vars ->
+          match Var.get_pvar var with
+          | Some pvar when AddressTaken.Domain.mem pvar taken ->
+              VarDomain.add var vars
+          | _ ->
+              vars )
+        written vars
+
+
+    (* note: [written] is backward, so its post and pre are reversed; as in liveness, the state
+       before a node is the normal part, which already holds the handlers' assignments, and the
+       state after it joins both parts *)
+    let add_before t node_id vars =
+      match t with
+      | None ->
+          vars
+      | Some {written; taken} -> (
+        match (Iter.extract_post node_id written, TakenIter.extract_pre node_id taken) with
+        | Some (written, _), Some taken ->
+            add_kept written taken vars
+        | _ ->
+            vars )
+
+
+    let add_after t node_id vars =
+      match t with
+      | None ->
+          vars
+      | Some {written; taken} -> (
+        match (Iter.extract_pre node_id written, TakenIter.extract_post node_id taken) with
+        | Some (normal, exn), Some taken ->
+            add_kept (Vars.union normal exn) taken vars
+        | _ ->
+            vars )
+  end
+
   (** computes the non-nullified reaching definitions at the end of each node by building on the
       results of a liveness analysis to be precise, what we want to compute is:
 
@@ -304,14 +466,16 @@ module Liveness = struct
 
     module CFG = ProcCfg.Exceptional
 
-    type analysis_data = Liveness.t
+    type analysis_data = Liveness.t * WrittenLater.t option
 
-    let postprocess ((reaching_defs, _) as astate) node liveness_inv_map =
+    let postprocess ((reaching_defs, _) as astate) node (liveness_inv_map, written_later) =
       let node_id = Procdesc.Node.get_id (CFG.Node.underlying_node node) in
       match
         (Liveness.live_before node_id liveness_inv_map, Liveness.live_after node_id liveness_inv_map)
       with
       | Some live_before, Some live_after ->
+          let live_before = WrittenLater.add_before written_later node_id live_before in
+          let live_after = WrittenLater.add_after written_later node_id live_after in
           let to_nullify = VarDomain.diff (VarDomain.union live_before reaching_defs) live_after in
           let reaching_defs' = VarDomain.diff reaching_defs to_nullify in
           (reaching_defs', to_nullify)
@@ -338,8 +502,7 @@ module Liveness = struct
 
     let is_last_instr_in_node instr node = phys_equal (last_instr_in_node node) instr
 
-    let exec_instr ((active_defs, to_nullify) as astate) liveness_inv_map node _ (instr : Sil.instr)
-        =
+    let exec_instr ((active_defs, to_nullify) as astate) analysis_data node _ (instr : Sil.instr) =
       let astate' =
         match instr with
         | Load {id= lhs_id} ->
@@ -381,8 +544,7 @@ module Liveness = struct
               Procname.pp
               (Procdesc.Node.get_proc_name node)
       in
-      if is_last_instr_in_node instr node then postprocess astate' node liveness_inv_map
-      else astate'
+      if is_last_instr_in_node instr node then postprocess astate' node analysis_data else astate'
 
 
     let pp_session_name _node fmt = Format.pp_print_string fmt "nullify"
@@ -422,11 +584,16 @@ module Liveness = struct
     in
     let nullify_proc_cfg = ProcCfg.Exceptional.from_pdesc proc_desc in
     let initial = (VarDomain.bottom, VarDomain.bottom) in
-    let nullify_inv_map = NullifyAnalysis.exec_cfg nullify_proc_cfg liveness_inv_map ~initial in
     (* only nullify pvars that are local; don't nullify those that can escape, and treat a local
        a closure captured by reference as one of those: it is still read, through the closure,
        after liveness believes it dead *)
     let captured_by_ref = captured_by_ref_pvars proc_desc in
+    let written_later =
+      WrittenLater.compute proc_desc ~address_taken:address_taken_vars ~captured_by_ref
+    in
+    let nullify_inv_map =
+      NullifyAnalysis.exec_cfg nullify_proc_cfg (liveness_inv_map, written_later) ~initial
+    in
     let is_local pvar =
       (not (Liveness.is_always_in_scope proc_desc pvar)) && not (Pvar.Set.mem pvar captured_by_ref)
     in

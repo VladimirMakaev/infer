@@ -113,8 +113,8 @@ float homog_oob() {
   return v.x;
 }
 
-// The separate direct-dereference initialization gap is pinned as silent here.
-float FN_star_cast_read_z() {
+// the store through the cast address writes the first field only
+float star_cast_read_z_bad() {
   Vec3 v;
   *reinterpret_cast<float*>(&v) = 1;
   return v.z;

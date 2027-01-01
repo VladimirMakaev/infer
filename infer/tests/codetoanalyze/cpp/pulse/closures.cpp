@@ -431,13 +431,13 @@ void capture_false_by_value_ok() {
   f();
 }
 
-void FP_update_inside_lambda_visible_outside_ok() {
-  int x = 0; // there are two variables x in the symbolic state `roots={ &x=v3,
-             // &x=v1 }`
-  auto f = [&xx = x]() {
-    xx++;
-  }; // one variable disappear because of dealloc instruction
-  x = 7; // again there are two variables x in the symbolic state
+// the init-capture holds the address of [x]: the assignment after the
+// capture writes the cell that the lambda increments, so [x] is 8 after the
+// call
+void update_inside_lambda_visible_outside_ok() {
+  int x = 0;
+  auto f = [&xx = x]() { xx++; };
+  x = 7;
   f();
   if (x != 8) {
     int* p = nullptr;
