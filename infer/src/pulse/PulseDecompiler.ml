@@ -44,7 +44,27 @@ end = struct
   let pp fmt m = AbstractValue.Map.pp ~pp_value:DecompilerExpr.pp_source_expr fmt m
 end
 
-type t = Invalid  (** to store in summaries *) | Map of Map.t [@@deriving show {with_path= false}]
+(** the names of the nulls of models' null cases, by the history each null was left with *)
+module NullCases = struct
+  module M = PrettyPrintable.MakePPMap (ValueHistory)
+
+  type t = DecompilerExpr.source_expr M.t
+
+  let pp = M.pp ~pp_value:DecompilerExpr.pp_source_expr
+
+  let singleton = M.singleton
+
+  let add = M.add
+
+  let find_opt = M.find_opt
+end
+
+type t =
+  | Invalid  (** to store in summaries *)
+  | Map of Map.t
+  | MapWithNullCases of Map.t * NullCases.t
+      (** only paths that went through a model's null case pay for the extra map *)
+[@@deriving show {with_path= false}]
 
 let empty = Map Map.empty
 
@@ -53,11 +73,19 @@ let invalid = Invalid
 let assert_valid = function
   | Invalid ->
       L.die InternalError "Invalid decompiler found!"
-  | Map m ->
+  | Map m | MapWithNullCases (m, _) ->
       m
 
 
-let map_valid decompiler f = Map (f (assert_valid decompiler))
+let map_valid decompiler f =
+  match decompiler with
+  | Invalid ->
+      L.die InternalError "Invalid decompiler found!"
+  | Map m ->
+      Map (f m)
+  | MapWithNullCases (m, null_cases) ->
+      MapWithNullCases (f m, null_cases)
+
 
 let ( let+ ) = map_valid
 
@@ -112,6 +140,35 @@ let add_access_source v (access : Access.t) ~src decompiler =
         decompiler )
   | SourceExpr ((base, accesses), _) ->
       Map.add v (base, access_of_memory_access decompiler access :: accesses) decompiler
+
+
+let add_null_case hist source_expr decompiler =
+  match decompiler with
+  | Invalid ->
+      L.die InternalError "Invalid decompiler found!"
+  | Map m ->
+      MapWithNullCases (m, NullCases.singleton hist source_expr)
+  | MapWithNullCases (m, null_cases) ->
+      MapWithNullCases (m, NullCases.add hist source_expr null_cases)
+
+
+let add_null_case_of hist ~src decompiler =
+  match Map.find src (assert_valid decompiler) with
+  | Unknown _ ->
+      decompiler
+  | SourceExpr (source_expr, _) ->
+      add_null_case hist source_expr decompiler
+
+
+let find_null_case (v, hist) decompiler =
+  match decompiler with
+  | Invalid ->
+      L.die InternalError "Invalid decompiler found!"
+  | Map _ ->
+      None
+  | MapWithNullCases (_, null_cases) ->
+      NullCases.find_opt hist null_cases
+      |> Option.map ~f:(fun source_expr -> DecompilerExpr.SourceExpr (source_expr, Some v))
 
 
 let find_access v (access : Access.t) ~src decompiler =

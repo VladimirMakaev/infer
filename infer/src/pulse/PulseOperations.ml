@@ -69,10 +69,12 @@ let check_addr_access path ?must_be_valid_reason ?origin ?(volatile_access = fal
     location (address, history) astate =
   let access_trace = Trace.Immediate {location; history} in
   let decompile astate =
-    match origin with
-    | Some value_origin ->
+    match (Decompiler.find_null_case (address, history) astate, origin) with
+    | Some expr, _ ->
+        expr
+    | None, Some value_origin ->
         Decompiler.find_from_origin value_origin astate
-    | None ->
+    | None, None ->
         Decompiler.find address astate
   in
   let* astate =
@@ -159,7 +161,9 @@ let check_non_null path location callee position (address, history) astate =
         { diagnostic=
             Diagnostic.AccessToInvalidAddress
               { calling_context= []
-              ; invalid_address= Decompiler.find address astate
+              ; invalid_address=
+                  Decompiler.find_null_case (address, history) astate
+                  |> Option.value_or_thunk ~default:(fun () -> Decompiler.find address astate)
               ; invalidation
               ; invalidation_trace
               ; access_trace

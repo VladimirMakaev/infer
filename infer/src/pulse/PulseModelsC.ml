@@ -54,12 +54,15 @@ let invalidate path access_path location cause addr_trace : unit DSL.model_monad
 
 let return_null_dsl : unit DSL.model_monad =
   let open DSL.Syntax in
-  let* {path; location; ret= ret_id, _} = get_data in
+  let* {analysis_data= {proc_desc}; path; location; callee_procname; ret= ret_id, _} = get_data in
   let* ret_addr = fresh ~more:"(null case)" () in
   assign_ret ret_addr @@> and_eq_int ret_addr IntLit.zero
   @@> invalidate path
         (StackAddress (Var.of_id ret_id, snd ret_addr))
         location (ConstantDereference IntLit.zero) ret_addr
+  @@> exec_command
+        (Decompiler.add_null_case_expr proc_desc ~callee:callee_procname ~location ret_id
+           (DecompilerExpr.ReturnValue (ModelName callee_procname), []) )
 
 
 let alloc_common_dsl ~null_case ~initialize allocator size_exp_opt : unit DSL.model_monad =

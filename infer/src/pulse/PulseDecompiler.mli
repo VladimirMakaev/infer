@@ -34,6 +34,16 @@ val add_call_source :
 
 val add_access_source : key -> Access.t -> src:key -> t -> t
 
+val add_null_case : ValueHistory.t -> DecompilerExpr.source_expr -> t -> t
+(** Name the null that a model's null case left with this history (see {!find_null_case}). *)
+
+val add_null_case_of : ValueHistory.t -> src:key -> t -> t
+(** {!add_null_case} with the expression of [src], if [src] has one. *)
+
+val find_null_case : AbstractValue.t * ValueHistory.t -> t -> DecompilerExpr.t option
+(** The name of the null case whose history this is exactly: a value with that history is the null
+    itself, not a copy that went through memory. *)
+
 val find_access : key -> Access.t -> src:key -> t -> DecompilerExpr.t option
 (** The expression for the value reached from [src] by [access], without recording it; [None] when
     [src] has no expression of its own. *)

@@ -1240,7 +1240,7 @@ let call_aux disjunct_limit ({InterproceduralAnalysis.tenv} as analysis_data) pa
 (** the posts of an unknown call to a declared-only C function or C++ method according to the
     nullability of its returned pointer; the null case is invalidated like the null values of models
     so that dereferencing it is reported *)
-let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
+let apply_return_nullability_annotation proc_desc path call_loc callee_pname ~ret astate =
   let unknown_post = [Ok (ContinueProgram astate)] in
   if
     Config.pulse_nullability_annotations && Language.curr_language_is Clang
@@ -1266,6 +1266,9 @@ let apply_return_nullability_annotation path call_loc callee_pname ~ret astate =
             PulseOperations.invalidate path
               (StackAddress (Var.of_id (fst ret), hist))
               call_loc (ConstantDereference IntLit.zero) (ret_val, hist) astate
+            (* the unknown call named [ret_val] when it was still fresh *)
+            |> Decompiler.add_null_case_source proc_desc ~callee:callee_pname ~location:call_loc
+                 (fst ret) ~src:ret_val
           in
           unknown_post @ null
         else if Annotations.ia_is_nonnull ret_annots then
@@ -1375,7 +1378,8 @@ let call_aux_unknown ?(summary_fields = []) ~cause limit
          ~default:([Ok (ContinueProgram astate_unknown)], (non_disj_caller, None))
          ~f:(unknown_objc_nil_messaging astate_unknown callee_pname)
   else
-    ( apply_return_nullability_annotation path call_loc callee_pname ~ret astate_unknown
+    ( apply_return_nullability_annotation analysis_data.InterproceduralAnalysis.proc_desc path
+        call_loc callee_pname ~ret astate_unknown
     , (non_disj_caller, None) )
 
 

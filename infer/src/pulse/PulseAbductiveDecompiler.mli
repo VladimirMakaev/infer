@@ -23,6 +23,35 @@ val add_call_source :
   -> AbductiveDomain.t
   -> AbductiveDomain.t
 
+val add_null_case_source :
+     Procdesc.t
+  -> callee:Procname.t
+  -> location:Location.t
+  -> Ident.t
+  -> src:AbstractValue.t
+  -> AbductiveDomain.t
+  -> AbductiveDomain.t
+(** A model of the call to [callee] at [location] in the procedure has just bound the identifier to
+    the null of its null case, equal to 0: name that null after [src], the value the call was named
+    by, from the history the identifier now has. Every zero of a path is one value, so the name
+    cannot go with the value: see {!find_null_case}. Nothing is named when the call is not the only
+    one to that name on its source line, or when [callee] is a builtin standing for an operator. *)
+
+val add_null_case_expr :
+     Procdesc.t
+  -> callee:Procname.t
+  -> location:Location.t
+  -> Ident.t
+  -> DecompilerExpr.source_expr
+  -> AbductiveDomain.t
+  -> AbductiveDomain.t
+(** {!add_null_case_source} with the expression to name the null by *)
+
+val find_null_case :
+  AbstractValue.t * ValueHistory.t -> AbductiveDomain.t -> DecompilerExpr.t option
+(** The name of the null case whose history this is: the value is the null a model's null case
+    returned, reaching here without going through memory. [None] otherwise. *)
+
 val find : AbstractValue.t -> AbductiveDomain.t -> DecompilerExpr.t
 
 val find_from_origin : ValueOrigin.t -> AbductiveDomain.t -> DecompilerExpr.t

@@ -5244,7 +5244,9 @@ let nullable_model_unknown args : model =
   start_model
   @@ fun () ->
   L.d_printfln ~color:Orange "model for matching nullable functions" ;
-  let* {analysis_data= {tenv}; callee_procname; path; location; ret= ret_id, _} = get_data in
+  let* {analysis_data= {tenv; proc_desc}; callee_procname; path; location; ret= ret_id, _} =
+    get_data
+  in
   let* () = lift_to_monad (lift_model (PulseModelsImport.Basic.skipped_known_call args)) in
   let has_return_param =
     Option.exists (IRAttributes.load callee_procname) ~f:(fun attrs ->
@@ -5282,7 +5284,10 @@ let nullable_model_unknown args : model =
              AddressAttributes.add_one (fst res) (nullable_failure_origin callee_procname location)
              |> exec_command
            in
-           assign_ret res )
+           let* () = assign_ret res in
+           (* the unknown call named [v] when it was still fresh *)
+           Decompiler.add_null_case_source proc_desc ~callee:callee_procname ~location ret_id ~src:v
+           |> exec_command )
         ; prune_positive res ]
 
 
@@ -5290,7 +5295,7 @@ let nullable_model_unknown args : model =
    applied post rather than from the state before the call, so it carries the callee's side
    effects too: a null disjunct without them is precisely the false positive that replacing the
    call produced -- the caller would see a global the callee writes still holding its old value. *)
-let with_null_return_disjuncts path location callee_procname ret_id results =
+let with_null_return_disjuncts proc_desc path location callee_procname ret_id results =
   let null_return astate =
     (* A FRESH value, not the one the summary returned. The surviving disjuncts of a capped
        summary all return something the formula already knows is non-null -- the address of a
@@ -5308,10 +5313,17 @@ let with_null_return_disjuncts path location callee_procname ret_id results =
     | Unsat _ | Sat (FatalError _) ->
         None
     | Sat (Ok astate) | Sat (Recoverable (astate, _)) ->
-        Some
-          ( PulseOperations.invalidate path UntraceableAccess location null_deref value astate
+        let summary_ret = PulseOperations.read_id ret_id astate in
+        let astate =
+          PulseOperations.invalidate path UntraceableAccess location null_deref value astate
           |> AddressAttributes.add_one v (nullable_failure_origin callee_procname location)
-          |> PulseOperations.write_id ret_id value )
+          |> PulseOperations.write_id ret_id value
+        in
+        (* name the null after the call, as the value the summary returns is named *)
+        Some
+          (Option.value_map summary_ret ~default:astate ~f:(fun (summary_ret, _) ->
+               Decompiler.add_null_case_source proc_desc ~callee:callee_procname ~location ret_id
+                 ~src:summary_ret astate ) )
   in
   (* Interleaved rather than appended: a capped callee has as many posts as the cap allows, so
      doubling them takes the caller over its own cap, and whichever end gets truncated would be
@@ -5361,7 +5373,9 @@ let nullable_model args : model =
           ~formals_opt PulseOperations.ResolvedCall call_flags astate non_disj
       in
       let results =
-        if add_null then with_null_return_disjuncts path location callee_procname (fst ret) results
+        if add_null then
+          with_null_return_disjuncts analysis_data.InterproceduralAnalysis.proc_desc path location
+            callee_procname (fst ret) results
         else results
       in
       (results, non_disj)

@@ -389,4 +389,12 @@ int infeasible_call_ok(int x) {
   return 0;
 }
 
+// FN: the null cases of two different capped callees reaching one dereference are two findings, but
+// the conditional's temporary keeps their nulls from being named after the calls, so both read the
+// same and only one is reported
+int FN_two_capped_callees_one_site_bad(int key) {
+  return (key > 0 ? dangerous_capped(1, 1, 1, 1, 1) : dangerous_fall_over_cap(1, 1, 1, 1, 1))
+      ->level;
+}
+
 } // namespace nullable_return_defined_body
