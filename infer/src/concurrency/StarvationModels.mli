@@ -94,4 +94,4 @@ val is_lazy_coroutine_task_type : Typ.t -> bool
     the comment on [lazy_coroutine_task_types] *)
 
 val is_coroutine_blocking_wait : Procname.t -> bool
-(** [folly::coro::blockingWait], which runs the task on the calling thread *)
+(** [folly::coro::blockingWait] and [unifex::sync_wait], which run the task on the calling thread *)

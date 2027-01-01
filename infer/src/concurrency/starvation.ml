@@ -491,8 +491,9 @@ module TransferFunctions (CFG : ProcCfg.S) = struct
       | _ ->
           None
     in
-    (* ... and the places that DO run it on this thread: [co_await task] and
-       [folly::coro::blockingWait(task)]. Whatever the body locks is held right here. *)
+    (* ... and the places that DO run it on this thread: [co_await task],
+       [folly::coro::blockingWait(task)] and [unifex::sync_wait(task)]. Whatever the body locks is
+       held right here. *)
     let treat_coroutine_execution () =
       let runs_task_inline =
         Procname.equal callee BuiltinDecl.__builtin_cxx_co_await

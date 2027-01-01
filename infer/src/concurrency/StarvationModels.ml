@@ -465,8 +465,12 @@ let may_execute_arbitrary_code =
     expression is not in the exported clang AST (a [CoroutineBodyStmt] gives us only the body, the
     promise declaration and the return value). Everything here returns a task whose body is known
     not to start until it is awaited or handed to an executor. Keep it narrow: a type added wrongly
-    silences real deadlocks at the creation site. *)
-let lazy_coroutine_task_types = ["folly::coro::Task"; "folly::coro::AsyncGenerator"]
+    silences real deadlocks at the creation site. A type reached through an alias template is listed
+    under the name the alias stands for, since that is the only name the frontend sees:
+    [unifex::task<T>] is [unifex::_task::_task<T, false>::type]. *)
+let lazy_coroutine_task_types =
+  ["folly::coro::Task"; "folly::coro::AsyncGenerator"; "unifex::_task::_task"]
+
 
 let is_lazy_coroutine_task_name name =
   let without_template = Typ.Name.qual_name name |> QualifiedCppName.to_qual_string in
@@ -483,12 +487,12 @@ let is_lazy_coroutine_task_type (typ : Typ.t) =
       false
 
 
-(** [folly::coro::blockingWait] runs the task to completion on the calling thread, so whatever the
-    body locks IS held here. *)
+(** [folly::coro::blockingWait] and [unifex::sync_wait] run the task to completion on the calling
+    thread, so whatever the body locks IS held here. *)
 let is_coroutine_blocking_wait procname =
   match procname with
   | Procname.ObjC_Cpp _ | Procname.C _ -> (
-    (* exactly this function, qualified. A substring of the printed name also matched
+    (* exactly these functions, qualified. A substring of the printed name also matched
          [blockingWaitAsync], which does not run the task on this thread, and anything ending
          in the same three components, such as a lookalike in another namespace. Template
          arguments are not part of the qualified name, so both the bare and the instantiated
@@ -499,6 +503,10 @@ let is_coroutine_blocking_wait procname =
              instantiated name arrives as [blockingWait<void>]; compare the name before them so
              that the bare and instantiated forms both match and nothing else does *)
         String.take_while last ~f:(fun c -> not (Char.equal c '<')) |> String.equal "blockingWait"
+    | ["unifex"; "_sync_wait_cpo"; "_fn"; last] ->
+        (* [unifex::sync_wait] is an object of this class, so calling it calls this operator;
+             its template arguments are dropped as above *)
+        String.take_while last ~f:(fun c -> not (Char.equal c '<')) |> String.equal "operator()"
     | _ ->
         false )
   | _ ->
