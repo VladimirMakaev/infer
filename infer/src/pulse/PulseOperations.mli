@@ -108,6 +108,32 @@ val forget_file_descriptors_passed_by_value : (AbstractValue.t * Typ.t) list -> 
 (** Remove the allocation attribute of the file descriptors among the given non-pointer arguments,
     for calls that can take ownership of them. *)
 
+val std_pair_holds_descriptor : Typ.Name.t -> AbstractValue.t -> t -> bool
+(** [std_pair_holds_descriptor pair_name pair astate]: [pair_name] is a [std::pair] of integers that
+    keep an [int] value (no [bool], nothing narrower), whose destructor does nothing, and one of the
+    elements of [pair] is a file descriptor *)
+
+val std_pair_elements_holding_descriptor :
+     Typ.Name.t
+  -> ((AbstractValue.t * ValueHistory.t) * Typ.t) list
+  -> t
+  -> ((AbstractValue.t * ValueHistory.t) * (AbstractValue.t * ValueHistory.t)) option
+(** [std_pair_elements_holding_descriptor pair_name args astate] are the elements that the
+    constructor arguments [args] give such a [std::pair] [pair_name]: two elements (an argument of
+    reference type stands for the value it refers to), or those of one pair of the same type, which
+    is copied. [None] unless one of them is a file descriptor. *)
+
+val store_std_pair_elements :
+     PathContext.t
+  -> Location.t
+  -> Typ.Name.t
+  -> AbstractValue.t * ValueHistory.t
+  -> (AbstractValue.t * ValueHistory.t) * (AbstractValue.t * ValueHistory.t)
+  -> t
+  -> t
+(** [store_std_pair_elements path location pair_name pair (first, second) astate] stores the
+    elements in the [first] and [second] fields of [pair], as [std::pair]'s constructors do *)
+
 val eval :
      PathContext.t
   -> ?volatile_access:bool
