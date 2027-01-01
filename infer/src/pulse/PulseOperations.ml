@@ -502,6 +502,45 @@ let rec constant_of_field_base (exp : Exp.t) =
       None
 
 
+(** [exp] names storage inside a union, which other members of the union share *)
+let rec is_in_union (exp : Exp.t) =
+  match exp with
+  | Lfield ({exp= base}, _, struct_typ) ->
+      (match struct_typ.desc with Tstruct name -> Typ.Name.is_union name | _ -> false)
+      || is_in_union base
+  | Lindex (base, _) | Cast (_, base) ->
+      is_in_union base
+  | _ ->
+      false
+
+
+(** [e_lhs + index] steps through the elements of a struct member declared as an array: the frontend
+    keeps the pointer type of such an operand as a cast when its pointee is the element type (see
+    [CArithmetic_trans]); steps in other units have no such cast. Not for members in a union, whose
+    storage other members share, nor for an index known to be negative. *)
+let is_array_element_step (bop : Binop.t) (e_lhs : Exp.t) index astate =
+  match (bop, e_lhs) with
+  | PlusPI, Cast ({desc= Tptr (pointee, _)}, (Lfield ({exp= base}, field, struct_typ) as member)) ->
+      Option.is_none (constant_of_field_base base)
+      && (not (is_in_union member))
+      && ( match PulseArithmetic.as_constant_q astate index with
+        | Some q ->
+            Q.geq q Q.zero
+        | None ->
+            true )
+      && PulseContext.tenv ()
+         |> Option.bind ~f:(fun tenv ->
+             Struct.fld_typ_opt ~lookup:(Tenv.lookup tenv) field struct_typ )
+         |> Option.exists ~f:(fun (field_typ : Typ.t) ->
+             match field_typ.desc with
+             | Tarray {elt} ->
+                 Typ.equal_ignore_quals elt pointee
+             | _ ->
+                 false )
+  | _ ->
+      false
+
+
 let constant_address (path : PathContext.t) location i (astate, v) =
   let invalidation = Invalidation.ConstantDereference i in
   let astate =
@@ -700,7 +739,20 @@ and eval_to_value_origin (path : PathContext.t) ?volatile_access mode location e
   | BinOp (bop, e_lhs, e_rhs) ->
       let** astate, (addr_lhs, hist_lhs) = eval path Read location e_lhs astate in
       let** astate, (addr_rhs, hist_rhs) = eval path Read location e_rhs astate in
-      let binop_addr = AbstractValue.mk_fresh () in
+      let** astate, binop_addr =
+        if is_array_element_step bop e_lhs addr_rhs astate then
+          (* C defines [a + i] for an array [a] as [&a[i]]: the result is the address of the
+             element, found through the same memory edge as the subscript finds it, so that what is
+             stored there stays part of the object; the arithmetic below still relates it to [a] *)
+          let++ astate, (element, _) =
+            Sat
+              (eval_access path NoAccess location (addr_lhs, hist_lhs)
+                 (ArrayAccess (StdTyp.void, addr_rhs))
+                 astate )
+          in
+          (astate, element)
+        else Sat (Ok (astate, AbstractValue.mk_fresh ()))
+      in
       let++ astate, binop_addr =
         PulseArithmetic.eval_binop binop_addr bop (AbstractValueOperand addr_lhs)
           (AbstractValueOperand addr_rhs) astate

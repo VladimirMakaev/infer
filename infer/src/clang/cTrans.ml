@@ -1554,8 +1554,9 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
         in
         let binop_control, return =
           let exp_op, instr_bin =
-            CArithmetic_trans.binary_operation_instruction stmt_info.Clang_ast_t.si_source_range
-              binary_operator_info exp_typ1 res_typ exp_typ2 sil_loc
+            CArithmetic_trans.binary_operation_instruction context.CContext.tenv
+              stmt_info.Clang_ast_t.si_source_range binary_operator_info exp_typ1 res_typ exp_typ2
+              sil_loc
           in
           (* Create a node if the priority if free and there are instructions *)
           let creating_node =

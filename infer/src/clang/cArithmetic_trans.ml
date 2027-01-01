@@ -44,10 +44,27 @@ let compound_assignment_binary_operation_instruction boi_kind (e1, t1) typ (e2, 
   (e1, instrs)
 
 
+(** The pointer operand [exp] of type [typ] of an addition, with [typ] kept as a cast when [exp] is
+    the address of a struct member declared as an array of [typ]'s pointee. Conversions between
+    pointer types are not translated, so this is the only way to tell an element step [a + k] on the
+    array [a] from a step in bytes after a cast to [char *], or in whole arrays as in [&a + k],
+    which otherwise give the same expression. *)
+let element_step_operand tenv ((exp : Exp.t), (typ : Typ.t)) =
+  match (exp, typ.desc) with
+  | Lfield (_, field, struct_typ), Tptr (pointee, _) -> (
+    match Struct.fld_typ_opt ~lookup:(Tenv.lookup tenv) field struct_typ with
+    | Some {desc= Tarray {elt}} when Typ.equal_ignore_quals elt pointee ->
+        Exp.Cast (typ, exp)
+    | _ ->
+        exp )
+  | _ ->
+      exp
+
+
 (** Returns a pair ([binary_expression], instructions). "binary_expression" is returned when we are
     calculating an expression "instructions" is not empty when the binary operator is actually a
     statement like an assignment. *)
-let binary_operation_instruction source_range boi ((e1, t1) as e1_with_typ) typ
+let binary_operation_instruction tenv source_range boi ((e1, t1) as e1_with_typ) typ
     ((e2, t2) as e2_with_typ) loc =
   let binop_exp ?(change_order = false) op =
     if change_order then Exp.BinOp (op, e2, e1) else Exp.BinOp (op, e1, e2)
@@ -59,8 +76,10 @@ let binary_operation_instruction source_range boi ((e1, t1) as e1_with_typ) typ
         (Pp.of_string ~f:Clang_ast_j.string_of_binary_operator_info)
         boi
   | `Add ->
-      if Typ.is_pointer t1 then (binop_exp Binop.PlusPI, [])
-      else if Typ.is_pointer t2 then (binop_exp ~change_order:true Binop.PlusPI, [])
+      if Typ.is_pointer t1 then
+        (Exp.BinOp (Binop.PlusPI, element_step_operand tenv e1_with_typ, e2), [])
+      else if Typ.is_pointer t2 then
+        (Exp.BinOp (Binop.PlusPI, element_step_operand tenv e2_with_typ, e1), [])
       else (binop_exp (Binop.PlusA (Typ.get_ikind_opt typ)), [])
   | `Mul ->
       (binop_exp (Binop.Mult (Typ.get_ikind_opt typ)), [])
