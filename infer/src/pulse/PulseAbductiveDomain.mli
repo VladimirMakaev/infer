@@ -473,6 +473,10 @@ val reachable_addresses_from :
   -> AbstractValue.Set.t
 (** Compute the set of abstract addresses that are reachable from given abstract addresses. *)
 
+val within_limit : t -> t
+(** the state without the edges that the object under construction keeps beyond the recency limit,
+    for checks that explore the post-condition at every instruction or call *)
+
 val get_unreachable_attributes : t -> AbstractValue.t list
 (** collect the addresses that have attributes but are unreachable in the current post-condition *)
 

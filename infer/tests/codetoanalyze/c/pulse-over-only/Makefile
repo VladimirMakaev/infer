@@ -16,6 +16,6 @@ INFER_OPTIONS = \
 
 INFERPRINT_OPTIONS = --issues-tests
 
-SOURCES = $(wildcard *.c */*.c)
+SOURCES = $(wildcard *.c */*.c *.cpp)
 
 include $(TESTS_DIR)/clang.make

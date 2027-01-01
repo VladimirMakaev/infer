@@ -3193,10 +3193,27 @@ let tree_borrows_init_formals proc_attrs specialization astate =
   else astate
 
 
+(** see {!PulseBaseMemory.is_object_under_construction} *)
+let set_constructor_this {ProcAttributes.proc_name; formals} astate =
+  let this_addr =
+    match formals with
+    | (this_mangled, _, _) :: _
+      when Language.curr_language_is Clang && Procname.is_constructor proc_name
+           && Mangled.is_this this_mangled ->
+        Stack.find_opt (Pvar.mk this_mangled proc_name |> Var.of_pvar) astate
+        |> Option.map ~f:(fun this_var -> fst (ValueOrigin.addr_hist this_var))
+    | _ ->
+        None
+  in
+  UnsafeMemory.set_constructor_this this_addr ;
+  astate
+
+
 let initial tenv proc_attrs specialization location =
   let path = PathContext.initial in
   let initial_astate =
     AbductiveDomain.mk_initial tenv proc_attrs
+    |> set_constructor_this proc_attrs
     |> Option.value_map specialization ~default:Fun.id ~f:(fun spec ->
         PulseSpecialization.apply spec location )
     |> PulseSummary.initial_with_positive_self proc_attrs

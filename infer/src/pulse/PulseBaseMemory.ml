@@ -32,18 +32,17 @@ module Edges = struct
   let yojson_of_t edges = [%yojson_of: (Access.t * AddrTrace.t) list] (M.bindings edges)
 
   let canonicalize ~get_var_repr edges =
-    let edges', changed =
-      M.fold edges
-        ~init:(M.add_loss_from ~from:edges M.empty, false)
-        ~f:(fun (edges', changed) (access, (addr, hist)) ->
+    let changed = ref false in
+    let edges' =
+      M.rebuild edges ~f:(fun ((access, (addr, hist)) as binding) ->
           let addr' = get_var_repr addr in
           let access' = Access.canonicalize ~get_var_repr access in
-          let changed =
-            changed || not (AbstractValue.equal addr addr' && phys_equal access access')
-          in
-          (M.add access' (addr', hist) edges', changed) )
+          if AbstractValue.equal addr addr' && phys_equal access access' then binding
+          else (
+            changed := true ;
+            (access', (addr', hist)) ) )
     in
-    if changed then edges' else edges
+    if !changed then edges' else edges
 
 
   let subst_var (v, v') edges =
@@ -60,10 +59,89 @@ let register_address addr memory =
   if Graph.mem addr memory then memory else Graph.add addr Edges.empty memory
 
 
+(** the address of the variable [this] of the constructor being analysed, if any *)
+let constructor_this = AnalysisGlobalState.make_dls ~init:(fun () -> None)
+
+let set_constructor_this this_addr = DLS.set constructor_this this_addr
+
+(** The object that a constructor builds keeps all its edges in the post, whatever the recency
+    limit: the constructor writes every member, and a member it forgot having written would, when
+    read again, become a requirement of its precondition that the uninitialized object of a caller
+    fails. The pre keeps the limit (see [add_edge_within_limit]). *)
+let object_under_construction memory =
+  match DLS.get constructor_this with
+  | None ->
+      None
+  | Some this_addr ->
+      Graph.find_opt this_addr memory
+      |> Option.bind ~f:(Edges.find_opt Access.Dereference)
+      |> Option.map ~f:fst
+
+
+let is_object_under_construction memory addr =
+  Option.exists (object_under_construction memory) ~f:(AbstractValue.equal addr)
+
+
 let add_edge addr_src access value memory =
+  let old_edges = Graph.find_opt addr_src memory |> Option.value ~default:Edges.empty in
+  let keep_all = is_object_under_construction memory addr_src in
+  let new_edges = Edges.add ~keep_all access value old_edges in
+  if phys_equal old_edges new_edges then memory else Graph.add addr_src new_edges memory
+
+
+let add_edge_within_limit addr_src access value memory =
   let old_edges = Graph.find_opt addr_src memory |> Option.value ~default:Edges.empty in
   let new_edges = Edges.add access value old_edges in
   if phys_equal old_edges new_edges then memory else Graph.add addr_src new_edges memory
+
+
+let is_edge_kept_beyond_limit addr access memory =
+  Option.is_some (DLS.get constructor_this)
+  && Graph.find_opt addr memory
+     |> Option.exists ~f:(fun edges -> Option.is_some (Edges.find_kept_opt access edges))
+
+
+(** accessing an edge that was kept beyond the limit makes it one of the most recent again, as
+    accessing it again after the limit threw it away would have *)
+let refresh_edge_kept_beyond_limit addr access memory =
+  if Option.is_none (DLS.get constructor_this) then memory
+  else
+    match Graph.find_opt addr memory with
+    | None ->
+        memory
+    | Some edges -> (
+      match Edges.find_kept_opt access edges with
+      | None ->
+          memory
+      | Some value ->
+          Graph.add addr (Edges.add ~keep_all:true access value edges) memory )
+
+
+let forget_kept_edges_of addr memory =
+  match Graph.find_opt addr memory with
+  | None ->
+      memory
+  | Some edges ->
+      let edges' = Edges.forget_kept edges in
+      if phys_equal edges edges' then memory else Graph.add addr edges' memory
+
+
+(** the post of a summary has the limit on every address, so that callers get the most recent edges
+    of the object that the constructor built, as with the limit all along *)
+let forget_edges_kept_beyond_limit memory =
+  (* only the constructor being analysed keeps edges beyond the limit *)
+  if Option.is_none (DLS.get constructor_this) then memory
+  else
+    Graph.fold
+      (fun addr edges memory ->
+        let edges' = Edges.forget_kept edges in
+        if phys_equal edges edges' then memory else Graph.add addr edges' memory )
+      memory memory
+
+
+let forget_edges_of_object_kept_beyond_limit memory =
+  Option.value_map (object_under_construction memory) ~default:memory ~f:(fun obj ->
+      forget_kept_edges_of obj memory )
 
 
 let find_edge_opt ?get_var_repr addr access memory =

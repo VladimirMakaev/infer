@@ -398,6 +398,9 @@ let check_retain_cycles tenv location addresses orig_astate =
   (* remember explored adresses to avoid reexploring path without retain cycles *)
   let checked = ref AbstractValue.Set.empty in
   let is_seen l other_addr = List.exists ~f:(fun {addr} -> AbstractValue.equal addr other_addr) l in
+  (* the edges of the object under construction are explored within the recency limit, as the
+     edges of any other address *)
+  let astate_within_limit = AbductiveDomain.within_limit orig_astate in
   let check_retain_cycle src_addr =
     let rec contains_cycle ~(rev_seen : cycle_data list) (addr, hist) astate =
       if AbstractValue.Set.mem addr !checked then Ok astate
@@ -461,7 +464,7 @@ let check_retain_cycles tenv location addresses orig_astate =
         else Ok astate
       else
         let res =
-          AbductiveDomain.Memory.fold_edges ~init:(Ok astate) addr astate
+          AbductiveDomain.Memory.fold_edges ~init:(Ok astate) addr astate_within_limit
             ~f:(fun acc (access, (accessed_addr, accessed_hist)) ->
               match acc with
               | Recoverable _ | FatalError _ ->

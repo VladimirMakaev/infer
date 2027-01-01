@@ -59,6 +59,32 @@ include
 
 val yojson_of_t : t -> Yojson.Safe.t
 
+val set_constructor_this : AbstractValue.t option -> unit
+(** record the address of the variable [this] when analysing a constructor; with [add_edge], the
+    object it points to keeps all its edges in the memory, whatever the recency limit *)
+
+val is_object_under_construction : t -> AbstractValue.t -> bool
+(** whether, in the constructor being analysed, [this] points to the address in the memory *)
+
+val add_edge_within_limit :
+  AbstractValue.t -> Access.t -> AbstractValue.t * ValueHistory.t -> t -> t
+(** [add_edge] with the recency limit on every address, for the pre *)
+
+val is_edge_kept_beyond_limit : AbstractValue.t -> Access.t -> t -> bool
+(** whether the memory has the edge only because the object under construction kept it beyond the
+    limit *)
+
+val refresh_edge_kept_beyond_limit : AbstractValue.t -> Access.t -> t -> t
+(** the edge moved back among the most recent ones of the address if it was kept beyond the limit,
+    when the constructor accesses it *)
+
+val forget_edges_kept_beyond_limit : t -> t
+(** the memory with the recency limit on every address, for the post of a summary *)
+
+val forget_edges_of_object_kept_beyond_limit : t -> t
+(** the memory with the recency limit on the object under construction, as the checks for leaks and
+    unreachable values see it *)
+
 val canonicalize : get_var_repr:(AbstractValue.t -> AbstractValue.t) -> t -> t SatUnsat.t
 (** replace each address in the heap by its canonical representative according to the current
     equality relation, represented by [get_var_repr]; also remove addresses that point to empty

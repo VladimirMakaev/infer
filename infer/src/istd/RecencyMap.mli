@@ -29,7 +29,9 @@ module type S = sig
 
   val empty : t
 
-  val add : key -> value -> t -> t
+  val add : ?keep_all:bool -> key -> value -> t -> t
+  (** [add ~keep_all:true] keeps the bindings that [add] would throw away, so the map may then hold
+      more than [2*N] elements; the [2*N] most recent ones are the same as with [add] *)
 
   val bindings : t -> (key * value) list
 
@@ -56,14 +58,31 @@ module type S = sig
   val mem : t -> key -> bool
 
   val union_left_biased : t -> t -> t
+  (** the bindings that [add ~keep_all:true] kept beyond the limit are not in the union *)
 
   val to_seq : t -> (key * value) Seq.t
 
   val merge : f:(key -> value option -> value option -> value option) -> t -> t -> t
+  (** the bindings that [add ~keep_all:true] kept beyond the limit are not merged *)
 
   val add_loss_from : from:t -> t -> t
   (** [add_loss_from ~from map] is [map], also remembered as possibly missing bindings if [from] is,
       for when [map] is rebuilt from the bindings of [from] *)
+
+  val is_lossy : t -> bool
+  (** whether a binding may have been thrown away because of the limit *)
+
+  val forget_kept : t -> t
+  (** the map without the bindings that [add ~keep_all:true] kept and [add] would have thrown away,
+      remembered as possibly missing bindings if there were some *)
+
+  val find_kept_opt : key -> t -> value option
+  (** the binding of [key] if it is one that [add ~keep_all:true] kept and [add] would have thrown
+      away *)
+
+  val rebuild : t -> f:(key * value -> key * value) -> t
+  (** the map with each binding replaced by [f binding], added again in the order of [fold], except
+      that the bindings [add ~keep_all:true] kept stay kept *)
 end
 
 module Make

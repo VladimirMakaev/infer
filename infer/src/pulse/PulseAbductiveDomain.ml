@@ -878,37 +878,66 @@ module Internal = struct
 
 
     let eval_edge (addr_src, hist_src) access astate =
+      let abduces_in_pre () =
+        BaseMemory.mem addr_src (astate.pre :> base_domain).heap
+        (* the contents of an overwritten object are unrelated to the ones in the pre *)
+        && (not
+              (BaseAddressAttributes.has_contents_overwritten addr_src
+                 (astate.post :> base_domain).attrs ) )
+        (* likewise for storage whose new occupant's lifetime has just begun: the subobjects the
+           constructor is creating belong to the NEW object, so this procedure does not require the
+           OLD one to have been there, let alone valid. Abducing them would make every caller that
+           destroyed the previous occupant -- which is the whole point of placement new -- fail
+           the precondition. *)
+        && not
+             (BaseAddressAttributes.has_cpp_lifetime_begun addr_src
+                (astate.post :> base_domain).attrs )
+      in
+      (* HACK: do not record the history of values in the pre as they are unused, except for their
+         cell id to be able to track where the pre values end up in the post condition. *)
+      let add_pre_edge cell_id addr_dst =
+        RawMemory.add_edge_within_limit (downcast addr_src) (downcast_access access)
+          (downcast addr_dst, ValueHistory.from_cell_id cell_id ValueHistory.epoch)
+          (astate.pre :> base_domain).heap
+        |> BaseMemory.register_address addr_dst
+      in
       let astate, addr_hist_dst =
         match find_edge_opt `Post addr_src access astate with
-        | Some addr_hist_dst ->
-            (astate, addr_hist_dst)
+        | Some ((addr_dst, hist_dst) as addr_hist_dst) ->
+            if
+              not
+                (RawMemory.is_edge_kept_beyond_limit (downcast addr_src) (downcast_access access)
+                   (astate.post :> base_domain).heap )
+            then (astate, addr_hist_dst)
+            else
+              (* The object under construction kept this edge beyond the limit. Accessing it makes
+                 it recent again and, as the access would abduce it again once the limit threw it
+                 away, puts it back in the pre if needed, with the value it has in the post. *)
+              let astate =
+                map_post_heap astate
+                  ~f:
+                    (RawMemory.refresh_edge_kept_beyond_limit (downcast addr_src)
+                       (downcast_access access) )
+              in
+              let astate =
+                if abduces_in_pre () && Option.is_none (find_edge_opt `Pre addr_src access astate)
+                then
+                  let cell_id =
+                    ValueHistory.get_cell_ids hist_dst
+                    |> Option.bind ~f:ValueHistory.CellId.Set.min_elt_opt
+                    |> Option.value_or_thunk ~default:ValueHistory.CellId.next
+                  in
+                  { astate with
+                    pre= PreDomain.update astate.pre ~heap:(add_pre_edge cell_id addr_dst) }
+                else astate
+              in
+              (astate, addr_hist_dst)
         | None ->
             let addr_dst = CanonValue.mk_fresh () in
             let pre_heap, post_hist =
-              if
-                BaseMemory.mem addr_src (astate.pre :> base_domain).heap
-                (* the contents of an overwritten object are unrelated to the ones in the pre *)
-                && (not
-                      (BaseAddressAttributes.has_contents_overwritten addr_src
-                         (astate.post :> base_domain).attrs ) )
-                (* likewise for storage whose new occupant's lifetime has just begun: the
-                   subobjects the constructor is creating belong to the NEW object, so this
-                   procedure does not require the OLD one to have been there, let alone valid.
-                   Abducing them would make every caller that destroyed the previous occupant --
-                   which is the whole point of placement new -- fail the precondition. *)
-                && not
-                     (BaseAddressAttributes.has_cpp_lifetime_begun addr_src
-                        (astate.post :> base_domain).attrs )
-              then
+              if abduces_in_pre () then
                 let cell_id = ValueHistory.CellId.next () in
-                (* HACK: do not record the history of values in the pre as they are unused, except
-                   for their cell id to be able to track where the pre values end up in the post
-                   condition. *)
-                ( BaseMemory.add_edge addr_src access
-                    (downcast addr_dst, ValueHistory.from_cell_id cell_id ValueHistory.epoch)
-                    (astate.pre :> base_domain).heap
-                  |> BaseMemory.register_address addr_dst
-                , ValueHistory.from_cell_id cell_id hist_src )
+                (add_pre_edge cell_id addr_dst, ValueHistory.from_cell_id cell_id hist_src)
               else ((astate.pre :> base_domain).heap, hist_src)
             in
             let addr_hist_dst = (addr_dst, post_hist) in
@@ -2275,8 +2304,19 @@ let leq ~lhs ~rhs =
            ~rhs:(rhs.post :> BaseDomain.t)
 
 
+(** The state without the edges that the object under construction kept beyond the recency limit,
+    which the summary forgets too (see [filter_for_summary]). The checks for leaks and unreachable
+    values after each instruction look at it, so that they see and visit what they did with the
+    limit on every address: these edges are there for what the constructor reads again. *)
+let within_limit astate =
+  let heap = (astate.post :> BaseDomain.t).heap in
+  let heap' = RawMemory.forget_edges_of_object_kept_beyond_limit heap in
+  if phys_equal heap heap' then astate
+  else {astate with post= PostDomain.update ~heap:heap' astate.post}
+
+
 let get_unreachable_attributes astate =
-  let post_addresses = reachable_addresses astate `Post in
+  let post_addresses = reachable_addresses (within_limit astate) `Post in
   ( BaseAddressAttributes.fold
       (fun address _ dead_addresses ->
         if CanonValue.Set.mem address post_addresses then dead_addresses
@@ -2348,13 +2388,16 @@ let filter_live_addresses ~is_dead_root potential_leak_addrs astate =
 
 let mark_potential_leaks location ~dead_roots astate =
   let is_dead_root var = List.mem ~equal:Var.equal dead_roots var in
+  let astate_within_limit = within_limit astate in
   (* only consider locations that could actually cause a leak if unreachable *)
   let allocated_reachable_from_dead_root =
-    reachable_addresses ~var_filter:is_dead_root astate `Post
+    reachable_addresses ~var_filter:is_dead_root astate_within_limit `Post
     |> CanonValue.Set.filter (fun addr ->
         SafeAttributes.get_allocation addr astate |> Option.is_some )
   in
-  match filter_live_addresses ~is_dead_root allocated_reachable_from_dead_root astate with
+  match
+    filter_live_addresses ~is_dead_root allocated_reachable_from_dead_root astate_within_limit
+  with
   | exception NoLeak ->
       astate
   | potential_leaks ->
@@ -2667,7 +2710,13 @@ let filter_for_summary proc_name location astate0 =
   L.d_printfln "state *before* calling canonicalize:" ;
   L.d_printfln "%a" pp astate0 ;
   L.d_printfln "Canonicalizing..." ;
-  let* astate_before_filter = canonicalize location astate0 in
+  let astate =
+    let heap = (astate0.post :> BaseDomain.t).heap in
+    let heap' = RawMemory.forget_edges_kept_beyond_limit heap in
+    if phys_equal heap heap' then astate0
+    else {astate0 with post= PostDomain.update ~heap:heap' astate0.post}
+  in
+  let* astate_before_filter = canonicalize location astate in
   let pp_state = Pp.html_collapsible_block ~name:"Show/hide canonicalized state" HTML pp in
   L.d_printfln "%a" pp_state astate_before_filter ;
   (* Remove the stack from the post as it's not used: the values of formals are the same as in the

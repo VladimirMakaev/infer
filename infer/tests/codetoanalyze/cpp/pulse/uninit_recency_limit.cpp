@@ -5,6 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <new>
+
 namespace recency_limit_eviction {
 
 // Pulse keeps a bounded number of edges per address (--pulse-recency-limit,
@@ -212,6 +214,231 @@ void heap_method32_keep_allocation_ok() {
   m->zero32();
   delete m->p;
   delete m;
+}
+
+// A constructor must find in its body what it initialized, however many
+// members it writes in between, or what it reads of them again becomes part
+// of its precondition, which the uninitialized object of the caller fails.
+
+#define F72 F8(a), F8(b), F8(c), F8(d), F8(e), F8(f), F8(g), F8(h), F8(i)
+#define Z72 \
+  Z8(a);    \
+  Z8(b);    \
+  Z8(c);    \
+  Z8(d);    \
+  Z8(e);    \
+  Z8(f);    \
+  Z8(g);    \
+  Z8(h);    \
+  Z8(i)
+
+struct Buffer {
+  int* begin = nullptr;
+  int* end = nullptr;
+  int* capacity = nullptr;
+  bool full() const { return end == capacity; }
+};
+
+struct BufferLast {
+  int F72;
+  Buffer buffer;
+  bool full;
+  BufferLast() {
+    Z72;
+    full = buffer.full();
+  }
+};
+
+void construct_buffer_last_ok() { BufferLast object; }
+
+// the base constructor read buffer last, so its summary still has it
+struct BufferLastDerived : BufferLast {
+  bool same;
+  BufferLastDerived() { same = full == buffer.full(); }
+};
+
+void construct_buffer_last_derived_ok() { BufferLastDerived object; }
+
+// what the constructor wrote last is in its summary
+struct NullLast {
+  int F72;
+  int* pointer;
+  NullLast() {
+    Z72;
+    pointer = nullptr;
+  }
+};
+
+int construct_then_dereference_null_bad() {
+  NullLast object;
+  return *object.pointer;
+}
+
+struct ValueLast {
+  int F72;
+  int value;
+  ValueLast() {
+    Z72;
+    value = 42;
+  }
+};
+
+struct HoldsValueLast {
+  ValueLast member;
+  int copy;
+  HoldsValueLast() { copy = member.value; }
+};
+
+void construct_member_then_read_ok() { HoldsValueLast object; }
+
+// A method called on the object under construction that writes more than
+// twice the limit of members has a summary that forgot some of its writes,
+// so the constructor forgets its own value for them, as before.
+struct ResetsPointer {
+  int F72;
+  int target;
+  int* pointer;
+  int copy;
+  void reset() {
+    pointer = &target;
+    Z72;
+  }
+  ResetsPointer() : target(42), pointer(nullptr) {
+    reset();
+    copy = *pointer;
+  }
+};
+
+void FP_construct_resets_pointer_ok() { ResetsPointer object; }
+
+struct ResetsPointerToNull {
+  int F72;
+  int target;
+  int* pointer;
+  int copy;
+  void reset() {
+    pointer = nullptr;
+    Z72;
+  }
+  ResetsPointerToNull() : target(42), pointer(&target) {
+    reset();
+    copy = *pointer;
+  }
+};
+
+// the dereference of null is missed: the constructor forgets that reset()
+// wrote null, and reports the read of pointer as uninitialized instead
+void FN_construct_resets_pointer_to_null_bad() { ResetsPointerToNull object; }
+
+struct RawBuffer {
+  int* begin;
+  int* end;
+  int* capacity;
+  bool full() const { return end == capacity; }
+};
+
+struct RawBufferLast {
+  int F72;
+  RawBuffer buffer;
+  bool full;
+  RawBufferLast() {
+    Z72;
+    full = buffer.full();
+  }
+};
+
+void construct_raw_buffer_last_bad() { RawBufferLast object; }
+
+struct UnsetLast {
+  int F72;
+  Buffer buffer;
+  int unset;
+  int copy;
+  UnsetLast() {
+    Z72;
+    copy = unset;
+  }
+};
+
+void construct_unset_last_bad() { UnsetLast object; }
+
+struct Fields {
+  int F72;
+  RawBuffer buffer;
+  bool full;
+  void init() {
+    buffer.begin = nullptr;
+    buffer.end = nullptr;
+    buffer.capacity = nullptr;
+    Z72;
+    full = buffer.full();
+  }
+};
+
+// outside of a constructor, the limit still applies: by the time init() reads
+// buffer again, it no longer knows that it wrote it
+void FP_init_fields_ok() {
+  Fields object;
+  object.init();
+}
+
+// A member that the constructor accesses again after writing many others is
+// in its precondition as before, so that callers apply the constructor to
+// their own cell for it.
+
+int target;
+
+struct Rewrite {
+  int* pointer;
+  int F72;
+  explicit Rewrite(int* p) : pointer(p) {}
+  Rewrite(int* p, int) {
+    pointer = p;
+    Z72;
+    pointer = p;
+  }
+};
+
+int saved_alias_then_reconstruct_null_bad() {
+  Rewrite object(&target);
+  int** saved = &object.pointer;
+  new (&object) Rewrite(nullptr, 0);
+  return **saved;
+}
+
+int saved_alias_then_reconstruct_ok() {
+  Rewrite object(nullptr);
+  int** saved = &object.pointer;
+  new (&object) Rewrite(&target, 0);
+  return **saved;
+}
+
+int reconstruct_then_dereference_null_bad() {
+  Rewrite object(&target);
+  new (&object) Rewrite(nullptr, 0);
+  return *object.pointer;
+}
+
+struct Compares {
+  int member;
+  int F72;
+  Compares(int* expected, int* output, bool invert) {
+    member = 42;
+    Z72;
+    if ((&member == expected) == invert) {
+      *output = 1;
+    }
+  }
+};
+
+void compare_distinct_addresses_ok() {
+  int expected = 0;
+  Compares object(&expected, nullptr, true);
+}
+
+void compare_distinct_addresses_bad() {
+  int expected = 0;
+  Compares object(&expected, nullptr, false);
 }
 
 } // namespace recency_limit_eviction

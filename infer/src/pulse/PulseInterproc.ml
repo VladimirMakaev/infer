@@ -1151,6 +1151,13 @@ let is_cell_read_only ~edges_pre_opt ~cell_post:(_, attrs_post) =
   match edges_pre_opt with None -> false | Some _ -> not (Attributes.is_modified attrs_post)
 
 
+let translate_accesses_pre edges_pre call_state =
+  UnsafeMemory.Edges.fold ~init:(call_state.subst, AccessSet.empty) edges_pre
+    ~f:(fun (subst, accesses) (access_callee, _) ->
+      let subst, access = translate_access_to_caller call_state.astate subst access_callee in
+      (subst, AccessSet.add access accesses) )
+
+
 let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state =
   match
     UnsafeMemory.find_opt addr_caller (call_state.astate.AbductiveDomain.post :> BaseDomain.t).heap
@@ -1162,23 +1169,47 @@ let delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
     | None ->
         (call_state.subst, old_post_edges)
     | Some edges_pre ->
-        let subst, translated_accesses_pre =
-          UnsafeMemory.Edges.fold ~init:(call_state.subst, AccessSet.empty) edges_pre
-            ~f:(fun (subst, accesses) (access_callee, _) ->
-              let subst, access =
-                translate_access_to_caller call_state.astate subst access_callee
-              in
-              (subst, AccessSet.add access accesses) )
-        in
+        let subst, translated_accesses_pre = translate_accesses_pre edges_pre call_state in
         let post_edges =
           (* abuse of [UnsafeMemory.Edges]; it's fine because [post_edges] is used to *write* to
              the current state. Edges are allowed to contain non-normalized values (though it
              shouldn't even be the case here!) since we'll normalize them on the fly on read. *)
-          UnsafeMemory.Edges.filter old_post_edges ~f:(fun (access_caller, _) ->
+          UnsafeMemory.Edges.filter (UnsafeMemory.Edges.forget_kept old_post_edges)
+            ~f:(fun (access_caller, _) ->
               (* delete edge if some edge for the same access exists in the pre *)
               not (AccessSet.mem access_caller translated_accesses_pre) )
         in
         (subst, post_edges) )
+
+
+(** The constructor being analysed keeps all the edges of the object it builds (see
+    {!PulseBaseMemory.is_object_under_construction}), also when it calls, eg, a method on it. When
+    the post of the callee lost no edge and has every edge of its pre, its edges are added to the
+    ones of the caller as the most recent ones, and the others are unchanged. *)
+let keep_edges_of_object_under_construction ~edges_pre_opt ~translated_post_edges addr_caller
+    call_state =
+  let post_heap = (call_state.astate.AbductiveDomain.post :> BaseDomain.t).heap in
+  if not (UnsafeMemory.is_object_under_construction post_heap addr_caller) then None
+  else
+    match UnsafeMemory.find_opt addr_caller post_heap with
+    | None ->
+        None
+    | Some old_post_edges ->
+        let subst, accesses_pre =
+          Option.value_map edges_pre_opt ~default:(call_state.subst, AccessSet.empty)
+            ~f:(fun edges_pre -> translate_accesses_pre edges_pre call_state )
+        in
+        if
+          UnsafeMemory.Edges.is_lossy translated_post_edges
+          || UnsafeMemory.Edges.is_lossy old_post_edges
+          || not (AccessSet.for_all (UnsafeMemory.Edges.mem translated_post_edges) accesses_pre)
+        then None
+        else
+          Some
+            ( subst
+            , UnsafeMemory.Edges.fold translated_post_edges ~init:old_post_edges
+                ~f:(fun edges (access, addr_hist) ->
+                  UnsafeMemory.Edges.add ~keep_all:true access addr_hist edges ) )
 
 
 let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post ~is_constant
@@ -1238,11 +1269,18 @@ let record_post_cell {PathContext.timestamp} ~edges_pre_opt ~edges_callee_post ~
         (subst, translated_edges) )
   in
   let call_state = {call_state with subst} in
-  let subst, post_edges_minus_pre =
-    delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
-  in
-  let edges_post_caller =
-    BaseMemory.Edges.union_left_biased translated_post_edges post_edges_minus_pre
+  let subst, edges_post_caller =
+    match
+      keep_edges_of_object_under_construction ~edges_pre_opt ~translated_post_edges addr_caller
+        call_state
+    with
+    | Some subst_edges ->
+        subst_edges
+    | None ->
+        let subst, post_edges_minus_pre =
+          delete_edges_in_callee_pre_from_caller ~edges_pre_opt addr_caller call_state
+        in
+        (subst, BaseMemory.Edges.union_left_biased translated_post_edges post_edges_minus_pre)
   in
   { call_state with
     subst
