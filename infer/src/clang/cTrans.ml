@@ -5405,15 +5405,25 @@ module CTrans_funct (F : CModule_type.CFrontend) : CModule_type.CTranslation = s
     in
     let translate_capture_init mode (pvar, typ) init_decl (trans_results_acc, captured_vars_acc) =
       match init_decl with
-      | Clang_ast_t.VarDecl (_, _, _, {vdi_init_expr}) ->
+      | Clang_ast_t.VarDecl (_, _, _, {vdi_init_expr}) -> (
           let init_trans_results =
             init_expr_trans trans_state (Exp.Lvar pvar, typ) stmt_info vdi_init_expr
             :: trans_results_acc
           in
-          let trans_result, captured_var =
-            translate_captured_var_assign (Lvar pvar) pvar typ mode
-          in
-          (trans_result :: init_trans_results, captured_var :: captured_vars_acc)
+          match ((mode : CapturedVar.capture_mode), typ.Typ.desc) with
+          | ByValue, Tstruct _ ->
+              (* The variable is the closure's own object, built in place by its initializer, and
+                 the body reads a capture of class type through a reference: capture the
+                 variable's address. Loading it would read the object as if it held a
+                 reference, and the closure would see an unrelated object. *)
+              ( init_trans_results
+              , (Exp.Lvar pvar, pvar, Typ.mk (Tptr (typ, Pk_lvalue_reference)), mode)
+                :: captured_vars_acc )
+          | _ ->
+              let trans_result, captured_var =
+                translate_captured_var_assign (Lvar pvar) pvar typ mode
+              in
+              (trans_result :: init_trans_results, captured_var :: captured_vars_acc) )
       | _ ->
           CFrontend_errors.incorrect_assumption __POS__ stmt_info.Clang_ast_t.si_source_range
             "Capture-init statement without var decl"
