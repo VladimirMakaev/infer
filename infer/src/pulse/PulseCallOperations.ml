@@ -435,6 +435,24 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     | _ ->
         `DoNotHavoc
   in
+  (* The arguments of an unknown C++ constructor other than the object it constructs are not
+     havoc'd: a constructor is not assumed to write through them. It may still ADOPT a raw pointer
+     to non-const that it is given, as a registrar object that keeps it in a registry does, so the
+     raw pointers that an unknown function would havoc have their ownership transferred instead:
+     only the leak obligation moves, every value and fact stays as it was. A pointer to const is a
+     borrow here even when [should_havoc] havocs it, as it does for iterators. *)
+  let constructor_arg_effect ~index actual_typ formal_typ_opt =
+    match formal_typ_opt with
+    | Some {Typ.desc= Tptr (_, Pk_pointer)} when not (is_ptr_to_const formal_typ_opt) -> (
+      match should_havoc ~index actual_typ formal_typ_opt with
+      | `ShouldHavoc ->
+          `ShouldTransferOwnership
+      | `DoNotHavoc | `ShouldOnlyHavocResources | `ShouldTransferOwnership | `ShouldShareOwnership
+        ->
+          `DoNotHavoc )
+    | _ ->
+        `DoNotHavoc
+  in
   let pre_values =
     lazy
       (let roots =
@@ -444,7 +462,8 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
        in
        AbductiveDomain.reachable_addresses_from roots astate0 `Pre )
   in
-  let havoc_actual_if_ptr ~index ((actual, _), actual_typ) formal_opt astate =
+  let havoc_actual_if_ptr ?(decide = should_havoc) ~index ((actual, _), actual_typ) formal_opt
+      astate =
     let fold_on_reachable_from_arg astate f =
       let reachable_from_arg =
         AbductiveDomain.reachable_addresses_from (Seq.return actual) astate0 `Post
@@ -452,7 +471,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
       AbstractValue.Set.fold f reachable_from_arg astate
     in
     (* We should not havoc when the corresponding formal is a pointer to const *)
-    match should_havoc ~index actual_typ (Option.map ~f:snd formal_opt) with
+    match decide ~index actual_typ (Option.map ~f:snd formal_opt) with
     | `ShouldTransferOwnership ->
         (* The callee is left owning everything the argument reaches, so this procedure no longer
            has to release it. Nothing else changes: the values are not havoc'd and no [WrittenTo]
@@ -605,6 +624,50 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     List.foldi actuals ~init:astate ~f:(fun index astate actual_typ ->
         havoc_actual_if_ptr ~index actual_typ None astate )
   in
+  (* Whether the class of an unknown constructor declares a destructor: an object releases what it
+     keeps only there, as an implicit destructor never deletes a raw pointer or closes a
+     descriptor that the object holds. *)
+  let class_declares_destructor =
+    lazy
+      ( Option.bind callee_pname_opt ~f:(fun pname ->
+            if Procname.is_constructor pname then Procname.get_class_type_name pname else None )
+      |> Option.bind ~f:(Tenv.find_cpp_destructor tenv)
+      |> Option.bind ~f:IRAttributes.load
+      |> Option.exists ~f:(fun attrs -> not attrs.ProcAttributes.is_cpp_implicit) )
+  in
+  (* Only a constructor with no body at all, whose class declares a destructor to release what it
+     adopts: a constructor whose body we have but whose summary could not be applied is not guessed
+     at, and an object with an implicit destructor only observes the pointers it keeps. Only an
+     object that outlives the caller, not one of its local variables: an observer and an owner that
+     die at the end of the caller's scope look the same from here, and the leak is reported as it
+     was. Nor can an object adopt a local variable of the caller, whatever that variable points
+     to. *)
+  let transfer_raw_pointers_to_cpp_constructor astate =
+    match (reason, callee_pname_opt, formals_opt, actuals) with
+    | ( SkippedKnownCall (_, NoSummary)
+      , Some (Procname.ObjC_Cpp {kind= CPPConstructor _})
+      , Some formals
+      , ((constructed, _), _) :: _ )
+      when Option.exists (Lazy.force callee_attrs) ~f:(fun attrs ->
+               not attrs.ProcAttributes.is_defined )
+           && Lazy.force class_declares_destructor
+           && not (AbductiveDomain.is_address_of_local astate constructed) -> (
+        let actuals = trim_actuals_if_var_arg callee_pname_opt ~actuals ~formals in
+        match List.zip actuals formals with
+        | Ok actuals_formals ->
+            List.foldi actuals_formals ~init:astate
+              ~f:(fun index astate ((((actual, _), _) as actual_typ), formal) ->
+                (* index 0 is the object being constructed *)
+                if Int.equal index 0 || AbductiveDomain.is_address_of_local astate actual then
+                  astate
+                else
+                  havoc_actual_if_ptr ~decide:constructor_arg_effect ~index actual_typ (Some formal)
+                    astate )
+        | Unequal_lengths ->
+            astate )
+    | _ ->
+        astate
+  in
   let forget_file_descriptors_owned_by_result astate =
     (* an object returned by the callee may own the descriptors passed to it, as with
        [BIO_new_socket(fd, BIO_CLOSE)], unlike raw memory such as the result of [mmap] *)
@@ -617,14 +680,7 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
         astate
   in
   let forget_file_descriptors_owned_by_constructor astate =
-    let has_user_declared_destructor =
-      Option.bind callee_pname_opt ~f:(fun pname ->
-          if Procname.is_constructor pname then Procname.get_class_type_name pname else None )
-      |> Option.bind ~f:(Tenv.find_cpp_destructor tenv)
-      |> Option.bind ~f:IRAttributes.load
-      |> Option.exists ~f:(fun attrs -> not attrs.ProcAttributes.is_cpp_implicit)
-    in
-    if Config.pulse_havoc_arguments && has_user_declared_destructor then
+    if Config.pulse_havoc_arguments && Lazy.force class_declares_destructor then
       (* An unknown constructor may adopt an fd when its class declares a destructor. Restrict
          this assumption to file descriptors: an integer can also carry a cast memory address.
          Known constructor bodies and ordinary unknown consumers keep their usual effects. *)
@@ -665,9 +721,10 @@ let unknown_call tenv ({PathContext.timestamp} as path) call_loc (reason : CallE
     ( match (actuals, formals_opt) with
       | actual_typ :: _, _ when Option.exists callee_pname_opt ~f:Procname.is_constructor ->
           (* when the callee is an unknown constructor, havoc the first arg (the constructed object)
-         only *)
+             only; a C++ constructor may also adopt the raw pointers it is given *)
           let formal_opt = Option.bind formals_opt ~f:List.hd in
           havoc_actual_if_ptr ~index:0 actual_typ formal_opt astate
+          |> transfer_raw_pointers_to_cpp_constructor
       | _, None ->
           havoc_actuals_without_typ_info astate
       | _, Some formals -> (
